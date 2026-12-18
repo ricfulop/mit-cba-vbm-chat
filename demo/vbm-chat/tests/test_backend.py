@@ -91,7 +91,7 @@ class FakeVerifier:
         if "BROKEN" in code:
             return VerifyOutcome(ok=False, stage="elab", ident=ident, error="type mismatch")
         for rname in retired:
-            if rname and rname in code:
+            if rname and re.search(r"(?<![\w.])" + re.escape(rname) + r"(?![\w.])", code):
                 return VerifyOutcome(ok=False, stage="firewall", ident=ident, error=f"retired constant in scope {rname}")
         deps = [r.const_name for r in authorized_stored if r.const_name in code]
         verdict = {"ok": True, "key": ident, "direct": deps, "deps": deps, "transitive": deps,
