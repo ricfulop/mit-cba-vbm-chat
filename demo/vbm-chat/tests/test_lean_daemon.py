@@ -225,6 +225,90 @@ def test_disabled_and_missing_binary(settings, tmp_path):
         service.close()
 
 
+def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
+    from backend.paper_sandbox import get_scenario, list_scenarios, probe_retired_block
+    from backend.orchestrator import LeanState
+    from backend.store_manager import SessionStoreManager
+
+    scenarios = list_scenarios()
+    assert {s.id for s in scenarios} == {"henon-chain", "withdrawal-diamond", "withdrawal-contract"}
+
+    # Verify every theorem in all 3 scenarios through the REAL Lean 4.36.0 daemon & IncrementalVbmStore
+    for sc_idx, sc_summary in enumerate(scenarios, 1):
+        spec = get_scenario(sc_summary.id)
+        assert spec is not None
+        sdir = tmp_path / spec.id
+        with IncrementalVbmStore(sdir / "store.db", sdir) as store:
+            blocks: dict[str, StoredBlock] = {}
+            for idx, st in enumerate(spec.steps, 1):
+                dep_blocks = [blocks[d] for d in st.depends_on]
+                slot = sc_idx * 100 + idx
+                block_id = f"blk_{slot:016x}"
+                mod = mod_name_for_block_id(block_id)
+                out = store.olean_path_for(block_id)
+                refs = store.authorized_closure_refs([d.const_name for d in dep_blocks])
+                result = pool.verify_theorem(
+                    st.const_name,
+                    st.lean_code,
+                    mod_name=mod,
+                    out_olean=out,
+                    base_import="Init",
+                    direct_stored_mods=[d.mod_name for d in dep_blocks],
+                    authorized_stored=refs,
+                )
+                assert result.ok and result.stage == "done", f"{st.const_name}: {result}"
+                assert sorted(result.verdict["deps"]) == sorted(st.depends_on), f"{st.const_name}: {result.verdict['deps']}"
+                blk = store.admit(
+                    BlockAdmission(
+                        family_id="chat",
+                        slot=slot,
+                        const_name=st.const_name,
+                        statement=result.pretty_type,
+                        block_id=block_id,
+                        mod_name=mod,
+                        olean_path=out,
+                        olean_sha256=result.olean_sha256,
+                        verdict=result.verdict,
+                        recipe={"code": st.lean_code},
+                        direct_dep_names=tuple(result.verdict["deps"]),
+                    )
+                )
+                blocks[st.const_name] = blk
+            assert store.verify_all_receipts(verify_olean_on_disk=True) == len(spec.steps)
+
+            # Check diamond withdrawal cascade explicitly
+            if spec.id == "withdrawal-diamond":
+                report = store.withdraw("Stored.WithdrawDemo_PremiseL", family_id="chat")
+                assert sorted(report.retired_const_names) == [
+                    "Stored.WithdrawDemo_LemmaA",
+                    "Stored.WithdrawDemo_LemmaB",
+                    "Stored.WithdrawDemo_PremiseL",
+                    "Stored.WithdrawDemo_TheoremC",
+                ]
+                assert report.surviving_active_count == 1
+                assert [b.const_name for b in store.list_active(family_id="chat")] == [
+                    "Stored.WithdrawDemo_IndependentD"
+                ]
+
+    # Test real probe_retired_block against SessionStoreManager + real Lean daemon
+    cfg = replace(pool.settings, data_dir=tmp_path / "probe_data")
+    stores = SessionStoreManager(cfg)
+    sid = "sandbox-probe-1"
+    with IncrementalVbmStore(stores.session_dir(sid) / "store.db", stores.session_dir(sid)) as store:
+        admit(pool, store, 901, "Stored.WithdrawDemo_PremiseL", "(a b : Nat) (h : a ≤ b) : a + 1 ≤ b + 1 := Nat.succ_le_succ h")
+    stores.withdraw(sid, const_name="Stored.WithdrawDemo_PremiseL")
+    res = asyncio.run(
+        probe_retired_block(
+            sid,
+            "Stored.WithdrawDemo_PremiseL",
+            verifier=pool,
+            lean_state=LeanState(ready=True),
+            stores=stores,
+        )
+    )
+    assert res.blocked is True and res.stage in ("firewall", "elab", "audit"), res
+
+
 def test_parallel_and_recovery(settings):
     service = ChatVerifierPool(replace(settings, lean_workers=2))
     service.start()

@@ -27,6 +27,10 @@ from .models import (
     GigaLeanSearchResponse,
     GigaLeanStats,
     HealthResponse,
+    ProbeRetiredRequest,
+    ProbeRetiredResponse,
+    SandboxRunRequest,
+    SandboxScenario,
     StarterPrompt,
     VerifyClaimRequest,
     VerifyClaimResponse,
@@ -34,6 +38,7 @@ from .models import (
     WithdrawResponse,
 )
 from .orchestrator import ChatOrchestrator, LeanState, VerifierProtocol
+from .paper_sandbox import list_scenarios, probe_retired_block, stream_sandbox_turn
 from .prompts import STARTER_PROMPTS
 from .store_manager import SessionStoreManager
 
@@ -228,6 +233,88 @@ def create_app(
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except GigaLeanBridgeError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    paper_data_path = DEMO_ROOT / "backend" / "paper_data.json"
+    paper_data_cache: dict[str, Any] | None = None
+
+    def _load_paper_data() -> dict[str, Any]:
+        nonlocal paper_data_cache
+        if paper_data_cache is None:
+            if not paper_data_path.is_file():
+                raise HTTPException(status_code=503, detail="paper_data.json not found")
+            paper_data_cache = json.loads(paper_data_path.read_text(encoding="utf-8"))
+        return paper_data_cache
+
+    @app.get("/api/paper-results")
+    async def paper_results() -> dict[str, Any]:
+        return _load_paper_data()
+
+    @app.get("/api/sandbox/scenarios", response_model=list[SandboxScenario])
+    async def sandbox_scenarios() -> list[SandboxScenario]:
+        return list_scenarios()
+
+    @app.post("/api/sandbox/run")
+    async def sandbox_run(req: SandboxRunRequest, request: Request) -> StreamingResponse:
+        _rate_limit(request)
+        _check_session(req.session_id)
+        _admit_session(req.session_id)
+
+        async def gen() -> AsyncIterator[str]:
+            agen = stream_sandbox_turn(
+                req,
+                verifier=verifier,
+                lean_state=lean_state,
+                gigalean=gigalean,
+                stores=stores,
+                session_lock=orchestrator._session_locks[req.session_id],
+                max_timeout_s=settings.lean_rpc_timeout_s,
+            )
+            nxt: asyncio.Future[Any] | None = None
+            try:
+                nxt = asyncio.ensure_future(agen.__anext__())
+                while True:
+                    done, _ = await asyncio.wait({nxt}, timeout=HEARTBEAT_S)
+                    if not done:
+                        yield ": keepalive\n\n"
+                        continue
+                    try:
+                        name, payload = nxt.result()
+                    except StopAsyncIteration:
+                        nxt = None
+                        break
+                    yield _sse(name, payload)
+                    nxt = asyncio.ensure_future(agen.__anext__())
+            except Exception as exc:
+                nxt = None
+                log.error("sandbox stream failed: %s", type(exc).__name__)
+                yield _sse("error", {"turn_id": "", "message": f"{type(exc).__name__}: {exc}"[:300]})
+            finally:
+                if nxt is not None and not nxt.done():
+                    nxt.cancel()
+                    with suppress(BaseException):
+                        await nxt
+                with suppress(BaseException):
+                    await agen.aclose()
+
+        return StreamingResponse(
+            gen(), media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+        )
+
+    @app.post("/api/sessions/{session_id}/probe-retired", response_model=ProbeRetiredResponse)
+    async def probe_retired(session_id: str, body: ProbeRetiredRequest, request: Request) -> ProbeRetiredResponse:
+        _rate_limit(request)
+        _check_session(session_id)
+        if body.session_id != session_id:
+            raise HTTPException(status_code=422, detail="session_id mismatch")
+        return await probe_retired_block(
+            session_id,
+            body.const_name,
+            verifier=verifier,
+            lean_state=lean_state,
+            stores=stores,
+            max_timeout_s=min(15.0, settings.lean_rpc_timeout_s),
+        )
 
     @app.get("/api/starters", response_model=list[StarterPrompt])
     async def starters() -> list[StarterPrompt]:

@@ -90,13 +90,22 @@ class FakeVerifier:
             return VerifyOutcome(ok=False, stage="firewall", ident=ident, error="`sorry` is forbidden")
         if "BROKEN" in code:
             return VerifyOutcome(ok=False, stage="elab", ident=ident, error="type mismatch")
+        for rname in retired:
+            if rname and rname in code:
+                return VerifyOutcome(ok=False, stage="firewall", ident=ident, error=f"retired constant in scope {rname}")
+        deps = [r.const_name for r in authorized_stored if r.const_name in code]
+        verdict = {"ok": True, "key": ident, "direct": deps, "deps": deps, "transitive": deps,
+                   "axioms": ["propext"], "closure": [], "type_hash": "t", "body_hash": "b"}
+        if not emit:
+            return VerifyOutcome(
+                ok=True, stage="done", ident=ident, verdict=verdict,
+                pretty_type=normalize_statement(extract_statement(code)),
+                elab_ms=2.5, kernel_ms=1.5,
+            )
         data = b"FAKE-OLEAN:" + mod_name.encode() + b":" + code.encode()
         out = Path(out_olean)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(data)
-        deps = [r.const_name for r in authorized_stored if r.const_name in code]
-        verdict = {"ok": True, "key": ident, "direct": deps, "deps": deps, "transitive": deps,
-                   "axioms": ["propext"], "closure": [], "type_hash": "t", "body_hash": "b"}
         return VerifyOutcome(
             ok=True, stage="done", ident=ident, verdict=verdict,
             pretty_type=normalize_statement(extract_statement(code)),
@@ -1041,3 +1050,69 @@ def test_gigalean_offline_makes_zero_network_calls(tmp_path):
 
     asyncio.run(run())
     assert calls == []
+
+
+def test_paper_results_and_sandbox_endpoints(env):
+    c = env.client
+    pr = c.get("/api/paper-results")
+    assert pr.status_code == 200
+    data = pr.json()
+    assert data["fig2_scaling"]["later"][-1]["blocks_solved"] == 59
+    assert data["fig3_speed"]["counts_60s"]["blocks"] == 80
+    assert data["fig4_transfer"]["total_full_paths"] == 71
+    assert data["fig4_transfer"]["total_solved"] == 94
+    assert data["fig5_withdrawal"]["failed_count"] == 45
+
+    scs = c.get("/api/sandbox/scenarios")
+    assert scs.status_code == 200
+    ids = {s["id"] for s in scs.json()}
+    assert ids == {"henon-chain", "withdrawal-diamond", "withdrawal-contract"}
+
+    # Run withdrawal-diamond sandbox via SSE (with FakeVerifier)
+    resp = c.post(
+        "/api/sandbox/run",
+        json={"session_id": "sandbox-api-01", "scenario_id": "withdrawal-diamond", "recipient_model": "astra"},
+    )
+    assert resp.status_code == 200
+    ev = parse_sse(resp.text)
+    assert names(ev)[0] == "turn.start" and names(ev)[-1] == "turn.done"
+    done = last(ev, "right.done")
+    assert done["verified_count"] == 5 and len(done["claims"]) == 5
+    assert all(cl["trust_level"] == "T0_KERNEL" for cl in done["claims"])
+    dag = last(ev, "dag.update")
+    assert dag["active_count"] == 5 and len(dag["edges"]) == 4
+
+    # Re-running same sandbox hits session T0_CACHED without invoking verifier again
+    calls_before = len(env.verifier.calls)
+    resp2 = c.post(
+        "/api/sandbox/run",
+        json={"session_id": "sandbox-api-01", "scenario_id": "withdrawal-diamond", "recipient_model": "neon"},
+    )
+    ev2 = parse_sse(resp2.text)
+    assert last(ev2, "right.done")["cache_hits"] == 5
+    assert len(env.verifier.calls) == calls_before
+
+    # Withdraw Premise L -> 4 retired, 1 independent survivor
+    w = c.post("/api/sessions/sandbox-api-01/withdraw", json={"const_name": "Stored.WithdrawDemo_PremiseL"}).json()
+    assert len(w["retired_const_names"]) == 4 and w["surviving_active_count"] == 1
+
+    # Probe retired constant -> mismatched session rejected, valid probe returns ProbeRetiredResponse
+    bad_probe = c.post(
+        "/api/sessions/sandbox-api-01/probe-retired",
+        json={"session_id": "other-session-1", "const_name": "Stored.WithdrawDemo_PremiseL"},
+    )
+    assert bad_probe.status_code == 422
+    probe = c.post(
+        "/api/sessions/sandbox-api-01/probe-retired",
+        json={"session_id": "sandbox-api-01", "const_name": "Stored.WithdrawDemo_PremiseL"},
+    )
+    assert probe.status_code == 200
+    assert probe.json()["const_name"] == "Stored.WithdrawDemo_PremiseL"
+    assert probe.json()["blocked"] is True
+
+    # Unknown scenario returns SSE error frame cleanly
+    unk = c.post(
+        "/api/sandbox/run",
+        json={"session_id": "sandbox-api-01", "scenario_id": "does-not-exist"},
+    )
+    assert unk.status_code == 200 and "error" in names(parse_sse(unk.text))

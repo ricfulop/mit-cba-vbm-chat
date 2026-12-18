@@ -1,0 +1,1627 @@
+{
+  "meta": {
+    "title": "Verified Block Models for Cumulative Machine Intelligence",
+    "authors": "Ric Fulop and Neil Gershenfeld",
+    "affiliation": "Center for Bits and Atoms, MIT",
+    "one_sentence": "A Verified Block Model can use a new proof in its next calculation without retraining.",
+    "summary": "As three models (Gemini 4 Neon, Claude Fable 5.2, GPT-6.3-Astra) built libraries for 25 theorems, success rose from 24% to 79%. Median solution time fell from 259 s to 64 s excluding library construction. In 71 of 120 transfers, one model built on three successive proofs by another. Withdrawing a premise automatically blocked dependent proofs and preserved unrelated ones.",
+    "archive_name": "b8a2dab6-1323-40d4-a2f4-a5513b971746-3bd24abb-440c-4ffc-a5e5-b896fb014bd4-zip.zip",
+    "archive_sha256": "5b21179829cb8e5b150ebff418761eab8cce64de937ad9f3e4d593196d0e865c",
+    "kpis": [
+      {
+        "label": "Success (25 theorems)",
+        "value": "24% \u2192 79%",
+        "detail": "18 \u2192 59 of 75 pairs, fixed weights"
+      },
+      {
+        "label": "Proofs / solver hour",
+        "value": "5.6\u00d7",
+        "detail": "95% CI 3.7 to 9.6 (excl. build)"
+      },
+      {
+        "label": "Median solve time",
+        "value": "259 s \u2192 64 s",
+        "detail": "17 of 18 shared pairs faster"
+      },
+      {
+        "label": "Full 3-link transfers",
+        "value": "71 / 120",
+        "detail": "94 solved across 6 model directions"
+      },
+      {
+        "label": "Withdrawal median",
+        "value": "6.7 ms",
+        "detail": "45/45 failed Lean recheck after removal"
+      },
+      {
+        "label": "Stale results served",
+        "value": "0 / 24,000",
+        "detail": "800/800 blocked, 200/200 kept"
+      }
+    ]
+  },
+  "fig2_scaling": {
+    "later": [
+      {
+        "k": 0,
+        "mean_available": 0.0,
+        "n": 75,
+        "blocks_solved": 18,
+        "blocks_pct": 24.0,
+        "text_solved": 25,
+        "text_pct": 33.3,
+        "unlisted_solved": 24,
+        "unlisted_pct": 32.0,
+        "reuse_min_per_proof": 24.36,
+        "build_use_min_per_proof": 24.36,
+        "blocks_ci_low": 13.0,
+        "blocks_ci_high": 36.7
+      },
+      {
+        "k": 2,
+        "mean_available": 1.8,
+        "n": 75,
+        "blocks_solved": 31,
+        "blocks_pct": 41.3,
+        "text_solved": 20,
+        "text_pct": 26.7,
+        "unlisted_solved": 22,
+        "unlisted_pct": 29.3,
+        "reuse_min_per_proof": 13.2,
+        "build_use_min_per_proof": 21.01,
+        "blocks_ci_low": 26.9,
+        "blocks_ci_high": 59.5
+      },
+      {
+        "k": 4,
+        "mean_available": 3.61,
+        "n": 75,
+        "blocks_solved": 39,
+        "blocks_pct": 52.0,
+        "text_solved": 36,
+        "text_pct": 48.0,
+        "unlisted_solved": 24,
+        "unlisted_pct": 32.0,
+        "reuse_min_per_proof": 12.98,
+        "build_use_min_per_proof": 25.68,
+        "blocks_ci_low": 35.9,
+        "blocks_ci_high": 71.2
+      },
+      {
+        "k": 6,
+        "mean_available": 5.47,
+        "n": 75,
+        "blocks_solved": 47,
+        "blocks_pct": 62.7,
+        "text_solved": 43,
+        "text_pct": 57.3,
+        "unlisted_solved": 28,
+        "unlisted_pct": 37.3,
+        "reuse_min_per_proof": 9.71,
+        "build_use_min_per_proof": 25.89,
+        "blocks_ci_low": 46.0,
+        "blocks_ci_high": 76.8
+      },
+      {
+        "k": 8,
+        "mean_available": 7.2,
+        "n": 75,
+        "blocks_solved": 59,
+        "blocks_pct": 78.7,
+        "text_solved": 52,
+        "text_pct": 69.3,
+        "unlisted_solved": 24,
+        "unlisted_pct": 32.0,
+        "reuse_min_per_proof": 4.36,
+        "build_use_min_per_proof": 22.74,
+        "blocks_ci_low": 60.8,
+        "blocks_ci_high": 92.3
+      }
+    ],
+    "earlier": [
+      {
+        "k": 0,
+        "mean_available": 0.0,
+        "blocks_solved": 12,
+        "blocks_pct": 16.0,
+        "reuse_min_per_proof": 24.77,
+        "build_use_min_per_proof": 24.77
+      },
+      {
+        "k": 2,
+        "mean_available": 1.72,
+        "blocks_solved": 25,
+        "blocks_pct": 33.3,
+        "reuse_min_per_proof": 12.15,
+        "build_use_min_per_proof": 17.49
+      },
+      {
+        "k": 4,
+        "mean_available": 3.44,
+        "blocks_solved": 27,
+        "blocks_pct": 36.0,
+        "reuse_min_per_proof": 11.03,
+        "build_use_min_per_proof": 22.6
+      },
+      {
+        "k": 6,
+        "mean_available": 5.15,
+        "blocks_solved": 36,
+        "blocks_pct": 48.0,
+        "reuse_min_per_proof": 7.4,
+        "build_use_min_per_proof": 21.92
+      },
+      {
+        "k": 8,
+        "mean_available": 6.61,
+        "blocks_solved": 45,
+        "blocks_pct": 60.0,
+        "reuse_min_per_proof": 4.05,
+        "build_use_min_per_proof": 22.01
+      }
+    ],
+    "growth_sizes": [
+      {
+        "size": 10,
+        "useful_solved": 5,
+        "unrelated_solved": 5
+      },
+      {
+        "size": 32,
+        "useful_solved": 6,
+        "unrelated_solved": 3
+      },
+      {
+        "size": 100,
+        "useful_solved": 7,
+        "unrelated_solved": 3
+      },
+      {
+        "size": 320,
+        "useful_solved": 8,
+        "unrelated_solved": 2
+      },
+      {
+        "size": 1000,
+        "useful_solved": 9,
+        "unrelated_solved": 2
+      }
+    ],
+    "reuse_speedup": 5.59,
+    "reuse_speedup_ci": [
+      3.69,
+      9.56
+    ],
+    "first_use_speedup": 1.07,
+    "first_use_speedup_ci": [
+      0.68,
+      1.81
+    ]
+  },
+  "fig3_speed": {
+    "times_s": [
+      0,
+      10,
+      20,
+      30,
+      40,
+      50,
+      60,
+      70,
+      80,
+      90,
+      100,
+      110,
+      120,
+      130,
+      140,
+      150,
+      160,
+      170,
+      180,
+      190,
+      200,
+      210,
+      220,
+      230,
+      240,
+      250,
+      260,
+      270,
+      280,
+      290,
+      300
+    ],
+    "curves_pct": {
+      "blocks": [
+        0.0,
+        6.2,
+        10.7,
+        17.3,
+        24.4,
+        32.0,
+        35.6,
+        39.6,
+        42.2,
+        46.2,
+        48.0,
+        50.2,
+        54.7,
+        57.8,
+        59.1,
+        60.0,
+        60.9,
+        62.2,
+        63.6,
+        64.9,
+        65.8,
+        66.7,
+        68.9,
+        69.3,
+        69.8,
+        70.7,
+        70.7,
+        70.7,
+        71.6,
+        71.6,
+        72.0
+      ],
+      "text": [
+        0.0,
+        0.0,
+        0.0,
+        0.4,
+        2.7,
+        9.8,
+        13.3,
+        16.4,
+        19.6,
+        24.9,
+        29.3,
+        32.4,
+        36.0,
+        41.8,
+        43.1,
+        45.8,
+        49.3,
+        51.1,
+        54.2,
+        56.9,
+        60.0,
+        60.0,
+        62.2,
+        62.7,
+        63.6,
+        64.4,
+        64.4,
+        64.9,
+        65.3,
+        65.8,
+        66.2
+      ],
+      "unlisted": [
+        0.0,
+        0.0,
+        2.2,
+        3.1,
+        4.0,
+        4.4,
+        4.4,
+        5.8,
+        5.8,
+        6.7,
+        8.0,
+        9.3,
+        9.8,
+        10.7,
+        11.6,
+        12.4,
+        14.2,
+        15.6,
+        16.4,
+        17.8,
+        19.1,
+        20.4,
+        20.9,
+        21.8,
+        22.7,
+        23.6,
+        23.6,
+        24.0,
+        24.4,
+        25.3,
+        27.1
+      ],
+      "unaided": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.4,
+        0.4,
+        0.4,
+        0.9,
+        1.3,
+        2.7,
+        3.6,
+        5.8,
+        6.2,
+        6.2,
+        6.7,
+        7.6,
+        8.0,
+        8.4,
+        8.9,
+        9.3,
+        9.3,
+        11.6,
+        12.4,
+        12.9,
+        12.9,
+        13.8,
+        14.2,
+        14.2,
+        14.2
+      ]
+    },
+    "bands_pct": {
+      "blocks": {
+        "low": [
+          0.0,
+          5.3,
+          6.7,
+          12.0,
+          16.0,
+          24.0,
+          26.7,
+          30.7,
+          32.0,
+          34.7,
+          36.0,
+          37.3,
+          42.7,
+          45.3,
+          45.3,
+          46.7,
+          48.0,
+          49.3,
+          53.3,
+          57.3,
+          57.3,
+          58.7,
+          61.3,
+          62.7,
+          64.0,
+          65.3,
+          65.3,
+          65.3,
+          65.3,
+          65.3,
+          65.3
+        ],
+        "high": [
+          0.0,
+          6.7,
+          13.3,
+          22.7,
+          29.3,
+          37.3,
+          41.3,
+          48.0,
+          49.3,
+          53.3,
+          54.7,
+          57.3,
+          61.3,
+          64.0,
+          68.0,
+          69.3,
+          69.3,
+          70.7,
+          70.7,
+          70.7,
+          70.7,
+          72.0,
+          73.3,
+          73.3,
+          73.3,
+          73.3,
+          73.3,
+          73.3,
+          76.0,
+          76.0,
+          77.3
+        ]
+      },
+      "text": {
+        "low": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          4.0,
+          6.7,
+          8.0,
+          12.0,
+          17.3,
+          18.7,
+          22.7,
+          28.0,
+          33.3,
+          33.3,
+          36.0,
+          37.3,
+          41.3,
+          44.0,
+          49.3,
+          54.7,
+          54.7,
+          57.3,
+          58.7,
+          60.0,
+          60.0,
+          60.0,
+          60.0,
+          61.3,
+          62.7,
+          62.7
+        ],
+        "high": [
+          0.0,
+          0.0,
+          0.0,
+          1.3,
+          5.3,
+          13.3,
+          17.3,
+          22.7,
+          24.0,
+          32.0,
+          38.7,
+          38.7,
+          41.3,
+          46.7,
+          48.0,
+          53.3,
+          56.0,
+          56.0,
+          61.3,
+          64.0,
+          65.3,
+          65.3,
+          66.7,
+          66.7,
+          66.7,
+          69.3,
+          69.3,
+          69.3,
+          69.3,
+          69.3,
+          69.3
+        ]
+      }
+    },
+    "counts_60s": {
+      "blocks": 80,
+      "text": 30,
+      "unlisted": 10,
+      "unaided": 1
+    },
+    "counts_final": {
+      "blocks": 172,
+      "text": 157,
+      "unlisted": 76,
+      "unaided": 47
+    },
+    "total_attempts": 225,
+    "paired_empty": {
+      "faster": 17,
+      "total": 18,
+      "median_before_s": 258.8,
+      "median_after_s": 63.8
+    },
+    "paired_archive": {
+      "faster": 126,
+      "total": 152,
+      "median_before_s": 116.4,
+      "median_after_s": 59.9
+    },
+    "costs_per_success_45": {
+      "unaided": 3.93,
+      "first_use_blocks": 4.62,
+      "first_use_text": 5.41,
+      "reuse_blocks": 0.87,
+      "reuse_text": 1.2,
+      "savings_range_pct": [
+        48,
+        81
+      ]
+    },
+    "cost_curves_25": [
+      {
+        "model": "Gemini 4 Neon",
+        "unaided_pass_at_k": [
+          {
+            "k": 1,
+            "passed": 1,
+            "cost_usd": 21.8
+          },
+          {
+            "k": 2,
+            "passed": 5,
+            "cost_usd": 43.47
+          },
+          {
+            "k": 3,
+            "passed": 6,
+            "cost_usd": 64.72
+          },
+          {
+            "k": 4,
+            "passed": 7,
+            "cost_usd": 85.06
+          },
+          {
+            "k": 5,
+            "passed": 9,
+            "cost_usd": 105.38
+          },
+          {
+            "k": 6,
+            "passed": 10,
+            "cost_usd": 128.63
+          }
+        ],
+        "blocks_one_use": [
+          {
+            "cost_usd": 43.78,
+            "passed": 16
+          },
+          {
+            "cost_usd": 41.48,
+            "passed": 17
+          }
+        ]
+      },
+      {
+        "model": "Claude Fable 5.2",
+        "unaided_pass_at_k": [
+          {
+            "k": 1,
+            "passed": 4,
+            "cost_usd": 18.78
+          },
+          {
+            "k": 2,
+            "passed": 5,
+            "cost_usd": 38.95
+          },
+          {
+            "k": 3,
+            "passed": 7,
+            "cost_usd": 58.57
+          },
+          {
+            "k": 4,
+            "passed": 7,
+            "cost_usd": 71.71
+          },
+          {
+            "k": 5,
+            "passed": 7,
+            "cost_usd": 89.66
+          },
+          {
+            "k": 6,
+            "passed": 9,
+            "cost_usd": 107.33
+          }
+        ],
+        "blocks_one_use": [
+          {
+            "cost_usd": 106.19,
+            "passed": 17
+          },
+          {
+            "cost_usd": 118.66,
+            "passed": 20
+          }
+        ]
+      },
+      {
+        "model": "GPT-6.3-Astra",
+        "unaided_pass_at_k": [
+          {
+            "k": 1,
+            "passed": 7,
+            "cost_usd": 8.82
+          },
+          {
+            "k": 2,
+            "passed": 9,
+            "cost_usd": 18.52
+          },
+          {
+            "k": 3,
+            "passed": 9,
+            "cost_usd": 28.06
+          },
+          {
+            "k": 4,
+            "passed": 12,
+            "cost_usd": 38.08
+          },
+          {
+            "k": 5,
+            "passed": 13,
+            "cost_usd": 47.45
+          },
+          {
+            "k": 6,
+            "passed": 14,
+            "cost_usd": 56.39
+          }
+        ],
+        "blocks_one_use": [
+          {
+            "cost_usd": 43.0,
+            "passed": 22
+          },
+          {
+            "cost_usd": 43.12,
+            "passed": 21
+          }
+        ]
+      }
+    ]
+  },
+  "fig4_transfer": {
+    "pairs": [
+      "Neon->Fable",
+      "Neon->Astra",
+      "Fable->Neon",
+      "Fable->Astra",
+      "Astra->Neon",
+      "Astra->Fable"
+    ],
+    "chains": [
+      {
+        "chain": "deep4:547fa3e534aa",
+        "paper": "arxiv/2609.24449",
+        "label": "H\u00e9non",
+        "is_henon": true,
+        "full_paths": 6,
+        "solved": 6,
+        "links": {
+          "Neon->Fable": 3,
+          "Neon->Astra": 3,
+          "Fable->Neon": 3,
+          "Fable->Astra": 3,
+          "Astra->Neon": 3,
+          "Astra->Fable": 3
+        }
+      },
+      {
+        "chain": "deep4:4564e634552a",
+        "paper": "arxiv/2608.04781",
+        "label": "2608.04781",
+        "is_henon": false,
+        "full_paths": 6,
+        "solved": 6,
+        "links": {
+          "Neon->Fable": 3,
+          "Neon->Astra": 3,
+          "Fable->Neon": 3,
+          "Fable->Astra": 3,
+          "Astra->Neon": 3,
+          "Astra->Fable": 3
+        }
+      },
+      {
+        "chain": "deep4:7cbd56bbe019",
+        "paper": "arxiv/2606.12194",
+        "label": "2606.12194",
+        "is_henon": false,
+        "full_paths": 6,
+        "solved": 6,
+        "links": {
+          "Neon->Fable": 3,
+          "Neon->Astra": 3,
+          "Fable->Neon": 3,
+          "Fable->Astra": 3,
+          "Astra->Neon": 3,
+          "Astra->Fable": 3
+        }
+      },
+      {
+        "chain": "deep4:b2b6893e1950",
+        "paper": "arxiv/2607.00040",
+        "label": "2607.00040",
+        "is_henon": false,
+        "full_paths": 6,
+        "solved": 6,
+        "links": {
+          "Neon->Fable": 3,
+          "Neon->Astra": 3,
+          "Fable->Neon": 3,
+          "Fable->Astra": 3,
+          "Astra->Neon": 3,
+          "Astra->Fable": 3
+        }
+      },
+      {
+        "chain": "deep4:edf19ef2efff",
+        "paper": "arxiv/2610.02199",
+        "label": "2610.02199",
+        "is_henon": false,
+        "full_paths": 6,
+        "solved": 6,
+        "links": {
+          "Neon->Fable": 3,
+          "Neon->Astra": 3,
+          "Fable->Neon": 3,
+          "Fable->Astra": 3,
+          "Astra->Neon": 3,
+          "Astra->Fable": 3
+        }
+      },
+      {
+        "chain": "deep4:f68bd14ebc47",
+        "paper": "arxiv/2610.18199",
+        "label": "2610.18199",
+        "is_henon": false,
+        "full_paths": 6,
+        "solved": 6,
+        "links": {
+          "Neon->Fable": 3,
+          "Neon->Astra": 3,
+          "Fable->Neon": 3,
+          "Fable->Astra": 3,
+          "Astra->Neon": 3,
+          "Astra->Fable": 3
+        }
+      },
+      {
+        "chain": "deep4:3be96e053a65",
+        "paper": "arxiv/2606.12202",
+        "label": "2606.12202",
+        "is_henon": false,
+        "full_paths": 5,
+        "solved": 5,
+        "links": {
+          "Neon->Fable": 3,
+          "Neon->Astra": -1,
+          "Fable->Neon": 3,
+          "Fable->Astra": 3,
+          "Astra->Neon": 3,
+          "Astra->Fable": 3
+        }
+      },
+      {
+        "chain": "deep4:3de0b654a339",
+        "paper": "arxiv/2610.33035",
+        "label": "2610.33035",
+        "is_henon": false,
+        "full_paths": 5,
+        "solved": 5,
+        "links": {
+          "Neon->Fable": 3,
+          "Neon->Astra": 3,
+          "Fable->Neon": 3,
+          "Fable->Astra": 3,
+          "Astra->Neon": -1,
+          "Astra->Fable": 3
+        }
+      },
+      {
+        "chain": "deep4:2ff0840e5075",
+        "paper": "arxiv/2608.00188",
+        "label": "2608.00188",
+        "is_henon": false,
+        "full_paths": 4,
+        "solved": 6,
+        "links": {
+          "Neon->Fable": 3,
+          "Neon->Astra": 3,
+          "Fable->Neon": 1,
+          "Fable->Astra": 1,
+          "Astra->Neon": 3,
+          "Astra->Fable": 3
+        }
+      },
+      {
+        "chain": "deep4:57073ca75fd8",
+        "paper": "arxiv/2607.23302",
+        "label": "2607.23302",
+        "is_henon": false,
+        "full_paths": 4,
+        "solved": 6,
+        "links": {
+          "Neon->Fable": 3,
+          "Neon->Astra": 2,
+          "Fable->Neon": 3,
+          "Fable->Astra": 2,
+          "Astra->Neon": 3,
+          "Astra->Fable": 3
+        }
+      },
+      {
+        "chain": "deep4:a5d7b642ee4e",
+        "paper": "arxiv/2607.22627",
+        "label": "2607.22627",
+        "is_henon": false,
+        "full_paths": 4,
+        "solved": 6,
+        "links": {
+          "Neon->Fable": 3,
+          "Neon->Astra": 3,
+          "Fable->Neon": 2,
+          "Fable->Astra": 2,
+          "Astra->Neon": 3,
+          "Astra->Fable": 3
+        }
+      },
+      {
+        "chain": "deep4:b49b6a25d6f8",
+        "paper": "arxiv/2607.27199",
+        "label": "2607.27199",
+        "is_henon": false,
+        "full_paths": 4,
+        "solved": 6,
+        "links": {
+          "Neon->Fable": 3,
+          "Neon->Astra": 3,
+          "Fable->Neon": 3,
+          "Fable->Astra": 3,
+          "Astra->Neon": 2,
+          "Astra->Fable": 2
+        }
+      },
+      {
+        "chain": "deep4:e8549d64f592",
+        "paper": "arxiv/2607.00091",
+        "label": "2607.00091",
+        "is_henon": false,
+        "full_paths": 4,
+        "solved": 6,
+        "links": {
+          "Neon->Fable": 3,
+          "Neon->Astra": 3,
+          "Fable->Neon": 3,
+          "Fable->Astra": 3,
+          "Astra->Neon": 2,
+          "Astra->Fable": 2
+        }
+      },
+      {
+        "chain": "deep4:aa8aacbc4ba6",
+        "paper": "arxiv/2606.05977",
+        "label": "2606.05977",
+        "is_henon": false,
+        "full_paths": 2,
+        "solved": 5,
+        "links": {
+          "Neon->Fable": 3,
+          "Neon->Astra": 3,
+          "Fable->Neon": 2,
+          "Fable->Astra": 2,
+          "Astra->Neon": 0,
+          "Astra->Fable": -1
+        }
+      },
+      {
+        "chain": "deep4:c8c8e6b9b0eb",
+        "paper": "arxiv/2609.05286",
+        "label": "2609.05286",
+        "is_henon": false,
+        "full_paths": 2,
+        "solved": 2,
+        "links": {
+          "Neon->Fable": -1,
+          "Neon->Astra": -1,
+          "Fable->Neon": -1,
+          "Fable->Astra": 3,
+          "Astra->Neon": -1,
+          "Astra->Fable": 3
+        }
+      },
+      {
+        "chain": "deep4:4798f375eba7",
+        "paper": "arxiv/2606.27191",
+        "label": "2606.27191",
+        "is_henon": false,
+        "full_paths": 1,
+        "solved": 1,
+        "links": {
+          "Neon->Fable": -1,
+          "Neon->Astra": -1,
+          "Fable->Neon": -1,
+          "Fable->Astra": -1,
+          "Astra->Neon": -1,
+          "Astra->Fable": 3
+        }
+      },
+      {
+        "chain": "deep4:71b004b68501",
+        "paper": "arxiv/2608.19160",
+        "label": "2608.19160",
+        "is_henon": false,
+        "full_paths": 0,
+        "solved": 6,
+        "links": {
+          "Neon->Fable": 2,
+          "Neon->Astra": 2,
+          "Fable->Neon": 2,
+          "Fable->Astra": 2,
+          "Astra->Neon": 2,
+          "Astra->Fable": 2
+        }
+      },
+      {
+        "chain": "deep4:c3d42e302569",
+        "paper": "arxiv/2609.19028",
+        "label": "2609.19028",
+        "is_henon": false,
+        "full_paths": 0,
+        "solved": 3,
+        "links": {
+          "Neon->Fable": -1,
+          "Neon->Astra": -1,
+          "Fable->Neon": 2,
+          "Fable->Astra": -1,
+          "Astra->Neon": 2,
+          "Astra->Fable": 2
+        }
+      },
+      {
+        "chain": "deep4:7f172e8a2b19",
+        "paper": "arxiv/2606.05977",
+        "label": "2606.05977",
+        "is_henon": false,
+        "full_paths": 0,
+        "solved": 1,
+        "links": {
+          "Neon->Fable": -1,
+          "Neon->Astra": -1,
+          "Fable->Neon": -1,
+          "Fable->Astra": 2,
+          "Astra->Neon": -1,
+          "Astra->Fable": -1
+        }
+      },
+      {
+        "chain": "deep4:0fdc528d5f9a",
+        "paper": "arxiv/2610.05990",
+        "label": "2610.05990",
+        "is_henon": false,
+        "full_paths": 0,
+        "solved": 0,
+        "links": {
+          "Neon->Fable": -1,
+          "Neon->Astra": -1,
+          "Fable->Neon": -1,
+          "Fable->Astra": -1,
+          "Astra->Neon": -1,
+          "Astra->Fable": -1
+        }
+      }
+    ],
+    "total_full_paths": 71,
+    "total_solved": 94,
+    "total_attempts": 120,
+    "matrix_rows": [
+      "Unaided",
+      "Neon",
+      "Fable",
+      "Astra"
+    ],
+    "matrix_cols": [
+      "Neon",
+      "Fable",
+      "Astra",
+      "Haiku",
+      "Luna"
+    ],
+    "matrix": [
+      {
+        "library": "Unaided",
+        "cells": [
+          {
+            "recipient": "Neon",
+            "accepted": 5,
+            "attempts": 25,
+            "is_self": false
+          },
+          {
+            "recipient": "Fable",
+            "accepted": 6,
+            "attempts": 25,
+            "is_self": false
+          },
+          {
+            "recipient": "Astra",
+            "accepted": 10,
+            "attempts": 25,
+            "is_self": false
+          },
+          {
+            "recipient": "Haiku",
+            "accepted": 0,
+            "attempts": 25,
+            "is_self": false
+          },
+          {
+            "recipient": "Luna",
+            "accepted": 0,
+            "attempts": 25,
+            "is_self": false
+          }
+        ]
+      },
+      {
+        "library": "Neon",
+        "cells": [
+          {
+            "recipient": "Neon",
+            "accepted": 18,
+            "attempts": 25,
+            "is_self": true
+          },
+          {
+            "recipient": "Fable",
+            "accepted": 18,
+            "attempts": 25,
+            "is_self": false
+          },
+          {
+            "recipient": "Astra",
+            "accepted": 18,
+            "attempts": 25,
+            "is_self": false
+          },
+          {
+            "recipient": "Haiku",
+            "accepted": 11,
+            "attempts": 25,
+            "is_self": false
+          },
+          {
+            "recipient": "Luna",
+            "accepted": 0,
+            "attempts": 25,
+            "is_self": false
+          }
+        ]
+      },
+      {
+        "library": "Fable",
+        "cells": [
+          {
+            "recipient": "Neon",
+            "accepted": 18,
+            "attempts": 25,
+            "is_self": false
+          },
+          {
+            "recipient": "Fable",
+            "accepted": 20,
+            "attempts": 25,
+            "is_self": true
+          },
+          {
+            "recipient": "Astra",
+            "accepted": 20,
+            "attempts": 25,
+            "is_self": false
+          },
+          {
+            "recipient": "Haiku",
+            "accepted": 14,
+            "attempts": 25,
+            "is_self": false
+          },
+          {
+            "recipient": "Luna",
+            "accepted": 0,
+            "attempts": 25,
+            "is_self": false
+          }
+        ]
+      },
+      {
+        "library": "Astra",
+        "cells": [
+          {
+            "recipient": "Neon",
+            "accepted": 19,
+            "attempts": 25,
+            "is_self": false
+          },
+          {
+            "recipient": "Fable",
+            "accepted": 21,
+            "attempts": 25,
+            "is_self": false
+          },
+          {
+            "recipient": "Astra",
+            "accepted": 21,
+            "attempts": 25,
+            "is_self": true
+          },
+          {
+            "recipient": "Haiku",
+            "accepted": 12,
+            "attempts": 25,
+            "is_self": false
+          },
+          {
+            "recipient": "Luna",
+            "accepted": 2,
+            "attempts": 25,
+            "is_self": false
+          }
+        ]
+      }
+    ]
+  },
+  "fig5_withdrawal": {
+    "replay": {
+      "total_requests": 24000,
+      "stale": 0,
+      "keep": {
+        "kept": 1000,
+        "requests": 1000
+      },
+      "withdraw": {
+        "blocked": 800,
+        "kept": 200,
+        "requests": 1000
+      },
+      "revised": {
+        "rebuilt": 800,
+        "kept": 200,
+        "requests": 1000
+      }
+    },
+    "live_checks": [
+      {
+        "suite": "deep4",
+        "assignment": "deep4:0fdc528d5f9a",
+        "retired": 3,
+        "ms": 12.504,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:2ff0840e5075",
+        "retired": 3,
+        "ms": 6.641,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:3be96e053a65",
+        "retired": 3,
+        "ms": 8.303,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:3de0b654a339",
+        "retired": 3,
+        "ms": 9.252,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:4564e634552a",
+        "retired": 3,
+        "ms": 4.109,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:4798f375eba7",
+        "retired": 3,
+        "ms": 3.545,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:547fa3e534aa",
+        "retired": 3,
+        "ms": 8.176,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:57073ca75fd8",
+        "retired": 3,
+        "ms": 4.262,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:71b004b68501",
+        "retired": 3,
+        "ms": 4.88,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:7cbd56bbe019",
+        "retired": 3,
+        "ms": 11.352,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:7f172e8a2b19",
+        "retired": 3,
+        "ms": 6.841,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:a5d7b642ee4e",
+        "retired": 3,
+        "ms": 5.524,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:aa8aacbc4ba6",
+        "retired": 3,
+        "ms": 5.012,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:b2b6893e1950",
+        "retired": 3,
+        "ms": 5.855,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:b49b6a25d6f8",
+        "retired": 3,
+        "ms": 7.847,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:c3d42e302569",
+        "retired": 3,
+        "ms": 3.391,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:c8c8e6b9b0eb",
+        "retired": 3,
+        "ms": 7.143,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:e8549d64f592",
+        "retired": 3,
+        "ms": 4.887,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:edf19ef2efff",
+        "retired": 3,
+        "ms": 6.256,
+        "failed_recheck": true
+      },
+      {
+        "suite": "deep4",
+        "assignment": "deep4:f68bd14ebc47",
+        "retired": 3,
+        "ms": 7.897,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:0bc81e02169b",
+        "retired": 8,
+        "ms": 5.538,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:0dc5298ee4bd",
+        "retired": 8,
+        "ms": 6.576,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:166847022b51",
+        "retired": 8,
+        "ms": 5.036,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:26f28b7ef7b0",
+        "retired": 8,
+        "ms": 13.391,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:2717ce2f25b8",
+        "retired": 8,
+        "ms": 5.763,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:3db1a2ad323a",
+        "retired": 8,
+        "ms": 39.484,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:42864c3ba80a",
+        "retired": 8,
+        "ms": 5.035,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:4a199e5fc609",
+        "retired": 8,
+        "ms": 12.07,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:4a70ee584624",
+        "retired": 8,
+        "ms": 16.06,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:60184f39b7ab",
+        "retired": 8,
+        "ms": 25.206,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:76c599cb01f0",
+        "retired": 8,
+        "ms": 6.711,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:78f3dc76e061",
+        "retired": 8,
+        "ms": 7.172,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:83bbe7de27c8",
+        "retired": 8,
+        "ms": 5.027,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:88369eab56d7",
+        "retired": 8,
+        "ms": 8.299,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:a393657feb11",
+        "retired": 8,
+        "ms": 4.852,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:a8732e2ebd80",
+        "retired": 8,
+        "ms": 27.42,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:b4c09410cee0",
+        "retired": 8,
+        "ms": 20.092,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:c41368568f07",
+        "retired": 8,
+        "ms": 5.246,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:d9adb7616185",
+        "retired": 8,
+        "ms": 10.811,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:dcc7750a9182",
+        "retired": 8,
+        "ms": 16.83,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:eac2507ace85",
+        "retired": 8,
+        "ms": 7.818,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:f222eaba05fc",
+        "retired": 8,
+        "ms": 5.982,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:f76dbf5c5e1a",
+        "retired": 8,
+        "ms": 10.291,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:fae9d59d1b85",
+        "retired": 8,
+        "ms": 5.226,
+        "failed_recheck": true
+      },
+      {
+        "suite": "scaling25",
+        "assignment": "dag:fd11843e2015",
+        "retired": 8,
+        "ms": 6.071,
+        "failed_recheck": true
+      }
+    ],
+    "median_ms": 6.711,
+    "min_ms": 3.391,
+    "max_ms": 39.484,
+    "failed_count": 45,
+    "clamp_stream": {
+      "withdraw_after": 50,
+      "model_calls_without_reuse": 106,
+      "model_calls_with_reuse": 42,
+      "correct_without_reuse": 101,
+      "correct_with_reuse": 105,
+      "total_tasks": 106,
+      "events": [
+        {
+          "position": 2,
+          "route_status": "no_receipt",
+          "committed": true,
+          "direct_execution": false,
+          "wall_ms": 8818.8
+        },
+        {
+          "position": 15,
+          "route_status": "routed",
+          "committed": false,
+          "direct_execution": true,
+          "wall_ms": 87.2
+        },
+        {
+          "position": 29,
+          "route_status": "routed",
+          "committed": false,
+          "direct_execution": true,
+          "wall_ms": 66.2
+        },
+        {
+          "position": 33,
+          "route_status": "routed",
+          "committed": false,
+          "direct_execution": true,
+          "wall_ms": 60.7
+        },
+        {
+          "position": 40,
+          "route_status": "routed",
+          "committed": false,
+          "direct_execution": true,
+          "wall_ms": 61.1
+        },
+        {
+          "position": 43,
+          "route_status": "routed",
+          "committed": false,
+          "direct_execution": true,
+          "wall_ms": 45.0
+        },
+        {
+          "position": 47,
+          "route_status": "routed",
+          "committed": false,
+          "direct_execution": true,
+          "wall_ms": 46.8
+        },
+        {
+          "position": 56,
+          "route_status": "no_receipt",
+          "committed": true,
+          "direct_execution": false,
+          "wall_ms": 9071.1
+        },
+        {
+          "position": 64,
+          "route_status": "routed",
+          "committed": false,
+          "direct_execution": true,
+          "wall_ms": 44.7
+        },
+        {
+          "position": 68,
+          "route_status": "routed",
+          "committed": false,
+          "direct_execution": true,
+          "wall_ms": 59.3
+        },
+        {
+          "position": 70,
+          "route_status": "routed",
+          "committed": false,
+          "direct_execution": true,
+          "wall_ms": 47.8
+        },
+        {
+          "position": 77,
+          "route_status": "routed",
+          "committed": false,
+          "direct_execution": true,
+          "wall_ms": 42.9
+        },
+        {
+          "position": 81,
+          "route_status": "routed",
+          "committed": false,
+          "direct_execution": true,
+          "wall_ms": 65.3
+        },
+        {
+          "position": 95,
+          "route_status": "routed",
+          "committed": false,
+          "direct_execution": true,
+          "wall_ms": 42.9
+        },
+        {
+          "position": 103,
+          "route_status": "routed",
+          "committed": false,
+          "direct_execution": true,
+          "wall_ms": 42.4
+        }
+      ]
+    }
+  }
+}
