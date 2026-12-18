@@ -87,6 +87,7 @@ class LeanState:
     """Lean daemon readiness shared between the app lifespan and the orchestrator."""
 
     ready: bool = True
+    starting: bool = False
     error: str | None = None
 
 
@@ -630,8 +631,20 @@ class ChatOrchestrator:
                 self.stores.prepare_emission_target, session_id, ident, statement, code
             )
             active = await asyncio.to_thread(self.stores.list_active_blocks, session_id)
-            mentioned = [b.const_name for b in active
-                         if re.search(r"(?<![\w.])" + re.escape(b.const_name) + r"(?![\w.])", code)]
+            opens_stored = bool(re.search(r"\bopen\s+Stored\b", strip_comments(code)))
+            mentioned = [
+                b.const_name
+                for b in active
+                if re.search(r"(?<![\w.])" + re.escape(b.const_name) + r"(?![\w.])", code)
+                or (
+                    opens_stored
+                    and b.const_name.startswith("Stored.")
+                    and re.search(
+                        r"(?<![\w.])" + re.escape(b.const_name.removeprefix("Stored.")) + r"(?![\w.])",
+                        code,
+                    )
+                )
+            ]
             refs = await asyncio.to_thread(self.stores.authorized_refs, session_id, mentioned) if mentioned else []
             retired = await asyncio.to_thread(self.stores.retired_names, session_id)
             try:

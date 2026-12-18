@@ -62,11 +62,15 @@ class Settings:
     gemini_api_key: str | None
     gemini_model: str
     gemini_base_url: str
+    anthropic_api_key: str | None
+    anthropic_model: str
+    anthropic_base_url: str
     openai_api_key: str | None
     openai_model: str
     openai_base_url: str
     allow_local_cli: bool
     agy_bin: str | None
+    claude_bin: str | None
     codex_bin: str | None
     gigalean_host: str
     gigalean_offline: bool
@@ -120,11 +124,17 @@ class Settings:
             gemini_base_url=os.environ.get(
                 "GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta"
             ).rstrip("/"),
+            anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY") or None,
+            anthropic_model=os.environ.get("FABLE_MODEL", os.environ.get("ANTHROPIC_MODEL", "claude-fable-5-2")).strip(),
+            anthropic_base_url=os.environ.get(
+                "ANTHROPIC_BASE_URL", "https://api.anthropic.com/v1"
+            ).rstrip("/"),
             openai_api_key=os.environ.get("OPENAI_API_KEY") or None,
             openai_model=os.environ.get("ASTRA_MODEL", os.environ.get("OPENAI_MODEL", "gpt-6.3-astra")).strip(),
             openai_base_url=os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
             allow_local_cli=allow_cli,
             agy_bin=shutil.which("agy") if allow_cli else None,
+            claude_bin=shutil.which("claude") if allow_cli else None,
             codex_bin=shutil.which("codex") if allow_cli else None,
             gigalean_host=os.environ.get("GIGALEAN_HOST", "api.gigalean.org").strip(),
             gigalean_offline=_env_bool("VBM_OFFLINE", False),

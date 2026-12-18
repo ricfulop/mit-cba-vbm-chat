@@ -162,13 +162,13 @@ Reply with ONE JSON object {{"lean_code": "<full corrected code>"}} and nothing 
 
 STARTER_PROMPTS: list[StarterPrompt] = [
     StarterPrompt(
-        id="amgm",
-        category="Algebra",
-        title="AM-GM for two reals",
-        prompt="Prove that for all real numbers a, b ≥ 0, (a + b)/2 ≥ √(ab). Then state the cleanest Lean-friendly form.",
-        follow_up="Now use that result to prove that for x > 0, x + 1/x ≥ 2.",
+        id="henon",
+        category="Dynamics · Fig. 1C",
+        title="Hénon map forward escape",
+        prompt="For the Hénon map (x, y) ↦ (x² + c − b y, x) with b ≠ 0, show that when |x| > R and |x| ≥ |y| (for suitable R), |x₁| > 2|x| and the orbit escapes in forward time.",
+        follow_up="Now invoke that forward-escape result together with backward escape to prove any doubly bounded orbit satisfies |x|, |y| ≤ R.",
         recommended_mode=VerifyMode.VERIFY,
-        needs_mathlib=True,
+        needs_mathlib=False,
     ),
     StarterPrompt(
         id="gauss-sum",
@@ -178,6 +178,15 @@ STARTER_PROMPTS: list[StarterPrompt] = [
         follow_up="Using that formula, show that the sum of the first n odd numbers is n².",
         recommended_mode=VerifyMode.VERIFY,
         needs_mathlib=False,
+    ),
+    StarterPrompt(
+        id="amgm",
+        category="Algebra",
+        title="AM-GM for two reals",
+        prompt="Prove that for all real numbers a, b ≥ 0, (a + b)/2 ≥ √(ab). Then state the cleanest Lean-friendly form.",
+        follow_up="Now use that result to prove that for x > 0, x + 1/x ≥ 2.",
+        recommended_mode=VerifyMode.VERIFY,
+        needs_mathlib=True,
     ),
     StarterPrompt(
         id="primes",
@@ -201,15 +210,6 @@ STARTER_PROMPTS: list[StarterPrompt] = [
         category="Physics",
         title="Schwarzschild metric & geodesics",
         prompt="Write the Schwarzschild metric, derive the geodesic equation for radial infall, and find what GigaLean has formalized about it.",
-        recommended_mode=VerifyMode.SCAN,
-        needs_mathlib=True,
-    ),
-    StarterPrompt(
-        id="lorentz",
-        category="Physics",
-        title="Lorentz factor & energy-momentum",
-        prompt="Derive the Lorentz factor γ = 1/√(1 − v²/c²) and show that E² = (pc)² + (mc²)² for a free particle.",
-        follow_up="From that relation, show that a massless particle has E = pc.",
         recommended_mode=VerifyMode.SCAN,
         needs_mathlib=True,
     ),

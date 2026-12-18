@@ -1,6 +1,6 @@
-"""Neon (Gemini REST) and Astra (OpenAI-compatible REST) provider adapters.
+"""Neon (Gemini REST), Fable 5.2 (Anthropic Messages REST), and Astra (OpenAI-compatible REST) adapters.
 
-API keys travel only in request headers (``x-goog-api-key`` / ``Authorization``),
+API keys travel only in request headers (``x-goog-api-key`` / ``x-api-key`` / ``Authorization``),
 are never placed in URLs, and are never logged or echoed in error text.
 """
 
@@ -38,10 +38,15 @@ class ApiKeys:
     """Per-request bring-your-own keys (never persisted or logged)."""
 
     gemini: str | None = None
+    anthropic: str | None = None
     openai: str | None = None
 
     def __repr__(self) -> str:  # never leak keys through repr/logging
-        return f"ApiKeys(gemini={'set' if self.gemini else None}, openai={'set' if self.openai else None})"
+        return (
+            f"ApiKeys(gemini={'set' if self.gemini else None}, "
+            f"anthropic={'set' if self.anthropic else None}, "
+            f"openai={'set' if self.openai else None})"
+        )
 
 
 @dataclass(frozen=True)
@@ -105,9 +110,38 @@ def _scrub(text: str, secrets: Sequence[str | None]) -> str:
 
 
 class LlmRouter:
-    """Routes ``ModelId.NEON`` / ``ModelId.ASTRA`` to their REST (or local CLI) transports."""
+    """Routes ``ModelId.NEON`` / ``ModelId.FABLE`` / ``ModelId.ASTRA`` to REST (or local CLI) transports."""
 
-    LABELS = {ModelId.NEON: "Neon", ModelId.ASTRA: "Astra"}
+    LABELS = {
+        ModelId.NEON: "Neon",
+        ModelId.FABLE: "Fable 5.2",
+        ModelId.ASTRA: "Astra 6.3",
+    }
+    _NOT_CONFIGURED = {
+        ModelId.NEON: "Neon is not configured: set GEMINI_API_KEY on the server or send the X-Gemini-Api-Key header.",
+        ModelId.FABLE: "Fable 5.2 is not configured: set ANTHROPIC_API_KEY on the server or send the X-Anthropic-Api-Key header.",
+        ModelId.ASTRA: "Astra 6.3 is not configured: set OPENAI_API_KEY on the server or send the X-OpenAI-Api-Key header.",
+    }
+    _KEY_FIELDS = {
+        ModelId.NEON: "gemini",
+        ModelId.FABLE: "anthropic",
+        ModelId.ASTRA: "openai",
+    }
+    _SETTINGS_KEY_FIELDS = {
+        ModelId.NEON: "gemini_api_key",
+        ModelId.FABLE: "anthropic_api_key",
+        ModelId.ASTRA: "openai_api_key",
+    }
+    _CLI_FIELDS = {
+        ModelId.NEON: "agy_bin",
+        ModelId.FABLE: "claude_bin",
+        ModelId.ASTRA: "codex_bin",
+    }
+    _MODEL_FIELDS = {
+        ModelId.NEON: "gemini_model",
+        ModelId.FABLE: "anthropic_model",
+        ModelId.ASTRA: "openai_model",
+    }
 
     def __init__(self, settings: Settings, *, client: httpx.AsyncClient | None = None) -> None:
         self.settings = settings
@@ -123,17 +157,17 @@ class LlmRouter:
 
     # ----------------------------------------------------------- configuration
     def _settings_key(self, model: ModelId) -> str | None:
-        return self.settings.gemini_api_key if model == ModelId.NEON else self.settings.openai_api_key
+        return getattr(self.settings, self._SETTINGS_KEY_FIELDS[model])
 
     def _cli_bin(self, model: ModelId) -> str | None:
         if not self.settings.allow_local_cli:
             return None
-        return self.settings.agy_bin if model == ModelId.NEON else self.settings.codex_bin
+        return getattr(self.settings, self._CLI_FIELDS[model])
 
     def _request_key(self, model: ModelId, api_keys: ApiKeys | None) -> str | None:
         if api_keys is None:
             return None
-        key = api_keys.gemini if model == ModelId.NEON else api_keys.openai
+        key = getattr(api_keys, self._KEY_FIELDS[model])
         return key.strip() if key and key.strip() else None
 
     def _resolve_key(self, model: ModelId, api_keys: ApiKeys | None) -> str | None:
@@ -144,7 +178,7 @@ class LlmRouter:
 
     def model_status(self) -> dict[str, ModelStatus]:
         out: dict[str, ModelStatus] = {}
-        for mid in (ModelId.NEON, ModelId.ASTRA):
+        for mid in (ModelId.NEON, ModelId.FABLE, ModelId.ASTRA):
             api = bool(self._settings_key(mid))
             cli = self._cli_bin(mid) is not None
             out[mid.value] = ModelStatus(
@@ -163,7 +197,7 @@ class LlmRouter:
             if not MODEL_OVERRIDE_RE.fullmatch(cleaned):
                 raise LlmError("invalid model override")
             return cleaned
-        return self.settings.gemini_model if model == ModelId.NEON else self.settings.openai_model
+        return getattr(self.settings, self._MODEL_FIELDS[model])
 
     def is_configured(self, model: ModelId, api_keys: ApiKeys | None = None) -> bool:
         return bool(self._request_key(model, api_keys) or self._settings_key(model) or self._cli_bin(model))
@@ -190,11 +224,12 @@ class LlmRouter:
         t0 = time.perf_counter()
         usage = [0, 0]
         if key:
-            gen = (
-                self._gemini_stream(name, key, system_prompt, msgs, max_tokens, temperature, usage)
-                if model == ModelId.NEON
-                else self._openai_stream(name, key, system_prompt, msgs, max_tokens, temperature, usage)
-            )
+            streamers = {
+                ModelId.NEON: self._gemini_stream,
+                ModelId.FABLE: self._anthropic_stream,
+                ModelId.ASTRA: self._openai_stream,
+            }
+            gen = streamers[model](name, key, system_prompt, msgs, max_tokens, temperature, usage)
         else:
             cli = self._cli_bin(model)
             if cli is None:
@@ -221,10 +256,12 @@ class LlmRouter:
         t0 = time.perf_counter()
         msgs = [("user", user_prompt)]
         if key:
-            if model == ModelId.NEON:
-                text, tin, tout = await self._gemini_complete(name, key, system_prompt, msgs, max_tokens)
-            else:
-                text, tin, tout = await self._openai_complete(name, key, system_prompt, msgs, max_tokens)
+            completers = {
+                ModelId.NEON: self._gemini_complete,
+                ModelId.FABLE: self._anthropic_complete,
+                ModelId.ASTRA: self._openai_complete,
+            }
+            text, tin, tout = await completers[model](name, key, system_prompt, msgs, max_tokens)
         else:
             cli = self._cli_bin(model)
             if cli is None:
@@ -234,11 +271,9 @@ class LlmRouter:
         data = extract_json_object(text)
         return data, LlmUsage(tin, tout, name, round((time.perf_counter() - t0) * 1000.0, 2))
 
-    @staticmethod
-    def _not_configured_message(model: ModelId) -> str:
-        if model == ModelId.NEON:
-            return "Neon is not configured: set GEMINI_API_KEY on the server or send the X-Gemini-Api-Key header."
-        return "Astra is not configured: set OPENAI_API_KEY on the server or send the X-OpenAI-Api-Key header."
+    @classmethod
+    def _not_configured_message(cls, model: ModelId) -> str:
+        return cls._NOT_CONFIGURED[model]
 
     # ------------------------------------------------------------------ Gemini
     def _gemini_url(self, name: str, method: str, suffix: str = "") -> str:
@@ -347,6 +382,115 @@ class LlmRouter:
         usage = [0, 0]
         self._gemini_usage(data, usage)
         return self._gemini_text(data), usage[0], usage[1]
+
+    # --------------------------------------------------------------- Anthropic
+    @staticmethod
+    def _anthropic_payload(
+        name: str,
+        system_prompt: str,
+        msgs: Sequence[tuple[str, str]],
+        max_tokens: int,
+        temperature: float | None,
+        *,
+        stream: bool,
+    ) -> dict[str, Any]:
+        messages: list[dict[str, str]] = []
+        for role, text in msgs:
+            arole = "assistant" if role == "assistant" else "user"
+            if messages and messages[-1]["role"] == arole:
+                messages[-1]["content"] += "\n\n" + text
+            else:
+                messages.append({"role": arole, "content": text})
+        while messages and messages[0]["role"] != "user":
+            messages.pop(0)
+        payload: dict[str, Any] = {
+            "model": name,
+            "system": system_prompt,
+            "messages": messages,
+            "max_tokens": int(max_tokens),
+            "stream": bool(stream),
+        }
+        if temperature is not None:
+            payload["temperature"] = float(temperature)
+        return payload
+
+    async def _anthropic_stream(
+        self, name: str, key: str, system_prompt: str, msgs: Sequence[tuple[str, str]],
+        max_tokens: int, temperature: float, usage: list[int],
+    ) -> AsyncIterator[str]:
+        url = f"{self.settings.anthropic_base_url}/messages"
+        payload = self._anthropic_payload(name, system_prompt, msgs, max_tokens, temperature, stream=True)
+        headers = {
+            "x-api-key": key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        try:
+            async with self._client.stream("POST", url, json=payload, headers=headers) as resp:
+                if resp.status_code != 200:
+                    raw = (await resp.aread()).decode("utf-8", "replace")
+                    raise LlmError(f"Fable HTTP {resp.status_code}: {_scrub(raw, [key])}")
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if not data or data == "[DONE]":
+                        continue
+                    try:
+                        chunk = json.loads(data)
+                    except ValueError:
+                        continue
+                    if not isinstance(chunk, Mapping):
+                        continue
+                    ctype = chunk.get("type")
+                    if ctype == "message_start":
+                        msg = chunk.get("message")
+                        u = msg.get("usage") if isinstance(msg, Mapping) else None
+                        if isinstance(u, Mapping) and isinstance(u.get("input_tokens"), int):
+                            usage[0] = u["input_tokens"]
+                    elif ctype == "content_block_delta":
+                        delta = chunk.get("delta")
+                        if isinstance(delta, Mapping) and delta.get("type") == "text_delta":
+                            text = delta.get("text")
+                            if isinstance(text, str) and text:
+                                yield text
+                    elif ctype == "message_delta":
+                        u = chunk.get("usage")
+                        if isinstance(u, Mapping) and isinstance(u.get("output_tokens"), int):
+                            usage[1] = u["output_tokens"]
+        except httpx.HTTPError as exc:
+            raise LlmError(f"Fable request failed: {type(exc).__name__}") from exc
+
+    async def _anthropic_complete(
+        self, name: str, key: str, system_prompt: str, msgs: Sequence[tuple[str, str]], max_tokens: int,
+    ) -> tuple[str, int, int]:
+        url = f"{self.settings.anthropic_base_url}/messages"
+        payload = self._anthropic_payload(name, system_prompt, msgs, max_tokens, 0.1, stream=False)
+        headers = {
+            "x-api-key": key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        try:
+            resp = await self._client.post(url, json=payload, headers=headers)
+        except httpx.HTTPError as exc:
+            raise LlmError(f"Fable request failed: {type(exc).__name__}") from exc
+        if resp.status_code != 200:
+            raise LlmError(f"Fable HTTP {resp.status_code}: {_scrub(resp.text, [key])}")
+        try:
+            data = resp.json()
+            blocks = data.get("content")
+            text = "".join(
+                b["text"]
+                for b in (blocks if isinstance(blocks, list) else [])
+                if isinstance(b, Mapping) and b.get("type") == "text" and isinstance(b.get("text"), str)
+            )
+        except (ValueError, TypeError) as exc:
+            raise LlmError("Fable returned an unexpected response") from exc
+        u = data.get("usage") if isinstance(data, Mapping) else None
+        tin = u.get("input_tokens", 0) if isinstance(u, Mapping) else 0
+        tout = u.get("output_tokens", 0) if isinstance(u, Mapping) else 0
+        return text, int(tin or 0), int(tout or 0)
 
     # ------------------------------------------------------------------ OpenAI
     def _openai_payload(
@@ -457,7 +601,7 @@ class LlmRouter:
     ) -> AsyncIterator[str]:
         convo = "\n\n".join(f"{'Assistant' if r == 'assistant' else 'User'}: {c}" for r, c in msgs)
         prompt = f"{system_prompt}\n\n{convo}\n\nAssistant:"
-        if model == ModelId.NEON:
+        if model in (ModelId.NEON, ModelId.FABLE):
             args = [exe, "-p", prompt, "--model", name, "--output-format", "text"]
             stdin_data: bytes | None = None
         else:

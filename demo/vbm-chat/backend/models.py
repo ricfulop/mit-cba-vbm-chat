@@ -15,6 +15,7 @@ MODEL_OVERRIDE_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,120}$")
 
 class ModelId(StrEnum):
     NEON = "neon"
+    FABLE = "fable"
     ASTRA = "astra"
 
 
@@ -273,6 +274,7 @@ class ModelStatus(BaseModel):
 class HealthResponse(BaseModel):
     ok: bool
     lean_ready: bool
+    lean_starting: bool = False
     lean_commit: str
     base_mods: list[str]
     mathlib_loaded: bool
@@ -283,6 +285,68 @@ class HealthResponse(BaseModel):
     gigalean_offline: bool = False
     active_sessions: int = 0
     use_global_cache: bool = True
+
+
+class SandboxStepPreview(BaseModel):
+    step_num: int
+    const_name: str
+    title: str
+    summary: str
+    author_model: str
+    depends_on: list[str] = Field(default_factory=list)
+    lean_code: str
+
+
+class SandboxScenario(BaseModel):
+    id: str
+    figure: str
+    title: str
+    subtitle: str
+    description: str
+    needs_mathlib: bool = False
+    default_withdraw_const: str = ""
+    steps: list[SandboxStepPreview] = Field(default_factory=list)
+
+
+class SandboxRunRequest(BaseModel):
+    session_id: str
+    scenario_id: str = Field(..., min_length=1, max_length=64)
+    recipient_model: ModelId = ModelId.NEON
+    use_global_cache: bool = False
+
+    @field_validator("session_id")
+    @classmethod
+    def _check_session_id(cls, value: str) -> str:
+        if not SESSION_ID_RE.fullmatch(value):
+            raise ValueError("session_id must be 8-64 chars of [A-Za-z0-9_-]")
+        return value
+
+
+class ProbeRetiredRequest(BaseModel):
+    session_id: str
+    const_name: str
+
+    @field_validator("session_id")
+    @classmethod
+    def _check_session_id(cls, value: str) -> str:
+        if not SESSION_ID_RE.fullmatch(value):
+            raise ValueError("session_id must be 8-64 chars of [A-Za-z0-9_-]")
+        return value
+
+    @field_validator("const_name")
+    @classmethod
+    def _check_const_name(cls, value: str) -> str:
+        if not STORED_IDENT_RE.fullmatch(value):
+            raise ValueError("const_name must be a valid Stored.* identifier")
+        return value
+
+
+class ProbeRetiredResponse(BaseModel):
+    const_name: str
+    blocked: bool
+    stage: str
+    diagnostic: str
+    elapsed_ms: float
 
 
 class StarterPrompt(BaseModel):

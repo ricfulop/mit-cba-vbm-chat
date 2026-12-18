@@ -77,6 +77,7 @@ def _sse(event: str, data: Any) -> str:
 def _api_keys(request: Request) -> ApiKeys:
     return ApiKeys(
         gemini=request.headers.get("x-gemini-api-key") or None,
+        anthropic=request.headers.get("x-anthropic-api-key") or None,
         openai=request.headers.get("x-openai-api-key") or None,
     )
 
@@ -112,6 +113,7 @@ def create_app(
     async def _start_verifier() -> None:
         if verifier is None:
             return
+        lean_state.starting = True
         try:
             await asyncio.to_thread(verifier.start)
             status = await asyncio.to_thread(verifier.health)
@@ -125,6 +127,8 @@ def create_app(
             lean_state.ready = False
             lean_state.error = f"Lean daemon failed to start: {type(exc).__name__}: {exc}"[:300]
             log.error("lean daemon start failed: %s", type(exc).__name__)
+        finally:
+            lean_state.starting = False
 
     async def _purge_loop() -> None:
         while True:
@@ -158,7 +162,7 @@ def create_app(
         allow_origins=list(settings.cors_origins),
         allow_credentials=False,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "X-Gemini-Api-Key", "X-OpenAI-Api-Key"],
+        allow_headers=["Content-Type", "X-Gemini-Api-Key", "X-Anthropic-Api-Key", "X-OpenAI-Api-Key"],
     )
     app.state.settings = settings
     app.state.orchestrator = orchestrator
@@ -203,6 +207,7 @@ def create_app(
         return HealthResponse(
             ok=True,
             lean_ready=bool(verifier is not None and lean_state.ready),
+            lean_starting=bool(verifier is not None and lean_state.starting),
             lean_commit=LEAN_COMMIT,
             base_mods=base_mods,
             mathlib_loaded=mathlib,

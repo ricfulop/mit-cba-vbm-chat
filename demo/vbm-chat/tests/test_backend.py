@@ -204,7 +204,8 @@ def claim_spec(title: str, ident: str, code: str) -> dict[str, str]:
 def make_settings(tmp_path: Path, **over: Any) -> Settings:
     base = dataclasses.replace(
         Settings.from_env(), data_dir=tmp_path / "data", lean_enabled=True, gigalean_offline=False,
-        gemini_api_key=None, openai_api_key=None, allow_local_cli=False, agy_bin=None, codex_bin=None,
+        gemini_api_key=None, anthropic_api_key=None, openai_api_key=None,
+        allow_local_cli=False, agy_bin=None, claude_bin=None, codex_bin=None,
         rate_limit_rpm=0, use_global_cache=True, max_repair_rounds=2, max_claims_per_turn=3,
     )
     return dataclasses.replace(base, **over)
@@ -265,8 +266,8 @@ def test_health_stats_starters_search(env):
     c = env.client
     assert env.verifier.started
     h = c.get("/api/health").json()
-    assert h["ok"] and h["lean_ready"] and h["mathlib_loaded"] and h["base_const_count"] == 7
-    assert set(h["models"]) == {"neon", "astra"}
+    assert h["ok"] and h["lean_ready"] and h["lean_starting"] is False and h["mathlib_loaded"] and h["base_const_count"] == 7
+    assert set(h["models"]) == {"neon", "fable", "astra"}
     assert h["active_sessions"] == 0
     s = c.get("/api/stats").json()
     assert s["decl_count"] == 131_150_609 and s["domain_count"] == 27
@@ -280,18 +281,23 @@ def test_health_stats_starters_search(env):
 
 def test_health_never_leaks_keys(tmp_path):
     secret = "AIzaSySECRET-KEY-0123456789"
-    settings = make_settings(tmp_path, gemini_api_key=secret, openai_api_key="sk-SECRET-0123456789")
+    ant_secret = "sk-ant-SECRET-KEY-0123456789"
+    settings = make_settings(
+        tmp_path, gemini_api_key=secret, anthropic_api_key=ant_secret, openai_api_key="sk-SECRET-0123456789"
+    )
     app = create_app(settings, verifier=FakeVerifier(), gigalean=FakeGigaLean(), llm=LlmRouter(settings))
     with TestClient(app) as client:
         text = client.get("/api/health").text
-    assert secret not in text and "sk-SECRET" not in text
+    assert secret not in text and ant_secret not in text and "sk-SECRET" not in text
     models = json.loads(text)["models"]
-    assert models["neon"]["api_configured"] is True and models["astra"]["ready"] is True
+    assert models["neon"]["api_configured"] is True
+    assert models["fable"]["api_configured"] is True and models["fable"]["ready"] is True
+    assert models["astra"]["ready"] is True
 
 
 def test_starters_cover_required_topics():
     ids = {s.id for s in STARTER_PROMPTS}
-    assert {"amgm", "gauss-sum", "primes", "trig-cs", "schwarzschild", "lorentz"} <= ids
+    assert {"henon", "amgm", "gauss-sum", "primes", "trig-cs", "schwarzschild"} <= ids
     assert sum(1 for s in STARTER_PROMPTS if s.follow_up) >= 3
 
 
@@ -537,15 +543,33 @@ def test_provider_not_configured_right_pane_still_searches_and_verifies_raw_lean
 
 def test_byok_headers_reach_llm_and_never_echo(env):
     key = "AIzaSyBYOK-SECRET-KEY-99"
+    ant_key = "sk-ant-BYOK-SECRET-KEY-99"
     resp = env.client.post(
         "/api/chat/stream",
         json={"session_id": "session-byok-1", "message": "hello", "verify_mode": "fast"},
-        headers={"X-Gemini-Api-Key": key, "X-OpenAI-Api-Key": "sk-other-secret-key"},
+        headers={
+            "X-Gemini-Api-Key": key,
+            "X-Anthropic-Api-Key": ant_key,
+            "X-OpenAI-Api-Key": "sk-other-secret-key",
+        },
     )
-    assert key not in resp.text and "sk-other" not in resp.text
+    assert key not in resp.text and ant_key not in resp.text and "sk-other" not in resp.text
     seen = [k for k in env.llm.seen_keys if k is not None]
-    assert seen and seen[0].gemini == key and seen[0].openai == "sk-other-secret-key"
-    assert key not in repr(seen[0])
+    assert seen and seen[0].gemini == key and seen[0].anthropic == ant_key and seen[0].openai == "sk-other-secret-key"
+    assert key not in repr(seen[0]) and ant_key not in repr(seen[0])
+
+
+def test_open_stored_detects_bare_dependencies(tmp_path):
+    odd_open = "open Stored\ntheorem Stored.Odd_open (n : Nat) : n + n = 2 * n := by have := Gauss_sum n; omega"
+    llm = FakeLlm(claims={
+        "Gauss": [claim_spec("Gauss sum", "Stored.Gauss_sum", GAUSS_CODE)],
+        "open-odd": [claim_spec("Odd open", "Stored.Odd_open", odd_open)],
+    })
+    e = make_env(tmp_path, llm=llm)
+    with TestClient(e.app) as c:
+        chat(c, "session-open-1", "Prove Gauss sum", "verify")
+        chat(c, "session-open-1", "Prove open-odd", "verify")
+        assert e.verifier.calls[-1]["authorized"] == ["Stored.Gauss_sum"]
 
 
 def test_delete_session_removes_only_that_session(env):
@@ -774,16 +798,64 @@ def test_astra_openai_transport_retries_unsupported_param(tmp_path):
     assert payloads[1]["messages"][0] == {"role": "system", "content": "SYS"}
 
 
+def test_fable_anthropic_transport_stream_and_complete(tmp_path):
+    key = "sk-ant-test-0123456789abcdef"
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        assert request.headers["x-api-key"] == key
+        assert request.headers["anthropic-version"] == "2023-06-01"
+        assert key not in str(request.url)
+        payload = json.loads(request.content)
+        if payload.get("stream"):
+            body = _sse(
+                {"type": "message_start", "message": {"usage": {"input_tokens": 13}}},
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Fab"}},
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "le!"}},
+                {"type": "message_delta", "usage": {"output_tokens": 7}},
+            )
+            return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+        return httpx.Response(200, json={
+            "content": [{"type": "text", "text": '{"ok": true, "model": "fable"}'}],
+            "usage": {"input_tokens": 9, "output_tokens": 4},
+        })
+
+    settings = make_settings(tmp_path, anthropic_model="claude-fable-test", anthropic_base_url="https://api.example.test/v1")
+    router = LlmRouter(settings, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+    async def run() -> None:
+        usage: list[LlmUsage] = []
+        text = "".join([d async for d in router.stream_text(
+            ModelId.FABLE, "SYS",
+            [{"role": "assistant", "content": "drop"}, {"role": "user", "content": "q1"}, {"role": "user", "content": "q2"}],
+            api_keys=ApiKeys(anthropic=key), on_usage=usage.append)])
+        assert text == "Fable!"
+        assert (usage[0].input_tokens, usage[0].output_tokens, usage[0].model_name) == (13, 7, "claude-fable-test")
+        data, u = await router.complete_json(ModelId.FABLE, "SYS", "json?", api_keys=ApiKeys(anthropic=key))
+        assert data == {"ok": True, "model": "fable"} and (u.input_tokens, u.output_tokens) == (9, 4)
+        await router.close()
+
+    asyncio.run(run())
+    stream_body = json.loads(seen[0].content)
+    assert stream_body["system"] == "SYS"
+    assert stream_body["messages"] == [{"role": "user", "content": "q1\n\nq2"}]
+    assert stream_body["stream"] is True and json.loads(seen[1].content)["stream"] is False
+
+
 def test_router_not_configured_and_errors_never_leak_key(tmp_path):
     router = LlmRouter(make_settings(tmp_path))
     status = router.model_status()
-    assert not status["neon"].ready and not status["astra"].cli_available
+    assert not status["neon"].ready and not status["fable"].ready and not status["astra"].cli_available
     assert router.resolve_model_name(ModelId.NEON) == "gemini-4-neon-medium" or router.resolve_model_name(ModelId.NEON)
+    assert router.resolve_model_name(ModelId.FABLE) == "claude-fable-5-2"
     assert router.resolve_model_name(ModelId.ASTRA, "custom-model") == "custom-model"
 
     async def run() -> None:
         with pytest.raises(ProviderNotConfiguredError):
             [d async for d in router.stream_text(ModelId.NEON, "s", [{"role": "user", "content": "x"}])]
+        with pytest.raises(ProviderNotConfiguredError):
+            [d async for d in router.stream_text(ModelId.FABLE, "s", [{"role": "user", "content": "x"}])]
         with pytest.raises(ProviderNotConfiguredError):
             await router.complete_json(ModelId.ASTRA, "s", "x")
         await router.close()
@@ -803,6 +875,9 @@ def test_router_not_configured_and_errors_never_leak_key(tmp_path):
         with pytest.raises(LlmError) as ei:
             await r2.complete_json(ModelId.ASTRA, "s", "x", api_keys=ApiKeys(openai=key))
         assert key not in str(ei.value) and "401" in str(ei.value)
+        with pytest.raises(LlmError) as ei_f:
+            await r2.complete_json(ModelId.FABLE, "s", "x", api_keys=ApiKeys(anthropic=key))
+        assert key not in str(ei_f.value) and "401" in str(ei_f.value)
         with pytest.raises(LlmError):  # header-injection style keys are rejected before any request
             await r2.complete_json(ModelId.ASTRA, "s", "x", api_keys=ApiKeys(openai="bad\nkey-0123456789"))
 
