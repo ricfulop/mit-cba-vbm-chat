@@ -11,12 +11,36 @@ function shortConstName(name) {
   return name.replace(/^Stored\./, "");
 }
 
-function shortModelLabel(model) {
+export function shortModelLabel(model) {
   if (!model) return "";
   const lower = String(model).toLowerCase();
+  if (lower.includes("fable") || lower.includes("claude")) return "Fable";
   if (lower.includes("astra") || lower.includes("gpt")) return "Astra";
   if (lower.includes("neon") || lower.includes("gemini")) return "Neon";
   return model.slice(0, 12);
+}
+
+function modelAccentColor(shortLabel) {
+  if (shortLabel === "Fable") return "var(--accent-amber)";
+  if (shortLabel === "Astra") return "var(--accent-violet)";
+  if (shortLabel === "Neon") return "var(--accent-sky)";
+  return "var(--accent-emerald)";
+}
+
+export function countCrossModelTransfers(dag) {
+  const nodes = dag?.nodes || [];
+  const edges = dag?.edges || [];
+  const byId = new Map(nodes.map((n) => [n.block_id, n]));
+  let count = 0;
+  for (const e of edges) {
+    const src = byId.get(e.source_id);
+    const dst = byId.get(e.target_id);
+    if (!src || !dst) continue;
+    const sm = shortModelLabel(src.proved_by_model);
+    const dm = shortModelLabel(dst.proved_by_model);
+    if (sm && dm && sm !== dm) count += 1;
+  }
+  return count;
 }
 
 function truncateText(text, maxLen) {
@@ -186,6 +210,7 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
   };
 
   defs.appendChild(mkMarker("arrow-active", "var(--accent-emerald)"));
+  defs.appendChild(mkMarker("arrow-cross", "var(--accent-cyan)"));
   defs.appendChild(mkMarker("arrow-withdrawn", "var(--accent-red)"));
   svg.appendChild(defs);
 
@@ -201,22 +226,65 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
     const x2 = dst.x + dst.w / 2;
     const y2 = dst.y - 2;
     const midY = (y1 + y2) / 2;
+    const midX = (x1 + x2) / 2;
 
     const isWithdrawn =
       src.node.status !== "active" || dst.node.status !== "active";
+    const srcModel = shortModelLabel(src.node.proved_by_model);
+    const dstModel = shortModelLabel(dst.node.proved_by_model);
+    const isCross = !isWithdrawn && Boolean(srcModel && dstModel && srcModel !== dstModel);
+
+    const stroke = isWithdrawn
+      ? "var(--accent-red)"
+      : isCross
+      ? "var(--accent-cyan)"
+      : "var(--accent-emerald)";
+    const marker = isWithdrawn
+      ? "url(#arrow-withdrawn)"
+      : isCross
+      ? "url(#arrow-cross)"
+      : "url(#arrow-active)";
 
     const path = svgEl("path", {
       d: `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`,
       fill: "none",
-      stroke: isWithdrawn ? "var(--accent-red)" : "var(--accent-emerald)",
-      "stroke-width": 1.6,
-      "stroke-opacity": isWithdrawn ? 0.55 : 0.72,
-      "marker-end": isWithdrawn ? "url(#arrow-withdrawn)" : "url(#arrow-active)",
+      stroke,
+      "stroke-width": isCross ? 2.0 : 1.6,
+      "stroke-opacity": isWithdrawn ? 0.55 : isCross ? 0.92 : 0.72,
+      "marker-end": marker,
     });
     if (isWithdrawn) {
       path.setAttribute("stroke-dasharray", "4 3");
     }
     edgesGroup.appendChild(path);
+
+    if (isCross) {
+      const label = `${srcModel} → ${dstModel}`;
+      const pillW = Math.max(66, label.length * 6.1 + 10);
+      edgesGroup.appendChild(
+        svgEl("rect", {
+          x: midX - pillW / 2,
+          y: midY - 9,
+          width: pillW,
+          height: 17,
+          rx: 8,
+          fill: "var(--bg-canvas)",
+          stroke: "var(--accent-cyan-border)",
+          "stroke-width": 1,
+        })
+      );
+      const t = svgEl("text", {
+        x: midX,
+        y: midY + 3,
+        "text-anchor": "middle",
+        fill: "var(--accent-cyan)",
+        "font-family": "var(--font-sans)",
+        "font-size": 9.5,
+        "font-weight": 600,
+      });
+      t.textContent = label;
+      edgesGroup.appendChild(t);
+    }
   }
   svg.appendChild(edgesGroup);
 
@@ -253,13 +321,15 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
     }
     g.appendChild(rect);
 
-    // Status dot
+    // Model dot & color accent
+    const modelTag = shortModelLabel(node.proved_by_model);
+    const dotColor = active ? modelAccentColor(modelTag) : "var(--accent-red)";
     g.appendChild(
       svgEl("circle", {
         cx: x + 14,
         cy: y + 21,
         r: 4,
-        fill: active ? "var(--accent-emerald)" : "var(--accent-red)",
+        fill: dotColor,
       })
     );
 
@@ -276,7 +346,6 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
     g.appendChild(titleEl);
 
     // Subtitle: model + kernel time / status
-    const modelTag = shortModelLabel(node.proved_by_model);
     const metaParts = [];
     if (modelTag) metaParts.push(modelTag);
     if (active && node.kernel_ms != null) {
@@ -314,9 +383,10 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
 /**
  * Render the selected DAG node details into `inspectorEl`.
  */
-export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw) {
+export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw, onProbeRetired) {
   if (!inspectorEl) return;
-  const node = (dag?.nodes || []).find((n) => n.block_id === selectedNodeId);
+  const nodes = dag?.nodes || [];
+  const node = nodes.find((n) => n.block_id === selectedNodeId);
   if (!node) {
     inspectorEl.classList.add("hidden");
     inspectorEl.innerHTML = "";
@@ -328,6 +398,16 @@ export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw)
     ? '<span class="badge badge--emerald">Active · T0</span>'
     : '<span class="badge badge--red">Withdrawn</span>';
 
+  const myModel = shortModelLabel(node.proved_by_model);
+  const byName = new Map(nodes.map((n) => [n.const_name, n]));
+  const crossParents = (node.direct_dep_names || [])
+    .map((dn) => shortModelLabel(byName.get(dn)?.proved_by_model))
+    .filter((m) => m && myModel && m !== myModel);
+  const uniqueCross = [...new Set(crossParents)];
+  const transferBadge = uniqueCross.length
+    ? `<span class="badge badge--cyan">Transfer: ${escapeHtml(uniqueCross.join(", "))} → ${escapeHtml(myModel)}</span>`
+    : "";
+
   const axiomsText =
     Array.isArray(node.axioms) && node.axioms.length > 0
       ? node.axioms.join(", ")
@@ -337,6 +417,12 @@ export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw)
       ? node.direct_dep_names.join(", ")
       : "Self-contained (0 Stored deps)";
 
+  const actionHtml = active
+    ? `<button type="button" class="claim-btn claim-btn--withdraw" data-dag-withdraw="${escapeHtml(node.const_name)}">Withdraw</button>`
+    : onProbeRetired
+    ? `<button type="button" class="claim-btn" data-dag-probe="${escapeHtml(node.const_name)}">Test Kernel Rejection</button>`
+    : "";
+
   inspectorEl.classList.remove("hidden");
   inspectorEl.innerHTML = `
     <div class="dag-inspector-head">
@@ -344,15 +430,13 @@ export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw)
         <div class="claim-title-row">
           <span class="mono" style="font-weight:600;font-size:12.5px;">${escapeHtml(node.const_name)}</span>
           ${statusBadge}
+          ${transferBadge}
         </div>
         ${node.title ? `<div class="drawer-sub">${escapeHtml(node.title)}</div>` : ""}
       </div>
-      ${
-        active
-          ? `<button type="button" class="claim-btn claim-btn--withdraw" data-dag-withdraw="${escapeHtml(node.const_name)}">Withdraw</button>`
-          : ""
-      }
+      ${actionHtml}
     </div>
+    <div class="dag-probe-slot hidden" id="dag-probe-slot"></div>
     ${
       node.pretty_type
         ? `<pre class="claim-code">${escapeHtml(node.pretty_type)}</pre>`
@@ -377,6 +461,14 @@ export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw)
   if (withdrawBtn) {
     withdrawBtn.addEventListener("click", () => {
       onWithdraw({ const_name: node.const_name, block_id: node.block_id }, withdrawBtn);
+    });
+  }
+
+  const probeBtn = inspectorEl.querySelector("[data-dag-probe]");
+  const probeSlot = inspectorEl.querySelector("#dag-probe-slot");
+  if (probeBtn && probeSlot && onProbeRetired) {
+    probeBtn.addEventListener("click", () => {
+      onProbeRetired(node.const_name, probeBtn, probeSlot);
     });
   }
 }

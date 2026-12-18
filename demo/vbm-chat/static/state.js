@@ -6,16 +6,22 @@ const STORAGE_KEYS = {
   SESSION_ID: "vbm_chat_session_id",
   THEME: "vbm_chat_theme",
   GEMINI_KEY: "vbm_chat_gemini_key",
+  ANTHROPIC_KEY: "vbm_chat_anthropic_key",
   OPENAI_KEY: "vbm_chat_openai_key",
   NEON_OVERRIDE: "vbm_chat_neon_override",
+  FABLE_OVERRIDE: "vbm_chat_fable_override",
   ASTRA_OVERRIDE: "vbm_chat_astra_override",
   GLOBAL_CACHE: "vbm_chat_global_cache",
+  GLOBAL_CACHE_EXPLICIT: "vbm_chat_global_cache_explicit",
+  TURNS_PREFIX: "vbm_chat_turns_",
 };
 
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const MAX_PERSISTED_TURNS = 20;
 
 export const MODEL_LABELS = {
   neon: "Neon",
+  fable: "Fable 5.2",
   astra: "Astra 6.3",
 };
 
@@ -92,25 +98,33 @@ export function saveTheme(theme) {
 export function loadApiKeys() {
   return {
     gemini: readSessionStorage(STORAGE_KEYS.GEMINI_KEY, "").trim(),
+    anthropic: readSessionStorage(STORAGE_KEYS.ANTHROPIC_KEY, "").trim(),
     openai: readSessionStorage(STORAGE_KEYS.OPENAI_KEY, "").trim(),
   };
 }
 
-export function saveApiKeys({ gemini, openai }) {
+export function saveApiKeys({ gemini, anthropic, openai }) {
   writeSessionStorage(STORAGE_KEYS.GEMINI_KEY, (gemini || "").trim());
+  writeSessionStorage(STORAGE_KEYS.ANTHROPIC_KEY, (anthropic || "").trim());
   writeSessionStorage(STORAGE_KEYS.OPENAI_KEY, (openai || "").trim());
 }
 
 export function loadModelOverrides() {
   return {
     neon: readSessionStorage(STORAGE_KEYS.NEON_OVERRIDE, "").trim(),
+    fable: readSessionStorage(STORAGE_KEYS.FABLE_OVERRIDE, "").trim(),
     astra: readSessionStorage(STORAGE_KEYS.ASTRA_OVERRIDE, "").trim(),
   };
 }
 
-export function saveModelOverrides({ neon, astra }) {
+export function saveModelOverrides({ neon, fable, astra }) {
   writeSessionStorage(STORAGE_KEYS.NEON_OVERRIDE, (neon || "").trim());
+  writeSessionStorage(STORAGE_KEYS.FABLE_OVERRIDE, (fable || "").trim());
   writeSessionStorage(STORAGE_KEYS.ASTRA_OVERRIDE, (astra || "").trim());
+}
+
+export function hasExplicitGlobalCachePref() {
+  return readSessionStorage(STORAGE_KEYS.GLOBAL_CACHE_EXPLICIT, "") === "1";
 }
 
 export function loadGlobalCachePref() {
@@ -118,8 +132,42 @@ export function loadGlobalCachePref() {
   return raw !== "0";
 }
 
-export function saveGlobalCachePref(enabled) {
+export function saveGlobalCachePref(enabled, explicit = true) {
   writeSessionStorage(STORAGE_KEYS.GLOBAL_CACHE, enabled ? "1" : "0");
+  if (explicit) {
+    writeSessionStorage(STORAGE_KEYS.GLOBAL_CACHE_EXPLICIT, "1");
+  }
+}
+
+export function saveSessionTurns(sessionId, turns, totals) {
+  if (!SESSION_ID_RE.test(sessionId)) return;
+  try {
+    const trimmed = (turns || []).slice(-MAX_PERSISTED_TURNS);
+    sessionStorage.setItem(
+      STORAGE_KEYS.TURNS_PREFIX + sessionId,
+      JSON.stringify({ turns: trimmed, totals })
+    );
+  } catch {
+    // Ignore storage quota failures
+  }
+}
+
+export function loadSessionTurns(sessionId) {
+  if (!SESSION_ID_RE.test(sessionId)) return null;
+  try {
+    const raw = sessionStorage.getItem(STORAGE_KEYS.TURNS_PREFIX + sessionId);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.turns)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function clearSessionTurns(sessionId) {
+  if (!SESSION_ID_RE.test(sessionId)) return;
+  writeSessionStorage(STORAGE_KEYS.TURNS_PREFIX + sessionId, "");
 }
 
 export function createInitialDag(sessionId) {
@@ -147,6 +195,9 @@ export const state = {
   health: null,
   stats: null,
   starters: [],
+  sandboxScenarios: [],
+  paperResults: null,
+  activePaperTab: "overview",
   turns: [],
   dag: null,
   selectedDagNodeId: null,
@@ -165,6 +216,7 @@ export const state = {
 state.dag = createInitialDag(state.sessionId);
 
 export function rotateSessionId() {
+  clearSessionTurns(state.sessionId);
   const fresh = generateSessionId();
   state.sessionId = fresh;
   writeSessionStorage(STORAGE_KEYS.SESSION_ID, fresh);
@@ -181,7 +233,15 @@ export function rotateSessionId() {
   return fresh;
 }
 
-export function createTurn({ turnId, question, model, verifyMode, followUp = "" }) {
+export function createTurn({
+  turnId,
+  question,
+  model,
+  verifyMode,
+  followUp = "",
+  sandboxId = "",
+  defaultWithdrawConst = "",
+}) {
   return {
     turnId,
     question,
@@ -189,6 +249,8 @@ export function createTurn({ turnId, question, model, verifyMode, followUp = "" 
     modelName: MODEL_LABELS[model] || model,
     verifyMode,
     followUp,
+    sandboxId,
+    defaultWithdrawConst,
     left: {
       text: "",
       done: false,

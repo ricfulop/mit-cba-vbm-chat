@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>VBM v8 × GigaLean — Verified Math &amp; Physics Chat</title>
-  <meta name="description" content="Split-screen math and physics workbench comparing standard LLM responses against VBM v8 persistent Lean 4 kernel memory and GigaLean 131M+ declarations.">
+  <title>VBM v8 × GigaLean — Verified Block Models Companion Demo</title>
+  <meta name="description" content="Companion demo for Verified Block Models for Cumulative Machine Intelligence (MIT CBA): side-by-side LLM vs. Lean 4.36.0 kernel memory, zero-key interactive paper sandboxes, and GigaLean 131M+ declarations.">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -42,6 +42,14 @@
       </div>
 
       <div class="topbar-right">
+        <button id="paper-toggle-btn" class="icon-btn icon-btn--labeled" type="button" title="Explore figures and verified data from the Science paper">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 19.5V4.5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v15"/>
+            <path d="M8 15v-3M12 15V8M16 15v-5"/>
+          </svg>
+          <span>Paper Results</span>
+        </button>
+
         <button id="dag-toggle-btn" class="icon-btn icon-btn--labeled" type="button" title="Inspect session VBM proof library DAG">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="6" cy="6" r="2.5"/>
@@ -114,6 +122,10 @@
                 <span class="model-dot" id="model-dot-neon"></span>
                 <span>Neon</span>
               </button>
+              <button type="button" class="seg-btn" data-model="fable" role="radio" aria-checked="false">
+                <span class="model-dot" id="model-dot-fable"></span>
+                <span>Fable 5.2</span>
+              </button>
               <button type="button" class="seg-btn" data-model="astra" role="radio" aria-checked="false">
                 <span class="model-dot" id="model-dot-astra"></span>
                 <span>Astra 6.3</span>
@@ -160,13 +172,45 @@
       <!-- Empty State (shown before first message) -->
       <section id="empty-state" class="empty-state">
         <div class="empty-header">
-          <h1 class="empty-headline">Side-by-side mathematical reasoning: raw LLM vs. kernel-verified memory.</h1>
-          <p class="empty-sub">Every query runs simultaneously against a stateless model on the left and VBM v8 + GigaLean on the right. Switch models mid-chat to reuse admitted <code>.olean</code> blocks across Neon and Astra 6.3.</p>
+          <h1 class="empty-headline">Verified Block Models for Cumulative Machine Intelligence</h1>
+          <p class="empty-sub">Companion demo for the MIT Center for Bits and Atoms <em>Science</em> paper. Run real Lean 4.36.0 proof chains and live cascade withdrawals with zero API keys, or compare stateless Neon, Fable 5.2, and Astra 6.3 against persistent kernel memory.</p>
+          <div class="paper-metrics-strip">
+            <span><strong>24% → 79%</strong> success (fixed weights)</span>
+            <span><strong>5.6×</strong> proofs / solver hr</span>
+            <span><strong>71 / 120</strong> full 3-link cross-model paths</span>
+            <span><strong>6.7 ms</strong> median withdrawal</span>
+            <button type="button" id="empty-paper-btn" class="strip-link-btn">View Figs. 1–5 →</button>
+          </div>
         </div>
-        <div id="starters-grid" class="starters-grid" aria-label="Starter prompts">
-          <div class="starter-skeleton">Loading curated prompts…</div>
+
+        <div class="empty-section-block">
+          <div class="empty-section-label">Try Live Without API Keys (Real Lean 4.36.0 Kernel)</div>
+          <div id="sandbox-grid" class="sandbox-grid" aria-label="Interactive paper sandboxes">
+            <div class="starter-skeleton">Loading paper sandboxes…</div>
+          </div>
+        </div>
+
+        <div class="empty-section-block">
+          <div class="empty-section-label">Or Ask a Question with Neon / Fable 5.2 / Astra 6.3 (BYOK or Server Keys)</div>
+          <div id="starters-grid" class="starters-grid" aria-label="Starter prompts">
+            <div class="starter-skeleton">Loading curated prompts…</div>
+          </div>
         </div>
       </section>
+
+      <!-- Session Telemetry Comparison Bar (shown once workspace is open) -->
+      <div id="comparison-bar" class="comparison-bar hidden" aria-label="Session verification telemetry">
+        <div class="comp-stat"><span class="comp-label">Stateless</span><strong id="comp-left-ms" class="mono">—</strong></div>
+        <div class="comp-divider"></div>
+        <div class="comp-stat"><span class="comp-label">VBM v8</span><strong id="comp-right-ms" class="mono">—</strong></div>
+        <div class="comp-divider"></div>
+        <div class="comp-stat"><span class="comp-label">Active T0</span><strong id="comp-active" class="mono">0</strong></div>
+        <div class="comp-stat"><span class="comp-label">By model</span><strong id="comp-models" class="mono">—</strong></div>
+        <div class="comp-stat"><span class="comp-label">Cross-model</span><strong id="comp-transfers" class="mono">0</strong></div>
+        <div class="comp-stat"><span class="comp-label">Cache hits</span><strong id="comp-cache" class="mono">0</strong></div>
+        <div class="comp-stat"><span class="comp-label">Withdrawn</span><strong id="comp-withdrawn" class="mono">0</strong></div>
+        <button type="button" id="comp-dag-btn" class="ghost-btn btn-sm comp-cta">Inspect DAG</button>
+      </div>
 
       <!-- Mobile Tab Switcher (hidden on desktop) -->
       <div id="mobile-pane-tabs" class="mobile-pane-tabs hidden" role="tablist" aria-label="Comparison panes">
@@ -205,6 +249,31 @@
 
   <!-- Slide-over Drawer Backdrop -->
   <div id="drawer-backdrop" class="backdrop hidden" aria-hidden="true"></div>
+
+  <!-- Slide-over Paper Results Drawer -->
+  <aside id="paper-drawer" class="drawer drawer--wide hidden" role="dialog" aria-modal="true" aria-labelledby="paper-drawer-title">
+    <div class="drawer-header">
+      <div>
+        <h2 id="paper-drawer-title" class="drawer-title">Science Paper Results (Figs. 1–5)</h2>
+        <p class="drawer-sub">Verified offline datasets from <code>vbm-science-review-v1.0.0.zip</code> · Fulop &amp; Gershenfeld, MIT CBA</p>
+      </div>
+      <button id="paper-close-btn" class="icon-btn" type="button" aria-label="Close Paper Results drawer">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 6L6 18M6 6l12 12"/>
+        </svg>
+      </button>
+    </div>
+    <div class="paper-tabs" role="tablist" aria-label="Paper figures">
+      <button type="button" class="paper-tab is-active" data-paper-tab="overview" role="tab">Overview</button>
+      <button type="button" class="paper-tab" data-paper-tab="scaling" role="tab">Fig. 2 Scaling</button>
+      <button type="button" class="paper-tab" data-paper-tab="speed" role="tab">Fig. 3 Speed</button>
+      <button type="button" class="paper-tab" data-paper-tab="transfer" role="tab">Fig. 4 Transfer</button>
+      <button type="button" class="paper-tab" data-paper-tab="withdrawal" role="tab">Fig. 5 Withdrawal</button>
+    </div>
+    <div class="drawer-body" id="paper-drawer-body">
+      <div class="dag-empty">Loading verified paper results…</div>
+    </div>
+  </aside>
 
   <!-- Slide-over VBM Session DAG Drawer -->
   <aside id="dag-drawer" class="drawer hidden" role="dialog" aria-modal="true" aria-labelledby="dag-drawer-title">
@@ -322,7 +391,7 @@
       <form id="settings-form" class="modal-body">
         <div class="settings-section">
           <h3 class="settings-heading">Bring Your Own API Keys (Optional)</h3>
-          <p class="settings-note">Keys are kept strictly in browser <code>sessionStorage</code>, cleared when you close this tab, and sent only as per-request headers (<code>X-Gemini-Api-Key</code> / <code>X-OpenAI-Api-Key</code>). They are never logged or saved on the server.</p>
+          <p class="settings-note">Keys are kept strictly in browser <code>sessionStorage</code>, cleared when you close this tab, and sent only as per-request headers (<code>X-Gemini-Api-Key</code> / <code>X-Anthropic-Api-Key</code> / <code>X-OpenAI-Api-Key</code>). They are never logged or saved on the server.</p>
 
           <div class="form-row">
             <div class="label-between">
@@ -330,6 +399,14 @@
               <span id="server-neon-status" class="mini-status">Checking…</span>
             </div>
             <input id="setting-gemini-key" class="text-input mono" type="password" autocomplete="off" placeholder="Optional — leave blank to use server key">
+          </div>
+
+          <div class="form-row">
+            <div class="label-between">
+              <label class="field-label" for="setting-anthropic-key">Anthropic API Key (Fable 5.2)</label>
+              <span id="server-fable-status" class="mini-status">Checking…</span>
+            </div>
+            <input id="setting-anthropic-key" class="text-input mono" type="password" autocomplete="off" placeholder="Optional — leave blank to use server key">
           </div>
 
           <div class="form-row">
@@ -343,14 +420,18 @@
 
         <div class="settings-section">
           <h3 class="settings-heading">Model &amp; Cache Options</h3>
-          <div class="form-grid-2">
+          <div class="form-grid-3">
             <div class="form-row">
-              <label class="field-label" for="setting-neon-override">Neon model override</label>
-              <input id="setting-neon-override" class="text-input mono" type="text" placeholder="Default (server configured)">
+              <label class="field-label" for="setting-neon-override">Neon model</label>
+              <input id="setting-neon-override" class="text-input mono" type="text" placeholder="Server default">
             </div>
             <div class="form-row">
-              <label class="field-label" for="setting-astra-override">Astra model override</label>
-              <input id="setting-astra-override" class="text-input mono" type="text" placeholder="Default (server configured)">
+              <label class="field-label" for="setting-fable-override">Fable 5.2 model</label>
+              <input id="setting-fable-override" class="text-input mono" type="text" placeholder="Server default">
+            </div>
+            <div class="form-row">
+              <label class="field-label" for="setting-astra-override">Astra 6.3 model</label>
+              <input id="setting-astra-override" class="text-input mono" type="text" placeholder="Server default">
             </div>
           </div>
 

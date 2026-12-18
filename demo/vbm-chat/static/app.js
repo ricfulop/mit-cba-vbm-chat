@@ -6,14 +6,19 @@ import {
   deleteSession,
   fetchDag,
   fetchHealth,
+  fetchPaperResults,
+  fetchSandboxScenarios,
   fetchStarters,
   fetchStats,
+  probeRetiredBlock,
   searchGigaLean,
   streamChat,
+  streamSandboxRun,
   verifyClaim,
   withdrawBlock,
 } from "./api.js";
-import { renderDagInspector, renderDagSvg } from "./dag.js";
+import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js";
+import { renderPaperTab } from "./paper.js";
 import {
   escapeHtml,
   formatCompactNumber,
@@ -31,10 +36,13 @@ import {
   createTurn,
   getActiveModelOverride,
   getModelServerStatus,
+  hasExplicitGlobalCachePref,
+  loadSessionTurns,
   rotateSessionId,
   saveApiKeys,
   saveGlobalCachePref,
   saveModelOverrides,
+  saveSessionTurns,
   saveTheme,
   state,
 } from "./state.js";
@@ -48,6 +56,8 @@ const dom = {
   leanPill: $("lean-pill"),
   leanDot: $("lean-dot"),
   leanPillText: $("lean-pill-text"),
+  paperToggleBtn: $("paper-toggle-btn"),
+  emptyPaperBtn: $("empty-paper-btn"),
   dagToggleBtn: $("dag-toggle-btn"),
   dagCountBadge: $("dag-count-badge"),
   newChatBtn: $("new-chat-btn"),
@@ -64,10 +74,21 @@ const dom = {
   verifiedOnlyCheckbox: $("verified-only-checkbox"),
   explorerToggleBtn: $("explorer-toggle-btn"),
   modelDotNeon: $("model-dot-neon"),
+  modelDotFable: $("model-dot-fable"),
   modelDotAstra: $("model-dot-astra"),
 
   emptyState: $("empty-state"),
+  sandboxGrid: $("sandbox-grid"),
   startersGrid: $("starters-grid"),
+  comparisonBar: $("comparison-bar"),
+  compLeftMs: $("comp-left-ms"),
+  compRightMs: $("comp-right-ms"),
+  compActive: $("comp-active"),
+  compModels: $("comp-models"),
+  compTransfers: $("comp-transfers"),
+  compCache: $("comp-cache"),
+  compWithdrawn: $("comp-withdrawn"),
+  compDagBtn: $("comp-dag-btn"),
   mobilePaneTabs: $("mobile-pane-tabs"),
   splitWorkspace: $("split-workspace"),
   paneLeft: $("pane-left"),
@@ -80,6 +101,9 @@ const dom = {
   rightTurns: $("right-turns"),
 
   backdrop: $("drawer-backdrop"),
+  paperDrawer: $("paper-drawer"),
+  paperCloseBtn: $("paper-close-btn"),
+  paperDrawerBody: $("paper-drawer-body"),
   dagDrawer: $("dag-drawer"),
   dagRefreshBtn: $("dag-refresh-btn"),
   dagCloseBtn: $("dag-close-btn"),
@@ -109,12 +133,15 @@ const dom = {
   settingsCloseBtn: $("settings-close-btn"),
   settingsForm: $("settings-form"),
   settingGeminiKey: $("setting-gemini-key"),
+  settingAnthropicKey: $("setting-anthropic-key"),
   settingOpenaiKey: $("setting-openai-key"),
   settingNeonOverride: $("setting-neon-override"),
+  settingFableOverride: $("setting-fable-override"),
   settingAstraOverride: $("setting-astra-override"),
   settingGlobalCache: $("setting-global-cache"),
   settingsClearKeysBtn: $("settings-clear-keys-btn"),
   serverNeonStatus: $("server-neon-status"),
+  serverFableStatus: $("server-fable-status"),
   serverAstraStatus: $("server-astra-status"),
   healthLeanCommit: $("health-lean-commit"),
   healthBaseMods: $("health-base-mods"),
@@ -125,10 +152,12 @@ const dom = {
   toastContainer: $("toast-container"),
 };
 
-// Track per-turn DOM elements and rAF render schedulers
+// Track per-turn DOM elements, rAF render schedulers, and warm-up polling
 const turnEls = new Map();
 const pendingRenderFrames = new Map();
 const expandedClaims = new Set();
+let warmupPollTimer = null;
+let warmupAttempts = 0;
 
 function showToast(message, variant = "success") {
   const el = document.createElement("div");
@@ -154,10 +183,36 @@ function applyTheme(theme) {
 /* ---------- Drawers & Modal ---------- */
 
 function closeAllOverlays() {
+  dom.paperDrawer.classList.add("hidden");
   dom.dagDrawer.classList.add("hidden");
   dom.explorerDrawer.classList.add("hidden");
   dom.settingsModal.classList.add("hidden");
   dom.backdrop.classList.add("hidden");
+}
+
+function openPaperDrawer(tab = "") {
+  closeAllOverlays();
+  if (tab) state.activePaperTab = tab;
+  dom.backdrop.classList.remove("hidden");
+  dom.paperDrawer.classList.remove("hidden");
+  renderPaperView();
+}
+
+function renderPaperView() {
+  document.querySelectorAll("[data-paper-tab]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.paperTab === state.activePaperTab);
+  });
+  renderPaperTab(dom.paperDrawerBody, state.paperResults, state.activePaperTab, {
+    onRunSandbox: (scenarioId) => {
+      closeAllOverlays();
+      const sc = (state.sandboxScenarios || []).find((s) => s.id === scenarioId);
+      if (sc) runSandboxScenario(sc);
+    },
+    onTabChange: (nextTab) => {
+      state.activePaperTab = nextTab;
+      renderPaperView();
+    },
+  });
 }
 
 function openDagDrawer() {
@@ -181,8 +236,10 @@ function openExplorerDrawer(initialQuery = "") {
 function openSettingsModal() {
   closeAllOverlays();
   dom.settingGeminiKey.value = state.apiKeys.gemini;
+  dom.settingAnthropicKey.value = state.apiKeys.anthropic;
   dom.settingOpenaiKey.value = state.apiKeys.openai;
   dom.settingNeonOverride.value = state.modelOverrides.neon;
+  dom.settingFableOverride.value = state.modelOverrides.fable;
   dom.settingAstraOverride.value = state.modelOverrides.astra;
   dom.settingGlobalCache.checked = state.useGlobalCache;
   renderHealthSnapshotInSettings();
@@ -194,12 +251,30 @@ function openSettingsModal() {
 
 function updateModelDots() {
   const neonSrv = getModelServerStatus(state.health, "neon");
+  const fableSrv = getModelServerStatus(state.health, "fable");
   const astraSrv = getModelServerStatus(state.health, "astra");
-  const neonReady = neonSrv.ready || Boolean(state.apiKeys.gemini);
-  const astraReady = astraSrv.ready || Boolean(state.apiKeys.openai);
+  dom.modelDotNeon.classList.toggle("is-ready", neonSrv.ready || Boolean(state.apiKeys.gemini));
+  dom.modelDotFable.classList.toggle("is-ready", fableSrv.ready || Boolean(state.apiKeys.anthropic));
+  dom.modelDotAstra.classList.toggle("is-ready", astraSrv.ready || Boolean(state.apiKeys.openai));
+}
 
-  dom.modelDotNeon.classList.toggle("is-ready", neonReady);
-  dom.modelDotAstra.classList.toggle("is-ready", astraReady);
+function scheduleWarmupPoll() {
+  if (warmupPollTimer) {
+    clearTimeout(warmupPollTimer);
+    warmupPollTimer = null;
+  }
+  if (state.health?.lean_starting && warmupAttempts < 60) {
+    warmupAttempts += 1;
+    warmupPollTimer = setTimeout(async () => {
+      warmupPollTimer = null;
+      try {
+        state.health = await fetchHealth();
+        renderHealthPills();
+      } catch {
+        scheduleWarmupPoll();
+      }
+    }, 3000);
+  }
 }
 
 function renderHealthPills() {
@@ -213,13 +288,20 @@ function renderHealthPills() {
   }
 
   if (h.lean_ready) {
+    warmupAttempts = 0;
     dom.leanDot.className = "status-dot status-dot--emerald";
     const label = h.mathlib_loaded ? "Lean 4.36 + Mathlib 4" : "Lean 4.36 Core";
     dom.leanPillText.textContent = label;
     const mods = (h.base_mods || []).join(", ") || "Init";
     const consts = h.base_const_count ? ` · ${formatNumber(h.base_const_count)} consts` : "";
     dom.leanPill.title = `Warm verifier ready (${mods}${consts}, commit ${(h.lean_commit || "").slice(0, 10)})`;
+  } else if (h.lean_starting) {
+    dom.leanDot.className = "status-dot status-dot--amber status-dot--pulse";
+    dom.leanPillText.textContent = "Warming Lean kernel…";
+    dom.leanPill.title = "Lean 4.36 verifier daemon is starting up";
+    scheduleWarmupPoll();
   } else {
+    warmupAttempts = 0;
     dom.leanDot.className = "status-dot status-dot--amber";
     dom.leanPillText.textContent = "Kernel offline";
     dom.leanPill.title = h.daemon_error || "Lean verifier daemon is not running";
@@ -234,6 +316,7 @@ function renderHealthSnapshotInSettings() {
   if (!h) return;
 
   const neonSrv = getModelServerStatus(h, "neon");
+  const fableSrv = getModelServerStatus(h, "fable");
   const astraSrv = getModelServerStatus(h, "astra");
 
   const describeSrv = (srv, hasByok) => {
@@ -248,6 +331,10 @@ function renderHealthSnapshotInSettings() {
   const nDesc = describeSrv(neonSrv, Boolean(state.apiKeys.gemini));
   dom.serverNeonStatus.textContent = nDesc.text;
   dom.serverNeonStatus.classList.toggle("mini-status--ready", nDesc.ready);
+
+  const fDesc = describeSrv(fableSrv, Boolean(state.apiKeys.anthropic));
+  dom.serverFableStatus.textContent = fDesc.text;
+  dom.serverFableStatus.classList.toggle("mini-status--ready", fDesc.ready);
 
   const aDesc = describeSrv(astraSrv, Boolean(state.apiKeys.openai));
   dom.serverAstraStatus.textContent = aDesc.text;
@@ -309,6 +396,25 @@ function updatePaneHeaders() {
   if (state.totals.rightMs > 0) rightParts.push(formatMs(state.totals.rightMs));
   if (state.totals.rightOutTokens > 0) rightParts.push(`${formatNumber(state.totals.rightOutTokens)} tok`);
   dom.rightPaneMetrics.textContent = rightParts.length ? rightParts.join(" · ") : "Ready";
+
+  // Update session comparison telemetry bar
+  dom.compLeftMs.textContent = state.totals.leftMs > 0 ? formatMs(state.totals.leftMs) : "—";
+  dom.compRightMs.textContent = state.totals.rightMs > 0 ? formatMs(state.totals.rightMs) : "—";
+  dom.compActive.textContent = String(activeBlocks);
+  dom.compCache.textContent = String(cacheHits);
+  dom.compWithdrawn.textContent = String(state.dag?.withdrawn_count || 0);
+  dom.compTransfers.textContent = String(countCrossModelTransfers(state.dag));
+
+  const counts = {};
+  for (const n of state.dag?.nodes || []) {
+    if (n.status !== "active") continue;
+    const tag = shortModelLabel(n.proved_by_model) || "Other";
+    counts[tag] = (counts[tag] || 0) + 1;
+  }
+  const modelSummary = Object.entries(counts)
+    .map(([k, v]) => `${k} ${v}`)
+    .join(" · ");
+  dom.compModels.textContent = modelSummary || "—";
 }
 
 function setModel(modelId) {
@@ -355,7 +461,48 @@ function autoResizeTextarea() {
   el.style.height = `${Math.min(160, Math.max(26, el.scrollHeight))}px`;
 }
 
-/* ---------- Starters ---------- */
+/* ---------- Sandboxes & Starters ---------- */
+
+function renderSandboxScenarios() {
+  const scenarios = state.sandboxScenarios || [];
+  if (scenarios.length === 0) {
+    dom.sandboxGrid.innerHTML =
+      '<div class="starter-skeleton">Zero-key Lean 4.36.0 sandboxes unavailable.</div>';
+    return;
+  }
+  dom.sandboxGrid.innerHTML = "";
+  for (const sc of scenarios) {
+    const card = document.createElement("div");
+    card.className = "sandbox-card";
+    const needsRecipient = sc.id === "henon-chain";
+    card.innerHTML = `
+      <div class="starter-meta">
+        <span class="badge badge--emerald">${escapeHtml(sc.figure)}</span>
+        <span class="badge badge--cyan">Live Lean 4.36</span>
+        <span class="starter-category">${sc.steps.length} blocks · No API key</span>
+      </div>
+      <div class="sandbox-title">${escapeHtml(sc.title)}</div>
+      <div class="sandbox-sub">${escapeHtml(sc.subtitle)}</div>
+      <div class="sandbox-actions">
+        <button type="button" class="primary-btn btn-sm" data-run-sandbox>Run in Lean 4</button>
+        ${
+          needsRecipient
+            ? `<select class="select-input select-sm" data-recipient aria-label="Recipient model">
+                 <option value="neon">Recipient: Neon</option>
+                 <option value="astra">Recipient: Astra 6.3</option>
+               </select>`
+            : ""
+        }
+      </div>
+    `;
+    card.querySelector("[data-run-sandbox]")?.addEventListener("click", () => {
+      if (state.streaming) return;
+      const sel = card.querySelector("[data-recipient]");
+      runSandboxScenario(sc, sel ? sel.value : state.model);
+    });
+    dom.sandboxGrid.appendChild(card);
+  }
+}
 
 function renderStarters() {
   const starters = state.starters || [];
@@ -408,8 +555,14 @@ function renderStarters() {
 
 function showWorkspace() {
   dom.emptyState.classList.add("hidden");
+  dom.comparisonBar.classList.remove("hidden");
   dom.splitWorkspace.classList.remove("hidden");
   dom.mobilePaneTabs.classList.remove("hidden");
+}
+
+function isNearBottom(el, threshold = 80) {
+  if (!el) return true;
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
 }
 
 function createTurnDOM(turn) {
@@ -423,7 +576,7 @@ function createTurnDOM(turn) {
     <div class="user-bubble">${escapeHtml(turn.question)}</div>
     <div class="assistant-block">
       <div class="turn-meta-bar">
-        <span class="badge badge--neutral">${escapeHtml(turn.modelName)}</span>
+        <span class="badge badge--neutral left-model-badge">${escapeHtml(turn.modelName)}</span>
         <span class="left-turn-timing">Streaming…</span>
       </div>
       <div class="prose left-prose">
@@ -442,7 +595,7 @@ function createTurnDOM(turn) {
     <div class="user-bubble">${escapeHtml(turn.question)}</div>
     <div class="assistant-block">
       <div class="turn-meta-bar">
-        <span class="badge badge--emerald">${escapeHtml(turn.modelName)} · ${escapeHtml(turn.verifyMode)}</span>
+        <span class="badge badge--emerald right-model-badge">${escapeHtml(turn.modelName)} · ${escapeHtml(turn.verifyMode)}</span>
         <span class="right-turn-timing">Starting pipeline…</span>
       </div>
       <details class="panel-collapsible right-steps-panel" open>
@@ -477,10 +630,12 @@ function createTurnDOM(turn) {
 
   const refs = {
     leftTurnEl,
+    leftModelBadge: leftTurnEl.querySelector(".left-model-badge"),
     leftTiming: leftTurnEl.querySelector(".left-turn-timing"),
     leftProse: leftTurnEl.querySelector(".left-prose"),
     leftError: leftTurnEl.querySelector(".left-error"),
     rightTurnEl,
+    rightModelBadge: rightTurnEl.querySelector(".right-model-badge"),
     rightTiming: rightTurnEl.querySelector(".right-turn-timing"),
     rightStepsPanel: rightTurnEl.querySelector(".right-steps-panel"),
     rightStepsSpinner: rightTurnEl.querySelector(".right-steps-spinner"),
@@ -498,14 +653,16 @@ function createTurnDOM(turn) {
   };
 
   turnEls.set(turn.turnId, refs);
-  scrollPaneToBottom(dom.leftTurns);
-  scrollPaneToBottom(dom.rightTurns);
+  scrollPaneToBottom(dom.leftTurns, true);
+  scrollPaneToBottom(dom.rightTurns, true);
   return refs;
 }
 
-function scrollPaneToBottom(scrollEl) {
+function scrollPaneToBottom(scrollEl, force = false) {
   if (!scrollEl) return;
-  scrollEl.scrollTop = scrollEl.scrollHeight;
+  if (force || isNearBottom(scrollEl)) {
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+  }
 }
 
 function scheduleProseRender(turnId, side) {
@@ -803,9 +960,56 @@ function buildClaimCard(turn, claim) {
 
 function renderFollowUpChip(turn) {
   const refs = turnEls.get(turn.turnId);
-  if (!refs || !turn.followUp) return;
-
+  if (!refs) return;
   refs.rightFollowupSlot.innerHTML = "";
+
+  if (turn.sandboxId) {
+    const row = document.createElement("div");
+    row.className = "action-chip-row";
+    let probeSlot = null;
+    if (turn.defaultWithdrawConst) {
+      const target = turn.defaultWithdrawConst;
+      const claimWithdrawn = (turn.right.claims || []).some(
+        (c) => c.const_name === target && c.trust_level === "WITHDRAWN"
+      );
+      const dagNode = (state.dag?.nodes || []).find((n) => n.const_name === target);
+      const isWithdrawn = claimWithdrawn || (dagNode && dagNode.status !== "active");
+
+      if (isWithdrawn) {
+        const probeBtn = document.createElement("button");
+        probeBtn.type = "button";
+        probeBtn.className = "followup-chip followup-chip--cyan";
+        probeBtn.innerHTML = `<span class="followup-tag">Verify enforcement</span><span>Test Kernel Rejection on <code>${escapeHtml(target)}</code></span>`;
+        probeSlot = document.createElement("div");
+        probeSlot.className = "dag-probe-slot hidden";
+        probeBtn.addEventListener("click", () => handleProbeRetired(target, probeBtn, probeSlot));
+        row.appendChild(probeBtn);
+      } else {
+        const wdBtn = document.createElement("button");
+        wdBtn.type = "button";
+        wdBtn.className = "followup-chip followup-chip--danger";
+        wdBtn.innerHTML = `<span class="followup-tag">Live cascade test</span><span>Withdraw <code>${escapeHtml(target)}</code></span>`;
+        wdBtn.addEventListener("click", () => handleWithdraw({ const_name: target }, wdBtn));
+        row.appendChild(wdBtn);
+      }
+    }
+    const dagBtn = document.createElement("button");
+    dagBtn.type = "button";
+    dagBtn.className = "followup-chip";
+    dagBtn.innerHTML = `<span class="followup-tag">Library DAG</span><span>Inspect cross-model edges &amp; receipts</span>`;
+    dagBtn.addEventListener("click", () => openDagDrawer());
+    row.appendChild(dagBtn);
+    refs.rightFollowupSlot.appendChild(row);
+    if (probeSlot) {
+      refs.rightFollowupSlot.appendChild(probeSlot);
+    }
+    return;
+  }
+
+  if (!turn.followUp) return;
+
+  const row = document.createElement("div");
+  row.className = "action-chip-row";
   const chip = document.createElement("button");
   chip.type = "button";
   chip.className = "followup-chip";
@@ -817,7 +1021,21 @@ function renderFollowUpChip(turn) {
     if (state.streaming) return;
     sendMessage(turn.followUp, "");
   });
-  refs.rightFollowupSlot.appendChild(chip);
+  row.appendChild(chip);
+
+  const otherModel = turn.model === "neon" ? "fable" : turn.model === "fable" ? "astra" : "neon";
+  const crossBtn = document.createElement("button");
+  crossBtn.type = "button";
+  crossBtn.className = "followup-chip followup-chip--cyan";
+  crossBtn.innerHTML = `<span class="followup-tag">Cross-model reuse</span><span>Switch to ${escapeHtml(MODEL_LABELS[otherModel])} &amp; run follow-up</span>`;
+  crossBtn.addEventListener("click", () => {
+    if (state.streaming) return;
+    setModel(otherModel);
+    sendMessage(turn.followUp, "");
+  });
+  row.appendChild(crossBtn);
+
+  refs.rightFollowupSlot.appendChild(row);
 }
 
 /* ---------- On-Demand Verification & Cascade Withdrawal ---------- */
@@ -854,6 +1072,7 @@ async function handleVerifyClaim(turn, claim, buttonEl) {
     if (res.dag) {
       applyDagUpdate(res.dag);
     }
+    saveSessionTurns(state.sessionId, state.turns, state.totals);
 
     const ok =
       res.claim.trust_level === "T0_KERNEL" || res.claim.trust_level === "T0_CACHED";
@@ -899,11 +1118,15 @@ async function handleWithdraw(payload, buttonEl) {
       if (touched) {
         renderClaims(turn);
       }
+      if (touched || (turn.defaultWithdrawConst && retiredNames.has(turn.defaultWithdrawConst))) {
+        renderFollowUpChip(turn);
+      }
     }
 
     if (res.dag) {
       applyDagUpdate(res.dag);
     }
+    saveSessionTurns(state.sessionId, state.turns, state.totals);
 
     const count = Math.max(retiredIds.size, retiredNames.size, 1);
     const ms = formatMs(res.elapsed_ms);
@@ -916,6 +1139,38 @@ async function handleWithdraw(payload, buttonEl) {
     if (buttonEl) {
       buttonEl.disabled = false;
       buttonEl.textContent = "Withdraw";
+    }
+  }
+}
+
+async function handleProbeRetired(constName, buttonEl, slotEl) {
+  if (buttonEl) {
+    buttonEl.disabled = true;
+    buttonEl.textContent = "Probing Lean 4…";
+  }
+  slotEl.classList.remove("hidden");
+  slotEl.innerHTML = '<span class="streaming-placeholder"><span class="spinner"></span>Asking Lean 4.36.0 kernel to cite withdrawn constant…</span>';
+  try {
+    const res = await probeRetiredBlock(state.sessionId, constName);
+    slotEl.innerHTML = `
+      <div class="probe-result ${res.blocked ? "probe-result--blocked" : "probe-result--warn"}">
+        <strong>${res.blocked ? "Kernel blocked citation" : "Unexpectedly accepted"}</strong>
+        <span class="mono"> · stage=${escapeHtml(res.stage)} · ${escapeHtml(formatMs(res.elapsed_ms))}</span>
+        <div class="mono probe-diag">${escapeHtml(res.diagnostic || "")}</div>
+      </div>
+    `;
+    showToast(
+      res.blocked
+        ? `Lean 4.36 rejected retired block ${constName}`
+        : `Warning: probe was not blocked`,
+      res.blocked ? "success" : "warn"
+    );
+  } catch (err) {
+    slotEl.innerHTML = `<div class="turn-error">${escapeHtml(err.message)}</div>`;
+  } finally {
+    if (buttonEl) {
+      buttonEl.disabled = false;
+      buttonEl.textContent = "Test Kernel Rejection";
     }
   }
 }
@@ -937,7 +1192,7 @@ function renderDagView() {
     state.selectedDagNodeId = nodeId;
     renderDagView();
   });
-  renderDagInspector(dom.dagInspector, dag, state.selectedDagNodeId, handleWithdraw);
+  renderDagInspector(dom.dagInspector, dag, state.selectedDagNodeId, handleWithdraw, handleProbeRetired);
 
   const scopePrefix = dag?.scope_sha256 ? dag.scope_sha256.slice(0, 12) : "—";
   dom.dagScopeHash.textContent = `scope: ${scopePrefix}`;
@@ -975,62 +1230,25 @@ function upsertStep(turn, step) {
   }
 }
 
-async function sendMessage(rawMessage, followUp = "") {
-  const message = rawMessage.trim();
-  if (!message || state.streaming) return;
-
-  const historyLeft = buildHistory("left");
-  const historyRight = buildHistory("right");
-
-  const tempTurnId = `turn_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
-  const turn = createTurn({
-    turnId: tempTurnId,
-    question: message,
-    model: state.model,
-    verifyMode: state.verifyMode,
-    followUp,
-  });
-
-  state.turns.push(turn);
-  createTurnDOM(turn);
-
-  dom.queryInput.value = "";
-  autoResizeTextarea();
-  setStreamingUI(true);
-
-  const controller = new AbortController();
-  state.abortController = controller;
-
-  const payload = {
-    session_id: state.sessionId,
-    message,
-    model: state.model,
-    verify_mode: state.verifyMode,
-    verified_only: state.verifiedOnly,
-    use_global_cache: state.useGlobalCache,
-    model_override: getActiveModelOverride(),
-    history_left: historyLeft,
-    history_right: historyRight,
-  };
-
+function makeStreamEventHandler(turn, turnElsMap) {
   const rekeyTurn = (serverTurnId) => {
     if (!serverTurnId || serverTurnId === turn.turnId) return;
-    const refs = turnEls.get(turn.turnId);
+    const refs = turnElsMap.get(turn.turnId);
     if (refs) {
-      turnEls.delete(turn.turnId);
-      turnEls.set(serverTurnId, refs);
+      turnElsMap.delete(turn.turnId);
+      turnElsMap.set(serverTurnId, refs);
       refs.leftTurnEl.dataset.turnId = serverTurnId;
       refs.rightTurnEl.dataset.turnId = serverTurnId;
     }
     turn.turnId = serverTurnId;
   };
 
-  const handleEvent = (eventName, data) => {
+  return (eventName, data) => {
     if (data && typeof data === "object" && data.turn_id && eventName === "turn.start") {
       rekeyTurn(data.turn_id);
     }
 
-    const refs = turnEls.get(turn.turnId);
+    const refs = turnElsMap.get(turn.turnId);
     if (!refs) return;
 
     switch (eventName) {
@@ -1039,7 +1257,13 @@ async function sendMessage(rawMessage, followUp = "") {
           turn.modelName = data.model_name;
           turn.left.modelName = data.model_name;
           turn.right.modelName = data.model_name;
+          if (refs.leftModelBadge) refs.leftModelBadge.textContent = data.model_name;
+          if (refs.rightModelBadge) {
+            refs.rightModelBadge.textContent = `${data.model_name} · ${data.verify_mode || turn.verifyMode}`;
+          }
         }
+        if (data.sandbox_id) turn.sandboxId = data.sandbox_id;
+        if (data.default_withdraw_const) turn.defaultWithdrawConst = data.default_withdraw_const;
         break;
       }
 
@@ -1058,6 +1282,10 @@ async function sendMessage(rawMessage, followUp = "") {
         turn.left.inputTokens = data.input_tokens || 0;
         turn.left.outputTokens = data.output_tokens || 0;
         turn.left.error = data.error || null;
+        if (data.model_name) {
+          turn.left.modelName = data.model_name;
+          if (refs.leftModelBadge) refs.leftModelBadge.textContent = data.model_name;
+        }
 
         if (turn.left.text) {
           renderRichContent(refs.leftProse, turn.left.text);
@@ -1081,6 +1309,7 @@ async function sendMessage(rawMessage, followUp = "") {
         }
         refs.leftTiming.textContent = parts.join(" · ") || "Done";
         updatePaneHeaders();
+        saveSessionTurns(state.sessionId, state.turns, state.totals);
         scrollPaneToBottom(dom.leftTurns);
         break;
       }
@@ -1124,6 +1353,8 @@ async function sendMessage(rawMessage, followUp = "") {
         turn.right.verifiedCount = data.verified_count || 0;
         turn.right.reusedCount = data.reused_count || 0;
         turn.right.error = data.error || null;
+        if (data.sandbox_id) turn.sandboxId = data.sandbox_id;
+        if (data.default_withdraw_const) turn.defaultWithdrawConst = data.default_withdraw_const;
 
         if (Array.isArray(data.claims) && data.claims.length > 0) {
           for (const c of data.claims) {
@@ -1168,6 +1399,7 @@ async function sendMessage(rawMessage, followUp = "") {
 
         renderFollowUpChip(turn);
         updatePaneHeaders();
+        saveSessionTurns(state.sessionId, state.turns, state.totals);
         scrollPaneToBottom(dom.rightTurns);
         break;
       }
@@ -1199,6 +1431,96 @@ async function sendMessage(rawMessage, followUp = "") {
         break;
     }
   };
+}
+
+async function runSandboxScenario(scenario, recipientModel = "neon") {
+  if (!scenario || state.streaming) return;
+  const tempTurnId = `sb_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
+  const turn = createTurn({
+    turnId: tempTurnId,
+    question: `[${scenario.figure}] ${scenario.title}`,
+    model: recipientModel,
+    verifyMode: "verify",
+    sandboxId: scenario.id,
+    defaultWithdrawConst: scenario.default_withdraw_const || "",
+  });
+  state.turns.push(turn);
+  createTurnDOM(turn);
+  setStreamingUI(true);
+  const controller = new AbortController();
+  state.abortController = controller;
+  const handleEvent = makeStreamEventHandler(turn, turnEls);
+
+  try {
+    await streamSandboxRun(
+      {
+        session_id: state.sessionId,
+        scenario_id: scenario.id,
+        recipient_model: recipientModel,
+        use_global_cache: false,
+      },
+      handleEvent,
+      controller.signal
+    );
+  } catch (err) {
+    const refs = turnEls.get(turn.turnId);
+    if (err.name === "AbortError") {
+      showToast("Sandbox run stopped", "warn");
+    } else {
+      const msg = err.message || "Sandbox failed";
+      if (refs) {
+        refs.rightError.textContent = msg;
+        refs.rightError.classList.remove("hidden");
+        refs.rightStepsSpinner.classList.add("hidden");
+      }
+      showToast(msg, "error");
+    }
+  } finally {
+    state.abortController = null;
+    setStreamingUI(false);
+    dom.queryInput.focus();
+  }
+}
+
+async function sendMessage(rawMessage, followUp = "") {
+  const message = rawMessage.trim();
+  if (!message || state.streaming) return;
+
+  const historyLeft = buildHistory("left");
+  const historyRight = buildHistory("right");
+
+  const tempTurnId = `turn_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
+  const turn = createTurn({
+    turnId: tempTurnId,
+    question: message,
+    model: state.model,
+    verifyMode: state.verifyMode,
+    followUp,
+  });
+
+  state.turns.push(turn);
+  createTurnDOM(turn);
+
+  dom.queryInput.value = "";
+  autoResizeTextarea();
+  setStreamingUI(true);
+
+  const controller = new AbortController();
+  state.abortController = controller;
+
+  const payload = {
+    session_id: state.sessionId,
+    message,
+    model: state.model,
+    verify_mode: state.verifyMode,
+    verified_only: state.verifiedOnly,
+    use_global_cache: state.useGlobalCache,
+    model_override: getActiveModelOverride(),
+    history_left: historyLeft,
+    history_right: historyRight,
+  };
+
+  const handleEvent = makeStreamEventHandler(turn, turnEls);
 
   try {
     await streamChat(payload, state.apiKeys, handleEvent, controller.signal);
@@ -1346,6 +1668,7 @@ async function handleNewChat() {
   expandedClaims.clear();
   dom.leftTurns.innerHTML = "";
   dom.rightTurns.innerHTML = "";
+  dom.comparisonBar.classList.add("hidden");
   dom.splitWorkspace.classList.add("hidden");
   dom.mobilePaneTabs.classList.add("hidden");
   dom.emptyState.classList.remove("hidden");
@@ -1367,9 +1690,20 @@ function bindEvents() {
 
   dom.corpusPill.addEventListener("click", () => openExplorerDrawer());
   dom.explorerToggleBtn.addEventListener("click", () => openExplorerDrawer());
+  dom.paperToggleBtn.addEventListener("click", () => openPaperDrawer());
+  dom.emptyPaperBtn.addEventListener("click", () => openPaperDrawer("overview"));
+  dom.paperCloseBtn.addEventListener("click", closeAllOverlays);
+  dom.compDagBtn.addEventListener("click", () => openDagDrawer());
   dom.dagToggleBtn.addEventListener("click", () => openDagDrawer());
   dom.settingsBtn.addEventListener("click", () => openSettingsModal());
   dom.newChatBtn.addEventListener("click", () => handleNewChat());
+
+  document.querySelectorAll("[data-paper-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.activePaperTab = btn.dataset.paperTab;
+      renderPaperView();
+    });
+  });
 
   dom.backdrop.addEventListener("click", closeAllOverlays);
   dom.dagCloseBtn.addEventListener("click", closeAllOverlays);
@@ -1427,18 +1761,20 @@ function bindEvents() {
     ev.preventDefault();
     state.apiKeys = {
       gemini: dom.settingGeminiKey.value.trim(),
+      anthropic: dom.settingAnthropicKey.value.trim(),
       openai: dom.settingOpenaiKey.value.trim(),
     };
     saveApiKeys(state.apiKeys);
 
     state.modelOverrides = {
       neon: dom.settingNeonOverride.value.trim(),
+      fable: dom.settingFableOverride.value.trim(),
       astra: dom.settingAstraOverride.value.trim(),
     };
     saveModelOverrides(state.modelOverrides);
 
     state.useGlobalCache = dom.settingGlobalCache.checked;
-    saveGlobalCachePref(state.useGlobalCache);
+    saveGlobalCachePref(state.useGlobalCache, true);
 
     updateModelDots();
     renderHealthSnapshotInSettings();
@@ -1448,13 +1784,46 @@ function bindEvents() {
 
   dom.settingsClearKeysBtn.addEventListener("click", () => {
     dom.settingGeminiKey.value = "";
+    dom.settingAnthropicKey.value = "";
     dom.settingOpenaiKey.value = "";
-    state.apiKeys = { gemini: "", openai: "" };
+    state.apiKeys = { gemini: "", anthropic: "", openai: "" };
     saveApiKeys(state.apiKeys);
     updateModelDots();
     renderHealthSnapshotInSettings();
     showToast("Cleared session API keys", "warn");
   });
+}
+
+function restorePersistedTurns() {
+  const saved = loadSessionTurns(state.sessionId);
+  if (!saved || !saved.turns.length) return;
+  state.turns = saved.turns;
+  if (saved.totals) state.totals = { ...state.totals, ...saved.totals };
+  for (const turn of state.turns) {
+    const refs = createTurnDOM(turn);
+    if (turn.left?.modelName && refs.leftModelBadge) refs.leftModelBadge.textContent = turn.left.modelName;
+    if (turn.left?.text) renderRichContent(refs.leftProse, turn.left.text);
+    if (turn.left?.error) {
+      refs.leftError.textContent = turn.left.error;
+      refs.leftError.classList.remove("hidden");
+    }
+    refs.leftTiming.textContent = turn.left?.elapsedMs != null ? formatMs(turn.left.elapsedMs) : "Done";
+
+    if (turn.right?.modelName && refs.rightModelBadge) {
+      refs.rightModelBadge.textContent = `${turn.right.modelName} · ${turn.verifyMode || "verify"}`;
+    }
+    renderSteps(turn);
+    renderGigaLeanEvidence(turn);
+    if (turn.right?.text) renderRichContent(refs.rightProse, turn.right.text);
+    renderClaims(turn);
+    if (turn.right?.error) {
+      refs.rightError.textContent = turn.right.error;
+      refs.rightError.classList.remove("hidden");
+    }
+    refs.rightTiming.textContent = turn.right?.elapsedMs != null ? formatMs(turn.right.elapsedMs) : "Done";
+    renderFollowUpChip(turn);
+  }
+  updatePaneHeaders();
 }
 
 async function bootstrap() {
@@ -1464,18 +1833,22 @@ async function bootstrap() {
   setMobilePane("left");
   updatePaneHeaders();
   bindEvents();
+  restorePersistedTurns();
 
-  const [healthRes, statsRes, startersRes, dagRes] = await Promise.allSettled([
+  const [healthRes, statsRes, startersRes, sandboxRes, paperRes, dagRes] = await Promise.allSettled([
     fetchHealth(),
     fetchStats(),
     fetchStarters(),
+    fetchSandboxScenarios(),
+    fetchPaperResults(),
     fetchDag(state.sessionId),
   ]);
 
   if (healthRes.status === "fulfilled") {
     state.health = healthRes.value;
-    if (typeof state.health.use_global_cache === "boolean") {
-      // Respect user sessionStorage override only if they saved one; otherwise align with server
+    if (typeof state.health.use_global_cache === "boolean" && !hasExplicitGlobalCachePref()) {
+      state.useGlobalCache = state.health.use_global_cache;
+      saveGlobalCachePref(state.useGlobalCache, false);
     }
   }
   renderHealthPills();
@@ -1489,6 +1862,15 @@ async function bootstrap() {
     state.starters = startersRes.value;
   }
   renderStarters();
+
+  if (sandboxRes.status === "fulfilled" && Array.isArray(sandboxRes.value)) {
+    state.sandboxScenarios = sandboxRes.value;
+  }
+  renderSandboxScenarios();
+
+  if (paperRes.status === "fulfilled") {
+    state.paperResults = paperRes.value;
+  }
 
   if (dagRes.status === "fulfilled") {
     applyDagUpdate(dagRes.value);

@@ -10,6 +10,9 @@ function buildHeaders(apiKeys = {}, includeJson = false) {
   if (apiKeys.gemini) {
     headers["X-Gemini-Api-Key"] = apiKeys.gemini;
   }
+  if (apiKeys.anthropic) {
+    headers["X-Anthropic-Api-Key"] = apiKeys.anthropic;
+  }
   if (apiKeys.openai) {
     headers["X-OpenAI-Api-Key"] = apiKeys.openai;
   }
@@ -57,6 +60,22 @@ export function fetchStarters() {
   return fetchJson("/api/starters");
 }
 
+export function fetchPaperResults() {
+  return fetchJson("/api/paper-results");
+}
+
+export function fetchSandboxScenarios() {
+  return fetchJson("/api/sandbox/scenarios");
+}
+
+export function probeRetiredBlock(sessionId, constName) {
+  return fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/probe-retired`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, const_name: constName }),
+  });
+}
+
 export function searchGigaLean({
   q,
   mode = "hybrid",
@@ -101,21 +120,7 @@ export function deleteSession(sessionId) {
   });
 }
 
-/**
- * Parse and dispatch SSE frames from POST /api/chat/stream.
- * Supports partial UTF-8 chunks, CRLF/LF line endings, multi-line data fields, and AbortController.
- */
-export async function streamChat(payload, apiKeys, onEvent, signal) {
-  const headers = buildHeaders(apiKeys, true);
-  headers.Accept = "text/event-stream";
-
-  const response = await fetch("/api/chat/stream", {
-    method: "POST",
-    headers,
-    body: JSON.stringify(payload),
-    signal,
-  });
-
+async function consumeSse(response, onEvent) {
   if (!response.ok) {
     throw new Error(await readErrorMessage(response));
   }
@@ -200,4 +205,36 @@ export async function streamChat(payload, apiKeys, onEvent, signal) {
   } finally {
     reader.releaseLock();
   }
+}
+
+/**
+ * Parse and dispatch SSE frames from POST /api/chat/stream.
+ */
+export async function streamChat(payload, apiKeys, onEvent, signal) {
+  const headers = buildHeaders(apiKeys, true);
+  headers.Accept = "text/event-stream";
+
+  const response = await fetch("/api/chat/stream", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+    signal,
+  });
+  await consumeSse(response, onEvent);
+}
+
+/**
+ * Parse and dispatch SSE frames from POST /api/sandbox/run (zero API key required).
+ */
+export async function streamSandboxRun(payload, onEvent, signal) {
+  const response = await fetch("/api/sandbox/run", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  await consumeSse(response, onEvent);
 }
