@@ -1,17 +1,22 @@
 # VBM v8 × GigaLean — Split-Screen Math & Physics Chat
 
-Standalone web workbench comparing a **Standard Stateless LLM** (left pane) side-by-side against **VBM v8 + GigaLean** (right pane) for mathematical and physics reasoning, using **Neon** and **Astra 6.3** with persistent Lean 4.36.0 + Mathlib 4 kernel verification.
+Standalone web workbench and *Science* paper companion demo comparing a **Standard Stateless LLM** (left pane) side-by-side against **VBM v8 + GigaLean** (right pane) for mathematical and physics reasoning, using **Neon**, **Claude Fable 5.2**, and **Astra 6.3** with persistent Lean 4.36.0 + Mathlib 4 kernel verification.
 
 ## Features
 
+- **Zero-key interactive paper sandboxes (real Lean 4.36.0 kernel)**: Run three curated proof chains without any LLM API keys:
+  - **Fig. 1C — Hénon Map Cross-Model Chain** (`henon-chain`): 4-step `Init`-only chain where Fable 5.2 proves coordinate doubling, the $2^n$ bound, and forward escape, and your chosen recipient (**Neon** or **Astra 6.3**) invokes result 3 in one step to bound doubly bounded orbits.
+  - **Fig. 5A/B — Cascade Withdrawal Diamond** (`withdrawal-diamond`): constructs `L → A`, `L → B`, `A & B → C`, plus independent survivor `D`. Withdraw `L` live to cascade `A`, `B`, and `C` to `WITHDRAWN` while `D` stays active, then run a live Lean 4.36.0 citation probe proving the kernel rejects references to `L`.
+  - **Supplement — Formal `Withdrawal.lean` Contract** (`withdrawal-contract`): checks `closed_path → withdrawal → keep_greatest` live across all three models.
+- **Interactive Paper Results drawer (Figs. 1–5)**: Built-in SVG charts backed by `backend/paper_data.json`, generated deterministically from `vbm-science-review-v1.0.0.zip` via `scripts/extract_paper_data.py` (scaling curves with 95% paper-cluster CIs, time-to-proof curves, 6×20 cross-model chain matrix, 4×5 transfer heatmap, 24k replay bars, 45 live withdrawal timings, and the Fig. 5C Clamp replacement timeline).
 - **Query on top, split-screen below**: Ask any math or physics question once and watch the stateless LLM answer stream on the left while VBM v8 retrieves GigaLean evidence, checks cached `.olean` blocks, and optionally scans or kernel-verifies claims on the right.
-- **Cross-model `.olean` block reuse**: Switch between **Neon** and **Astra 6.3** mid-chat; theorems admitted by one model stay live in the session's `IncrementalVbmStore` and can be reused by the other.
+- **Cross-model `.olean` block reuse**: Switch between **Neon**, **Fable 5.2**, and **Astra 6.3** mid-chat; theorems admitted by one model stay live in the session's `IncrementalVbmStore` and are highlighted with cyan cross-model transfer edges in the DAG.
 - **Three verification tiers (speed vs. rigor)**:
   - **Fast** — Instant VBM `T0` cache lookup + live GigaLean 131M+ corpus retrieval (`exclude_flagged=true`), zero fresh Lean kernel wait.
   - **Scan** — Everything in Fast, plus Lean 4 formalization of key claims checked by GigaLean's static `sorry`/axiom scanner (`POST /api/v1/audit-lean`).
   - **Verify** — Full Lean 4.36.0 (+ Mathlib 4) kernel check at `trustLevel := 0` in the warm `vbm-chat-verifier` daemon, emitting `Stored.B_<id>.olean` with an HMAC-SHA256 admission receipt.
-- **One-click upgrade & cascade withdrawal**: Upgrade any `T5_GIGALEAN`, `T3_STATIC`, or `UNVERIFIED` claim to `T0` kernel verification on demand, or withdraw an admitted block and watch all dependent blocks cascade to `WITHDRAWN` in milliseconds.
-- **Interactive Library DAG & GigaLean Explorer**: Slide-over layered SVG DAG inspector (including a direct Lean 4 theorem verifier that works even without LLM API keys) and a live read-only GigaLean declaration/paper explorer.
+- **One-click upgrade, cascade withdrawal & retired-block probe**: Upgrade any `T5_GIGALEAN`, `T3_STATIC`, or `UNVERIFIED` claim to `T0` kernel verification on demand, withdraw an admitted block to cascade dependents in milliseconds, and test kernel rejection on any withdrawn node.
+- **Interactive Library DAG, Session Telemetry & GigaLean Explorer**: Session comparison telemetry bar, reload-safe `sessionStorage` turn persistence, automatic Lean kernel warm-up polling, slide-over layered SVG DAG inspector (with direct Lean 4 theorem verifier), and live read-only GigaLean explorer.
 
 ## Trust-Level Legend & GigaLean Pre-Scan vs. Kernel Verification
 
@@ -33,7 +38,7 @@ Prerequisites: Python 3.12+, `elan` with `leanprover/lean4:v4.36.0`.
 ```bash
 cd demo/vbm-chat
 cp .env.example .env
-# Edit .env to set GEMINI_API_KEY and/or OPENAI_API_KEY (or supply BYOK keys in the UI Settings modal)
+# Edit .env to set GEMINI_API_KEY, ANTHROPIC_API_KEY, and/or OPENAI_API_KEY (or supply BYOK keys in Settings)
 pip install -r requirements.txt
 ```
 
@@ -53,11 +58,19 @@ VBM_CHAT_BASE_MODS=Mathlib uvicorn backend.app:app --host 0.0.0.0 --port 8080
 
 Open `http://127.0.0.1:8080`.
 
-## Neon & Astra 6.3 Configuration
+## Neon, Fable 5.2 & Astra 6.3 Configuration
 
-- **Server-side keys**: Set `GEMINI_API_KEY` (Neon, default `gemini-4-neon-medium`) and `OPENAI_API_KEY` (Astra 6.3, default `gpt-6.3-astra`) in `.env` or container secrets.
-- **Per-tab BYOK**: Open the **Settings** modal in the top right to provide temporary API keys. They live exclusively in browser `sessionStorage`, are cleared when the tab closes, and are forwarded per-request via `X-Gemini-Api-Key` / `X-OpenAI-Api-Key` headers without being logged or persisted on disk.
-- **Local CLI fallback (dev only)**: Set `VBM_CHAT_ALLOW_LOCAL_CLI=1` to enable local `agy` (Neon) and `codex` (Astra) CLI fallbacks when API keys are unset.
+- **Server-side keys**: Set `GEMINI_API_KEY` (Neon, default `gemini-4-neon-medium`), `ANTHROPIC_API_KEY` (Fable 5.2, default `claude-fable-5-2`), and `OPENAI_API_KEY` (Astra 6.3, default `gpt-6.3-astra`) in `.env` or container secrets.
+- **Per-tab BYOK**: Open the **Settings** modal in the top right to provide temporary API keys. They live exclusively in browser `sessionStorage`, are cleared when the tab closes, and are forwarded per-request via `X-Gemini-Api-Key` / `X-Anthropic-Api-Key` / `X-OpenAI-Api-Key` headers without being logged or persisted on disk.
+- **Local CLI fallback (dev only)**: Set `VBM_CHAT_ALLOW_LOCAL_CLI=1` to enable local `agy` (Neon), `claude` (Fable 5.2), and `codex` (Astra) CLI fallbacks when API keys are unset.
+
+## Regenerating Paper Results
+
+`demo/vbm-chat/backend/paper_data.json` is generated offline from the *Science* reviewer archive (`vbm-science-review-v1.0.0.zip`):
+
+```bash
+python3 demo/vbm-chat/scripts/extract_paper_data.py /path/to/vbm-science-review-v1.0.0.zip
+```
 
 ## Docker & Docker Compose (Mathlib 4 Baked In)
 
@@ -95,6 +108,6 @@ Run from the **repository root**:
 cp demo/vbm-chat/.dockerignore demo/vbm-chat/Dockerfile.dockerignore
 fly apps create vbm-chat-demo
 fly volumes create vbm_chat_data --region iad --size 20 -c demo/vbm-chat/fly.toml
-fly secrets set GEMINI_API_KEY="..." OPENAI_API_KEY="..." -c demo/vbm-chat/fly.toml
+fly secrets set GEMINI_API_KEY="..." ANTHROPIC_API_KEY="..." OPENAI_API_KEY="..." -c demo/vbm-chat/fly.toml
 fly deploy -c demo/vbm-chat/fly.toml
 ```

@@ -1,6 +1,6 @@
 # MIT CBA VBM v8 x GigaLean Chat
 
-Split-screen math and physics chat comparing a standard stateless LLM (left pane) against the VBM v8 Lean 4.36.0 verifier plus the live [GigaLean](https://gigalean.org/) corpus (right pane), supporting Neon (Gemini API) and Astra 6.3 (OpenAI-compatible API).
+Split-screen math and physics workbench and companion demo for *Verified Block Models for Cumulative Machine Intelligence* (Fulop & Gershenfeld, MIT CBA), comparing a standard stateless LLM (left pane) against the VBM v8 Lean 4.36.0 verifier plus the live [GigaLean](https://gigalean.org/) corpus (right pane). Supports **Neon** (Gemini API), **Fable 5.2** (Anthropic API), and **Astra 6.3** (OpenAI-compatible API), plus zero-key interactive Lean 4.36.0 paper sandboxes and an offline-verified Paper Results drawer (Figs. 1–5).
 
 See [demo/vbm-chat/README.md](demo/vbm-chat/README.md) for full documentation, environment variables, and the trust-level legend, and [demo/vbm-chat/CONTRACT.md](demo/vbm-chat/CONTRACT.md) for the Lean RPC, REST, and SSE contracts.
 
@@ -10,6 +10,7 @@ See [demo/vbm-chat/README.md](demo/vbm-chat/README.md) for full documentation, e
 docker build -f demo/vbm-chat/Dockerfile -t vbm-chat .
 docker run --rm -p 8080:8080 \
   -e GEMINI_API_KEY="$GEMINI_API_KEY" \
+  -e ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" \
   -e OPENAI_API_KEY="$OPENAI_API_KEY" \
   -v vbm_chat_data:/data \
   vbm-chat

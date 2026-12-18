@@ -4,8 +4,9 @@ Standalone application under `demo/vbm-chat/`. Reuses `inference/dev8/python/vbm
 
 ## 1. Domain Enums (defined in `backend/models.py`)
 
-- `ModelId`: `"neon"` | `"astra"`
+- `ModelId`: `"neon"` | `"fable"` | `"astra"`
   - `"neon"` defaults to `GEMINI_MODEL` (`gemini-4-neon-medium`) via Gemini REST API (`GEMINI_API_KEY` or request header `X-Gemini-Api-Key`), or optional local `agy` CLI when `VBM_CHAT_ALLOW_LOCAL_CLI=1`.
+  - `"fable"` defaults to `FABLE_MODEL` (`claude-fable-5-2`) via Anthropic Messages REST API (`ANTHROPIC_API_KEY` or request header `X-Anthropic-Api-Key`, `ANTHROPIC_BASE_URL` default `https://api.anthropic.com/v1`), or optional local `claude` CLI when `VBM_CHAT_ALLOW_LOCAL_CLI=1`.
   - `"astra"` defaults to `OPENAI_MODEL` (`gpt-6.3-astra`) via OpenAI-compatible REST API (`OPENAI_API_KEY` or request header `X-OpenAI-Api-Key`, `OPENAI_BASE_URL` default `https://api.openai.com/v1`), or optional local `codex` CLI when `VBM_CHAT_ALLOW_LOCAL_CLI=1`.
 - `VerifyMode`: `"fast"` | `"scan"` | `"verify"`
   - `"fast"`: Check session + global VBM `T0` cache, query live GigaLean (131M+ declarations, `exclude_flagged=true`, optional `verified_only`), answer with GigaLean citations (`T5_GIGALEAN`) and any instant `T0_CACHED` hits. Zero fresh Lean kernel runs unless user clicks "Verify in Lean 4" on a claim.
@@ -54,16 +55,22 @@ vbm-chat-verifier <baseModsCsv> <expectedCommit> <manifestSha> <binarySha>
 All routes under `/api/*`. Static UI served at `/`.
 
 - `GET /api/health` -> `HealthResponse`
-  - Returns `{ ok, lean_ready, lean_commit, base_mods, mathlib_loaded, daemon_error, models_configured: { neon: { api, cli, model }, astra: { api, cli, model } }, gigalean_snapshot_id, active_sessions }`.
+  - Returns `{ ok, lean_ready, lean_starting, lean_commit, base_mods, mathlib_loaded, base_const_count, daemon_error, models: { neon, fable, astra } (each ModelStatus: { id, label, model, api_configured, cli_available, ready }), gigalean_snapshot_id, gigalean_offline, active_sessions, use_global_cache }`.
 - `GET /api/stats` -> `GigaLeanStats`
   - Live (60s TTL cached) stats from `api.gigalean.org/api/v1/stats` + `/api/v1/typesearch/stats` (`decl_count`, `repo_count`, `formal_files`, `formalized_papers`, `domain_count`, `snapshot_id`, `checked_at_utc`, `cached`, `stale`).
+- `GET /api/paper-results` -> JSON object
+  - Verified offline datasets extracted from `vbm-science-review-v1.0.0.zip` by `scripts/extract_paper_data.py` (`meta`, `fig2_scaling`, `fig3_speed`, `fig4_transfer`, `fig5_withdrawal`).
+- `GET /api/sandbox/scenarios` -> `list[SandboxScenario]`
+  - Returns the zero-key real-Lean 4.36.0 `Init`-only paper scenarios (`henon-chain`, `withdrawal-diamond`, `withdrawal-contract`).
+- `POST /api/sandbox/run` -> `text/event-stream` (SSE)
+  - Body: `SandboxRunRequest` (`session_id`, `scenario_id`, `recipient_model`, `use_global_cache`). Runs every theorem through the real `vbm-chat-verifier` daemon and session `IncrementalVbmStore` (no LLM key required; emits the same SSE frame vocabulary as `/api/chat/stream`).
 - `GET /api/starters` -> `list[StarterPrompt]`
   - Curated math & physics prompts with optional follow-up prompt showing cumulative reuse across turns.
 - `GET /api/gigalean/search?q=...&mode=hybrid|search|typesearch|papers&domain=&verified_only=false&limit=10` -> `GigaLeanSearchResponse`
   - Direct read-only search against GigaLean (always passes `exclude_flagged=true` on module search and `exclude_private=true` on type search).
 - `POST /api/chat/stream` -> `text/event-stream` (SSE)
   - Body: `ChatRequest` (`session_id`, `message`, `model`, `verify_mode`, `verified_only`, `model_override`, `use_global_cache`, `history_left`, `history_right`).
-  - Optional headers: `X-Gemini-Api-Key`, `X-OpenAI-Api-Key` (BYOK; never logged or written to disk).
+  - Optional headers: `X-Gemini-Api-Key`, `X-Anthropic-Api-Key`, `X-OpenAI-Api-Key` (BYOK; never logged or written to disk).
   - SSE frames use `event: <name>\ndata: <json>\n\n`:
     - `turn.start`: `{ turn_id, session_id, model, model_name, verify_mode }`
     - `left.delta`: `{ turn_id, text }`
@@ -82,6 +89,8 @@ All routes under `/api/*`. Static UI served at `/`.
   - Active and withdrawn blocks from the session's `IncrementalVbmStore`, plus directed edges (`source_id -> target_id` where `target` depends on `source`), `scope_sha256`, `active_count`, `withdrawn_count`, `cache_hits`, `receipt_verified_count`.
 - `POST /api/sessions/{session_id}/withdraw` -> `WithdrawResponse`
   - Body: `WithdrawRequest` (`const_name` or `block_id`). Calls `IncrementalVbmStore.withdraw()` and returns `{ root_const_name, retired_block_ids, retired_const_names, surviving_active_count, elapsed_ms, dag: DagSnapshot }`.
+- `POST /api/sessions/{session_id}/probe-retired` -> `ProbeRetiredResponse`
+  - Body: `ProbeRetiredRequest` (`session_id`, `const_name`). Attempts a non-emitting Lean 4.36.0 verification citing `const_name` with the session's retired set enforced and returns `{ const_name, blocked, stage, diagnostic, elapsed_ms }`.
 - `DELETE /api/sessions/{session_id}` -> `{ ok: true }`
   - Closes and removes an isolated ephemeral session directory.
 
