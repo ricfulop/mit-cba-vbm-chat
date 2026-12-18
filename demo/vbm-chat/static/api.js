@@ -1,0 +1,203 @@
+/**
+ * HTTP REST and SSE streaming client for VBM v8 + GigaLean backend.
+ */
+
+function buildHeaders(apiKeys = {}, includeJson = false) {
+  const headers = {};
+  if (includeJson) {
+    headers["Content-Type"] = "application/json";
+  }
+  if (apiKeys.gemini) {
+    headers["X-Gemini-Api-Key"] = apiKeys.gemini;
+  }
+  if (apiKeys.openai) {
+    headers["X-OpenAI-Api-Key"] = apiKeys.openai;
+  }
+  return headers;
+}
+
+async function readErrorMessage(response) {
+  try {
+    const text = await response.text();
+    if (!text) return `HTTP ${response.status} ${response.statusText}`;
+    try {
+      const parsed = JSON.parse(text);
+      if (typeof parsed.detail === "string") return parsed.detail;
+      if (Array.isArray(parsed.detail)) {
+        return parsed.detail.map((d) => d.msg || JSON.stringify(d)).join("; ");
+      }
+      if (typeof parsed.error === "string") return parsed.error;
+      if (typeof parsed.message === "string") return parsed.message;
+    } catch {
+      // Not JSON
+    }
+    return text.slice(0, 300);
+  } catch {
+    return `HTTP ${response.status} ${response.statusText}`;
+  }
+}
+
+async function fetchJson(url, options = {}) {
+  const res = await fetch(url, options);
+  if (!res.ok) {
+    throw new Error(await readErrorMessage(res));
+  }
+  return res.json();
+}
+
+export function fetchHealth() {
+  return fetchJson("/api/health");
+}
+
+export function fetchStats() {
+  return fetchJson("/api/stats");
+}
+
+export function fetchStarters() {
+  return fetchJson("/api/starters");
+}
+
+export function searchGigaLean({
+  q,
+  mode = "hybrid",
+  domain = "",
+  verifiedOnly = false,
+  limit = 10,
+}) {
+  const params = new URLSearchParams();
+  params.set("q", q);
+  params.set("mode", mode);
+  if (domain && domain.trim()) {
+    params.set("domain", domain.trim());
+  }
+  params.set("verified_only", verifiedOnly ? "true" : "false");
+  params.set("limit", String(limit));
+  return fetchJson(`/api/gigalean/search?${params.toString()}`);
+}
+
+export function fetchDag(sessionId) {
+  return fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/dag`);
+}
+
+export function verifyClaim(payload, apiKeys = {}) {
+  return fetchJson("/api/claims/verify", {
+    method: "POST",
+    headers: buildHeaders(apiKeys, true),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function withdrawBlock(sessionId, payload) {
+  return fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/withdraw`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteSession(sessionId) {
+  return fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+    method: "DELETE",
+  });
+}
+
+/**
+ * Parse and dispatch SSE frames from POST /api/chat/stream.
+ * Supports partial UTF-8 chunks, CRLF/LF line endings, multi-line data fields, and AbortController.
+ */
+export async function streamChat(payload, apiKeys, onEvent, signal) {
+  const headers = buildHeaders(apiKeys, true);
+  headers.Accept = "text/event-stream";
+
+  const response = await fetch("/api/chat/stream", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(await readErrorMessage(response));
+  }
+
+  if (!response.body) {
+    throw new Error("Streaming response body is unavailable.");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let currentEvent = "message";
+  let dataLines = [];
+
+  const dispatchFrame = () => {
+    if (dataLines.length === 0) {
+      currentEvent = "message";
+      return;
+    }
+    const raw = dataLines.join("\n");
+    const eventName = currentEvent || "message";
+    currentEvent = "message";
+    dataLines = [];
+
+    let parsed = raw;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      // Keep raw string if non-JSON
+    }
+    onEvent(eventName, parsed);
+  };
+
+  const processLines = (text, flush = false) => {
+    buffer += text;
+    const lines = buffer.split(/\r?\n/);
+    if (!flush) {
+      buffer = lines.pop() ?? "";
+    } else {
+      buffer = "";
+    }
+
+    for (const line of lines) {
+      if (line === "") {
+        dispatchFrame();
+        continue;
+      }
+      if (line.startsWith(":")) {
+        // SSE comment / keepalive
+        continue;
+      }
+      const colonIdx = line.indexOf(":");
+      const field = colonIdx === -1 ? line : line.slice(0, colonIdx);
+      let value = colonIdx === -1 ? "" : line.slice(colonIdx + 1);
+      if (value.startsWith(" ")) {
+        value = value.slice(1);
+      }
+
+      if (field === "event") {
+        currentEvent = value.trim() || "message";
+      } else if (field === "data") {
+        dataLines.push(value);
+      }
+    }
+
+    if (flush && dataLines.length > 0) {
+      dispatchFrame();
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        const tail = decoder.decode();
+        processLines(tail, true);
+        break;
+      }
+      const chunk = decoder.decode(value, { stream: true });
+      processLines(chunk, false);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}

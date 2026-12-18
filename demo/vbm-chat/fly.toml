@@ -1,0 +1,44 @@
+# Fly.io production deployment for VBM v8 x GigaLean Chat (Mathlib 4 baked in)
+# Deploy from the repository root:
+#   fly volumes create vbm_chat_data --region iad --size 20 -c demo/vbm-chat/fly.toml
+#   fly secrets set GEMINI_API_KEY=... OPENAI_API_KEY=... -c demo/vbm-chat/fly.toml
+#   fly deploy -c demo/vbm-chat/fly.toml
+
+app = "vbm-chat-demo"
+primary_region = "iad"
+
+[build]
+  dockerfile = "demo/vbm-chat/Dockerfile"
+  [build.args]
+    WITH_MATHLIB = "1"
+
+[env]
+  VBM_CHAT_DATA_DIR = "/data"
+  VBM_CHAT_BASE_MODS = "Mathlib"
+  VBM_CHAT_HOST = "0.0.0.0"
+  VBM_CHAT_PORT = "8080"
+  VBM_CHAT_LEAN_STARTUP_TIMEOUT_S = "180"
+  VBM_CHAT_RSS_LIMIT_GIB = "14"
+  VBM_CHAT_USE_GLOBAL_CACHE = "1"
+
+[[mounts]]
+  source = "vbm_chat_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "120s"
+    interval = "30s"
+    method = "GET"
+    timeout = "10s"
+    path = "/api/health"
+
+[[vm]]
+  size = "performance-4x"
+  memory = "16384mb"

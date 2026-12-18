@@ -1,0 +1,13 @@
+.DS_Store
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+.lake/
+.lean_path
+*.receipt-key
+demo/vbm-chat/data/

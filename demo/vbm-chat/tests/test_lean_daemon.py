@@ -1,0 +1,257 @@
+"""Integration tests against the native Init daemon and fresh vbm-recheck."""
+
+import asyncio
+from dataclasses import replace
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend.config import Settings
+from backend.lean_daemon import ChatVerifierPool
+from vbm_v8.protocol import LEAN_COMMIT, ManifestPin, file_sha256
+from vbm_v8.store import (
+    BlockAdmission,
+    IncrementalVbmStore,
+    StoredBlock,
+    UnauthorizedBlockError,
+    mod_name_for_block_id,
+)
+
+
+@pytest.fixture(scope="module")
+def settings():
+    return replace(Settings.from_env(), lean_enabled=True, base_mods=("Init",), lean_workers=1)
+
+
+@pytest.fixture(scope="module")
+def pool(settings):
+    service = ChatVerifierPool(settings)
+    service.start()
+    try:
+        assert service.daemon_error is None, service.daemon_error
+        yield service
+    finally:
+        service.close()
+
+
+def test_health(pool):
+    status = pool.health()
+    assert status["ready"] and status["ok"], status
+    assert status["lean_commit"] == LEAN_COMMIT
+    assert status["base_mods"] == ["Init"] and not status["mathlib_loaded"]
+    assert status["base_const_count"] > 0
+
+
+def admit(pool, store, slot, name, body, deps=()) -> StoredBlock:
+    block_id = f"blk_{slot:016x}"
+    mod = mod_name_for_block_id(block_id)
+    out = store.olean_path_for(block_id)
+    refs = store.authorized_closure_refs([dep.const_name for dep in deps])
+    code = f"theorem {name} {body}"
+    result = pool.verify_theorem(
+        name,
+        code,
+        mod_name=mod,
+        out_olean=out,
+        base_import="Init",
+        direct_stored_mods=[d.mod_name for d in deps],
+        authorized_stored=refs,
+    )
+    assert result.ok and result.stage == "done", result
+    assert result.pretty_type and result.olean_sha256 == file_sha256(out)
+    assert result.elab_ms > 0 and result.kernel_ms > 0 and result.emit_ms > 0
+    assert result.verdict["deps"] == [d.const_name for d in deps]
+    assert result.overlay_size == len(refs)
+    assert not any(n.startswith("_private.") for n in result.verdict["direct"])
+    return store.admit(
+        BlockAdmission(
+            family_id="chat",
+            slot=slot,
+            const_name=name,
+            statement=result.pretty_type,
+            block_id=block_id,
+            mod_name=mod,
+            olean_path=out,
+            olean_sha256=result.olean_sha256,
+            verdict=result.verdict,
+            recipe={"code": code},
+            direct_dep_names=tuple(result.verdict["deps"]),
+        )
+    )
+
+
+def recheck(settings: Settings, store: IncrementalVbmStore, blocks: list[StoredBlock], path: Path):
+    keys = [b.const_name for b in blocks]
+    refs = store.authorized_closure_refs(keys, verify_olean_on_disk=True)
+    spec = {
+        "keys": keys,
+        "authorized_stored": [r.to_wire() for r in refs],
+        "expected_receipts": {b.const_name: b.verdict for b in blocks},
+        "retired": store.retired_const_names(),
+    }
+    path.write_text(json.dumps(spec))
+    pin = ManifestPin.from_paths([settings.lean_sysroot / "lib/lean"], ["Init"])
+    env = dict(os.environ, PATH=f"{settings.lean_sysroot}/bin:{os.defpath}")
+    proc = subprocess.run(
+        ["lake", "exe", "vbm-recheck", "Init", "Init", LEAN_COMMIT, pin.manifest_sha256, str(path)],
+        cwd=settings.lean_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    reply = json.loads(proc.stdout)
+    assert reply["ok"] and reply["absent"] == sorted(spec["retired"])
+    assert [item["verdict"] for item in reply["results"]] == [b.verdict for b in blocks]
+
+
+def test_admit_reuse_recheck_withdraw(pool, settings, tmp_path):
+    with IncrementalVbmStore(tmp_path / "store.db", tmp_path) as store:
+        first = admit(pool, store, 1, "Stored.Step1", "(n : Nat) : n + 0 = n := rfl")
+        second = admit(
+            pool, store, 2, "Stored.Step2", "(n : Nat) : n + 0 = n := Stored.Step1 n", [first]
+        )
+        assert second.direct_dep_ids == (first.block_id,)
+        assert pool.health()["cached_oleans"] > 0
+        omega = admit(
+            pool, store, 3, "Stored.Compare", "(a b : Nat) (h : a < b) : a + 1 ≤ b := by omega"
+        )
+        induction = admit(
+            pool,
+            store,
+            4,
+            "Stored.Induction",
+            """(n : Nat) : 0 + n = n := by
+  induction n with
+  | zero => rfl
+  | succ n ih => exact congrArg Nat.succ ih""",
+        )
+        assert store.verify_all_receipts(verify_olean_on_disk=True) == 4
+        spec = tmp_path / "check.json"
+        recheck(settings, store, [first, second, omega, induction], spec)
+        retired = store.withdraw(first.const_name)
+        assert set(retired.retired_const_names) == {"Stored.Step1", "Stored.Step2"}
+        assert retired.surviving_active_count == 2
+        recheck(settings, store, [omega, induction], spec)
+        with pytest.raises(UnauthorizedBlockError):
+            store.authorized_closure_refs(["Stored.Step1"])
+        result = pool.verify_theorem(
+            "Stored.Step3",
+            "theorem Stored.Step3 (n : Nat) : n + 0 = n := Stored.Step1 n",
+            authorized_stored=[first.to_stored_ref()],
+            retired=store.retired_const_names(),
+            emit=False,
+        )
+        assert not result.ok and result.stage == "firewall" and "retired" in result.error
+        result = pool.verify_theorem(
+            "Stored.Step1",
+            "theorem Stored.Step1 : True := trivial",
+            retired=store.retired_const_names(),
+            emit=False,
+        )
+        assert not result.ok and result.stage == "firewall"
+        result = pool.verify_theorem(
+            "Stored.Step3", "theorem Stored.Step3 : 0 + 0 = 0 := Stored.Step1 0", emit=False
+        )
+        assert not result.ok and result.stage == "elab"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "theorem Stored.X : False := by sorry",
+        "theorem Stored.X : False := by admit",
+        "axiom Stored.X : False",
+        "theorem Stored.X : True := by native_decide",
+        "theorem Stored.X : True := by decide +native",
+        "protected theorem Stored.X : True := trivial",
+        "theorem Stored.X : True := by run_tac trivial",
+        "#eval 3",
+        "set_option maxHeartbeats 0",
+        "import Init",
+        "theorem Stored.X : IO Unit = IO Unit := rfl",
+        "theorem Stored.X : _root_.System.FilePath = System.FilePath := rfl",
+        "open Lean.Meta\ntheorem Stored.X : True := trivial",
+        "def Stored.X := 1",
+        "@[simp] theorem Stored.X : True := trivial",
+        "private theorem Stored.X : True := trivial",
+        "noncomputable theorem Stored.X : True := trivial",
+        "theorem Stored.Y : True := trivial",
+        "theorem Stored.X : True := trivial\ntheorem Stored.Y : True := trivial",
+        "theorem Stored.X : True := trivial\n#exit",
+        "theorem Stored.X : True := trivial\n--" + "π" * 32768,
+    ],
+    ids=lambda code: code[:48],
+)
+def test_firewall(pool, code):
+    result = pool.verify_theorem("Stored.X", code, emit=False)
+    assert not result.ok and result.stage == "firewall", result
+    assert 0 < len(result.error) <= 2400
+
+
+@pytest.mark.parametrize("name", ["X", "Stored.", "Stored..X", "Stored.X!", "Stored.π"])
+def test_bad_ident(pool, name):
+    result = pool.verify_theorem(name, "theorem Stored.X : True := trivial", emit=False)
+    assert not result.ok and result.stage == "firewall"
+
+
+def test_stages_and_nonemitting_verification(pool):
+    for code, stage in [
+        ("theorem Stored.X : True :=", "syntax"),
+        ("theorem Stored.X : False := by trivial", "elab"),
+        ("theorem Stored.X : True := trivial", "emit"),
+    ]:
+        result = pool.verify_theorem("Stored.X", code)
+        assert not result.ok and result.stage == stage, result
+    code = "open Nat\nuniverse u\nvariable {α : Type u}\ntheorem Stored.X (a : α) : a = a := by simp"
+    result = pool.verify_theorem("Stored.X", code, emit=False)
+    assert result.ok and "α" in result.pretty_type and result.olean_sha256 == "", result
+
+
+def test_disabled_and_missing_binary(settings, tmp_path):
+    for cfg in [replace(settings, lean_enabled=False), replace(settings, lean_bin=tmp_path / "missing")]:
+        service = ChatVerifierPool(cfg)
+        service.start()
+        assert not service.health()["ready"] and service.daemon_error
+        assert service.verify_theorem("Stored.X", "", emit=False).stage == "infra"
+        service.close()
+
+
+def test_parallel_and_recovery(settings):
+    service = ChatVerifierPool(replace(settings, lean_workers=2))
+    service.start()
+
+    async def concurrent():
+        return await asyncio.gather(
+            *(
+                service.verify_theorem_async(
+                    "Stored.X", "theorem Stored.X : 1 < 2 := by decide", emit=False
+                )
+                for _ in range(8)
+            )
+        )
+
+    try:
+        assert service.health()["ready"], service.daemon_error
+        worker = service._idle[0]
+        pid = worker.pid
+        assert pid is not None
+        os.kill(pid, signal.SIGSTOP)
+        timeout = service.verify_theorem(
+            "Stored.X", "theorem Stored.X : True := trivial", emit=False, timeout_s=0.1
+        )
+        assert not timeout.ok and timeout.stage == "infra"
+        assert not worker.is_running
+        assert all(outcome.ok for outcome in asyncio.run(concurrent()))
+        assert worker.is_running and worker.pid != pid
+    finally:
+        service.close()
+    assert not service.health()["ready"]

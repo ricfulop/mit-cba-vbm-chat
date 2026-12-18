@@ -1,0 +1,257 @@
+/**
+ * Application state, sessionStorage key management, and history helpers.
+ */
+
+const STORAGE_KEYS = {
+  SESSION_ID: "vbm_chat_session_id",
+  THEME: "vbm_chat_theme",
+  GEMINI_KEY: "vbm_chat_gemini_key",
+  OPENAI_KEY: "vbm_chat_openai_key",
+  NEON_OVERRIDE: "vbm_chat_neon_override",
+  ASTRA_OVERRIDE: "vbm_chat_astra_override",
+  GLOBAL_CACHE: "vbm_chat_global_cache",
+};
+
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+
+export const MODEL_LABELS = {
+  neon: "Neon",
+  astra: "Astra 6.3",
+};
+
+export const MODE_HINTS = {
+  fast: "GigaLean 131M+ & VBM cache, no fresh kernel wait",
+  scan: "Fast + GigaLean static sorry/axiom scanner (T3)",
+  verify: "Full Lean 4 + Mathlib 4 kernel check & .olean admission (T0)",
+};
+
+export function generateSessionId() {
+  const bytes = new Uint8Array(8);
+  if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `sess_${hex}`;
+}
+
+function readSessionStorage(key, fallback = "") {
+  try {
+    const val = sessionStorage.getItem(key);
+    return val === null ? fallback : val;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeSessionStorage(key, value) {
+  try {
+    if (!value) {
+      sessionStorage.removeItem(key);
+    } else {
+      sessionStorage.setItem(key, value);
+    }
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function loadOrCreateSessionId() {
+  const existing = readSessionStorage(STORAGE_KEYS.SESSION_ID, "");
+  if (SESSION_ID_RE.test(existing)) {
+    return existing;
+  }
+  const fresh = generateSessionId();
+  writeSessionStorage(STORAGE_KEYS.SESSION_ID, fresh);
+  return fresh;
+}
+
+export function loadTheme() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEYS.THEME);
+    if (saved === "light" || saved === "dark") {
+      return saved;
+    }
+  } catch {
+    // Ignore localStorage failure
+  }
+  return "dark";
+}
+
+export function saveTheme(theme) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.THEME, theme);
+  } catch {
+    // Ignore localStorage failure
+  }
+}
+
+export function loadApiKeys() {
+  return {
+    gemini: readSessionStorage(STORAGE_KEYS.GEMINI_KEY, "").trim(),
+    openai: readSessionStorage(STORAGE_KEYS.OPENAI_KEY, "").trim(),
+  };
+}
+
+export function saveApiKeys({ gemini, openai }) {
+  writeSessionStorage(STORAGE_KEYS.GEMINI_KEY, (gemini || "").trim());
+  writeSessionStorage(STORAGE_KEYS.OPENAI_KEY, (openai || "").trim());
+}
+
+export function loadModelOverrides() {
+  return {
+    neon: readSessionStorage(STORAGE_KEYS.NEON_OVERRIDE, "").trim(),
+    astra: readSessionStorage(STORAGE_KEYS.ASTRA_OVERRIDE, "").trim(),
+  };
+}
+
+export function saveModelOverrides({ neon, astra }) {
+  writeSessionStorage(STORAGE_KEYS.NEON_OVERRIDE, (neon || "").trim());
+  writeSessionStorage(STORAGE_KEYS.ASTRA_OVERRIDE, (astra || "").trim());
+}
+
+export function loadGlobalCachePref() {
+  const raw = readSessionStorage(STORAGE_KEYS.GLOBAL_CACHE, "1");
+  return raw !== "0";
+}
+
+export function saveGlobalCachePref(enabled) {
+  writeSessionStorage(STORAGE_KEYS.GLOBAL_CACHE, enabled ? "1" : "0");
+}
+
+export function createInitialDag(sessionId) {
+  return {
+    session_id: sessionId,
+    scope_sha256: "",
+    active_count: 0,
+    withdrawn_count: 0,
+    cache_hits: 0,
+    receipt_verified_count: 0,
+    nodes: [],
+    edges: [],
+  };
+}
+
+export const state = {
+  sessionId: loadOrCreateSessionId(),
+  theme: loadTheme(),
+  model: "neon",
+  verifyMode: "fast",
+  verifiedOnly: false,
+  useGlobalCache: loadGlobalCachePref(),
+  apiKeys: loadApiKeys(),
+  modelOverrides: loadModelOverrides(),
+  health: null,
+  stats: null,
+  starters: [],
+  turns: [],
+  dag: null,
+  selectedDagNodeId: null,
+  streaming: false,
+  abortController: null,
+  activeMobilePane: "left",
+  totals: {
+    leftMs: 0,
+    leftOutTokens: 0,
+    rightMs: 0,
+    rightOutTokens: 0,
+    reusedCount: 0,
+  },
+};
+
+state.dag = createInitialDag(state.sessionId);
+
+export function rotateSessionId() {
+  const fresh = generateSessionId();
+  state.sessionId = fresh;
+  writeSessionStorage(STORAGE_KEYS.SESSION_ID, fresh);
+  state.turns = [];
+  state.dag = createInitialDag(fresh);
+  state.selectedDagNodeId = null;
+  state.totals = {
+    leftMs: 0,
+    leftOutTokens: 0,
+    rightMs: 0,
+    rightOutTokens: 0,
+    reusedCount: 0,
+  };
+  return fresh;
+}
+
+export function createTurn({ turnId, question, model, verifyMode, followUp = "" }) {
+  return {
+    turnId,
+    question,
+    model,
+    modelName: MODEL_LABELS[model] || model,
+    verifyMode,
+    followUp,
+    left: {
+      text: "",
+      done: false,
+      elapsedMs: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      modelName: MODEL_LABELS[model] || model,
+      error: null,
+    },
+    right: {
+      text: "",
+      done: false,
+      elapsedMs: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      modelName: MODEL_LABELS[model] || model,
+      steps: [],
+      gigalean: null,
+      claims: [],
+      cacheHits: 0,
+      verifiedCount: 0,
+      reusedCount: 0,
+      error: null,
+    },
+  };
+}
+
+export function buildHistory(side) {
+  const history = [];
+  for (const turn of state.turns) {
+    const bucket = side === "left" ? turn.left : turn.right;
+    if (!turn.question) continue;
+    if (!bucket.done || !bucket.text.trim()) continue;
+    history.push({ role: "user", content: turn.question.slice(0, 24000) });
+    history.push({ role: "assistant", content: bucket.text.slice(0, 24000) });
+  }
+  return history.slice(-24);
+}
+
+export function getActiveModelOverride(modelId = state.model) {
+  const val = state.modelOverrides[modelId];
+  return val ? val : null;
+}
+
+export function getModelServerStatus(health, modelId) {
+  if (!health) return { api: false, cli: false, model: "", ready: false };
+  if (health.models && health.models[modelId]) {
+    const m = health.models[modelId];
+    return {
+      api: Boolean(m.api_configured),
+      cli: Boolean(m.cli_available),
+      model: m.model || "",
+      ready: Boolean(m.ready),
+    };
+  }
+  if (health.models_configured && health.models_configured[modelId]) {
+    const m = health.models_configured[modelId];
+    return {
+      api: Boolean(m.api),
+      cli: Boolean(m.cli),
+      model: m.model || "",
+      ready: Boolean(m.api || m.cli),
+    };
+  }
+  return { api: false, cli: false, model: "", ready: false };
+}

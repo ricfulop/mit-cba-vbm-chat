@@ -1,0 +1,15 @@
+name = "vbm-chat"
+version = "0.1.0"
+defaultTargets = ["vbm-chat-verifier"]
+
+[[require]]
+name = "vbm-v8"
+path = "../../../inference/dev8/lean"
+
+[[lean_lib]]
+name = "VbmChat"
+
+[[lean_exe]]
+name = "vbm-chat-verifier"
+root = "VbmChat.Verifier"
+supportInterpreter = true

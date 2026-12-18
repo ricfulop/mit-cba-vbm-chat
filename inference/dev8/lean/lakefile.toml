@@ -1,0 +1,20 @@
+name = "vbm-v8"
+version = "0.1.0"
+
+[[lean_lib]]
+name = "VbmV8"
+
+[[lean_exe]]
+name = "vbm-probe-daemon"
+root = "VbmV8.ProbeDaemon"
+supportInterpreter = true
+
+[[lean_exe]]
+name = "vbm-audit-daemon"
+root = "VbmV8.AuditDaemon"
+supportInterpreter = true
+
+[[lean_exe]]
+name = "vbm-recheck"
+root = "VbmV8.Recheck"
+supportInterpreter = true

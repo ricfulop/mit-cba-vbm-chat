@@ -1,0 +1,244 @@
+"""Bounded, exclusive access to warm Lean chat verifiers."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from collections.abc import Sequence
+import os
+from pathlib import Path
+import subprocess
+import threading
+import time
+from typing import Any
+
+from vbm_v8.lean_pool import LeanDaemonProcess
+from vbm_v8.protocol import LEAN_COMMIT, ManifestPin, StoredRef, file_sha256
+
+from .config import Settings
+from .models import VerifyOutcome
+
+
+def _lean_paths(settings: Settings) -> tuple[Path, ...]:
+    raw = settings.lean_path_override
+    saved = settings.lean_dir / ".lean_path"
+    if not raw and saved.is_file():
+        raw = saved.read_text().strip()
+    if not raw:
+        env = os.environ.copy()
+        env["PATH"] = str(settings.lean_sysroot / "bin") + os.pathsep + env.get("PATH", os.defpath)
+        raw = subprocess.check_output(
+            ["lake", "env", "printenv", "LEAN_PATH"],
+            cwd=settings.lean_dir,
+            env=env,
+            timeout=settings.lean_startup_timeout_s,
+            text=True,
+        ).strip()
+    paths = [(settings.lean_dir / Path(p).expanduser()).resolve() for p in raw.split(os.pathsep) if p]
+    paths.append((settings.lean_sysroot / "lib/lean").resolve())
+    return tuple(dict.fromkeys(paths))
+
+
+class ChatVerifierPool:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.daemon_error: str | None = None
+        self._lifecycle = threading.Lock()
+        self._available = threading.Condition()
+        self._idle: deque[LeanDaemonProcess] = deque()
+        self._started = False
+        self._starting = False
+        self._cached_health: dict[str, Any] | None = None
+
+    def _format_health(self, raw: dict[str, Any], *, busy: bool = False, starting: bool = False) -> dict[str, Any]:
+        return {
+            "ready": bool(raw.get("ok")) and not starting,
+            "ok": bool(raw.get("ok")) and not starting,
+            "busy": busy,
+            "starting": starting,
+            "lean_commit": raw.get("lean_commit", LEAN_COMMIT),
+            "base_mods": raw.get("base_mods", list(self.settings.base_mods)),
+            "mathlib_loaded": bool(raw.get("mathlib_loaded", "Mathlib" in self.settings.base_mods)),
+            "base_const_count": int(raw.get("base_const_count", 0) or 0),
+            "cached_oleans": int(raw.get("cached_oleans", 0) or 0),
+            "error": raw.get("error"),
+        }
+
+    def start(self) -> None:
+        with self._lifecycle:
+            with self._available:
+                if self._started:
+                    return
+                settings = self.settings
+                if not settings.lean_enabled:
+                    self.daemon_error = "Lean verification disabled"
+                    return
+                if not settings.lean_bin.is_file():
+                    self.daemon_error = f"Missing verifier {settings.lean_bin}. Run scripts/build_lean.sh"
+                    return
+                self._starting = True
+                self.daemon_error = None
+            workers: list[LeanDaemonProcess] = []
+            last_reply: dict[str, Any] | None = None
+            try:
+                paths = _lean_paths(settings)
+                pin = ManifestPin.from_paths(paths, settings.base_mods)
+                digest = file_sha256(settings.lean_bin)
+                for _ in range(settings.lean_workers):
+                    worker = LeanDaemonProcess(
+                        role="audit",
+                        binary_path=settings.lean_bin,
+                        argv_extra=[
+                            ",".join(settings.base_mods),
+                            LEAN_COMMIT,
+                            pin.manifest_sha256,
+                            digest,
+                        ],
+                        expected_manifest_sha256=pin.manifest_sha256,
+                        expected_binary_sha256=digest,
+                        lean_paths=paths,
+                        sysroot=settings.lean_sysroot,
+                        cwd=settings.lean_dir,
+                        rss_limit_bytes=settings.lean_rss_limit_bytes,
+                    )
+                    workers.append(worker)
+                    reply = worker.call(
+                        "HEALTH_CHECK",
+                        {},
+                        deadline=time.monotonic() + settings.lean_startup_timeout_s,
+                    )
+                    if not reply["ok"] or reply.get("base_mods") != list(settings.base_mods):
+                        raise RuntimeError(reply.get("error") or "Lean base modules mismatch")
+                    last_reply = reply
+            except Exception as exc:
+                for w in workers:
+                    w.close()
+                with self._available:
+                    self._starting = False
+                    self._started = False
+                    self._cached_health = None
+                    self.daemon_error = str(exc) or type(exc).__name__
+                    self._available.notify_all()
+                return
+            with self._available:
+                self._idle.extend(workers)
+                self._starting = False
+                self._started = True
+                self.daemon_error = None
+                self._cached_health = self._format_health(last_reply or {"ok": True})
+                self._available.notify_all()
+
+    def _close_idle(self) -> None:
+        while self._idle:
+            self._idle.popleft().close()
+
+    def close(self) -> None:
+        with self._lifecycle, self._available:
+            if self._started:
+                self._started = False
+                self._available.notify_all()
+                self._available.wait_for(lambda: len(self._idle) == self.settings.lean_workers)
+                self._close_idle()
+
+    def _call(self, op: str, body: dict[str, Any], timeout_s: float | None = None) -> dict[str, Any]:
+        budget = self.settings.lean_rpc_timeout_s if timeout_s is None else timeout_s
+        deadline = time.monotonic() + budget
+        with self._available:
+            if not self._available.wait_for(lambda: self._idle or not self._started, timeout=budget):
+                raise TimeoutError("Timed out waiting for a Lean verifier")
+            if not self._started:
+                raise RuntimeError(self.daemon_error or "Lean verifier pool is stopped")
+            worker = self._idle.popleft()
+        try:
+            # LeanDaemonProcess kills a failed process and handshakes again on its next RPC.
+            return worker.call(op, body, deadline=deadline)
+        finally:
+            with self._available:
+                self._idle.append(worker)
+                self._available.notify_all()
+
+    def health(self) -> dict[str, Any]:
+        worker: LeanDaemonProcess | None = None
+        with self._available:
+            if self._starting:
+                return self._format_health({"ok": False, "error": "Lean verifier is warming up"}, starting=True)
+            if not self._started:
+                return self._format_health({"ok": False, "error": self.daemon_error or "Lean verifier pool is stopped"})
+            if not self._idle:
+                if self._cached_health is not None:
+                    return {**self._cached_health, "busy": True}
+                return self._format_health({"ok": True}, busy=True)
+            worker = self._idle.popleft()
+        try:
+            raw = worker.call("HEALTH_CHECK", {}, deadline=time.monotonic() + min(5.0, self.settings.lean_rpc_timeout_s))
+        except Exception as exc:
+            raw = {"ok": False, "error": str(exc) or type(exc).__name__}
+        finally:
+            with self._available:
+                self._idle.append(worker)
+                self._available.notify_all()
+        formatted = self._format_health(raw)
+        if formatted["ok"]:
+            with self._available:
+                self._cached_health = formatted
+        return formatted
+
+    def verify_theorem(
+        self,
+        ident: str,
+        code: str,
+        *,
+        mod_name: str = "",
+        base_import: str = "",
+        direct_stored_mods: Sequence[str] = (),
+        out_olean: str | Path = "",
+        authorized_stored: Sequence[StoredRef] = (),
+        retired: Sequence[str] = (),
+        emit: bool = True,
+        max_heartbeats: int | None = None,
+        timeout_s: float | None = None,
+    ) -> VerifyOutcome:
+        try:
+            output = str(Path(out_olean).absolute()) if emit and out_olean else ""
+            body = {
+                "ident": ident,
+                "code": code,
+                "mod_name": mod_name,
+                "base_import": base_import,
+                "direct_stored_mods": list(direct_stored_mods),
+                "out_olean": output,
+                "authorized_stored": [ref.to_wire() for ref in authorized_stored],
+                "retired": list(retired),
+                "emit": emit,
+                "max_heartbeats": self.settings.lean_max_heartbeats
+                if max_heartbeats is None
+                else max_heartbeats,
+            }
+            raw = self._call("VERIFY_THEOREM", body, timeout_s)
+            if raw["ok"]:
+                if raw["verdict"]["ok"] is not True or raw["verdict"]["key"] != ident:
+                    raise ValueError("Unexpected Lean verdict")
+                if emit and file_sha256(output) != raw["olean_sha256"]:
+                    raise ValueError("Emitted olean digest mismatch")
+            return VerifyOutcome(
+                ok=raw["ok"],
+                ident=ident,
+                stage="done" if raw["ok"] else raw["stage"],
+                verdict=raw.get("verdict", {}),
+                pretty_type=raw.get("pretty_type", ""),
+                olean_sha256=raw.get("olean_sha256", ""),
+                olean_path=output if raw["ok"] else "",
+                overlay_size=raw.get("overlay_size", 0),
+                elab_ms=raw.get("elab_ns", 0) / 1e6,
+                kernel_ms=raw.get("kernel_ns", 0) / 1e6,
+                emit_ms=raw.get("emit_ns", 0) / 1e6,
+                elapsed_ms=raw["elapsed_ns"] / 1e6,
+                error=raw.get("error"),
+            )
+        except Exception as exc:
+            return VerifyOutcome(
+                ok=False, ident=ident, stage="infra", error=str(exc) or type(exc).__name__
+            )
+
+    async def verify_theorem_async(self, ident: str, code: str, **kwargs: Any) -> VerifyOutcome:
+        return await asyncio.to_thread(self.verify_theorem, ident, code, **kwargs)

@@ -1,0 +1,382 @@
+/**
+ * Pure SVG layered DAG renderer for VBM v8 session proof library.
+ */
+
+import { escapeHtml, formatMs } from "./render.js";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function shortConstName(name) {
+  if (!name) return "Block";
+  return name.replace(/^Stored\./, "");
+}
+
+function shortModelLabel(model) {
+  if (!model) return "";
+  const lower = String(model).toLowerCase();
+  if (lower.includes("astra") || lower.includes("gpt")) return "Astra";
+  if (lower.includes("neon") || lower.includes("gemini")) return "Neon";
+  return model.slice(0, 12);
+}
+
+function truncateText(text, maxLen) {
+  const s = String(text || "");
+  return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+}
+
+/**
+ * Compute topological layers (depth from roots) for nodes and directed edges.
+ * Edges flow from source_id (dependency) -> target_id (dependent theorem).
+ */
+function computeLayeredLayout(nodes, edges) {
+  const byId = new Map(nodes.map((n) => [n.block_id, n]));
+  const inDegree = new Map();
+  const children = new Map();
+  const parents = new Map();
+
+  for (const n of nodes) {
+    inDegree.set(n.block_id, 0);
+    children.set(n.block_id, []);
+    parents.set(n.block_id, []);
+  }
+
+  for (const e of edges) {
+    if (!byId.has(e.source_id) || !byId.has(e.target_id)) continue;
+    children.get(e.source_id).push(e.target_id);
+    parents.get(e.target_id).push(e.source_id);
+    inDegree.set(e.target_id, (inDegree.get(e.target_id) || 0) + 1);
+  }
+
+  const queue = [];
+  for (const n of nodes) {
+    if ((inDegree.get(n.block_id) || 0) === 0) {
+      queue.push(n.block_id);
+    }
+  }
+
+  const depth = new Map();
+  const visited = new Set();
+
+  while (queue.length > 0) {
+    const id = queue.shift();
+    visited.add(id);
+    const parentIds = parents.get(id) || [];
+    let d = 0;
+    for (const pid of parentIds) {
+      d = Math.max(d, (depth.get(pid) || 0) + 1);
+    }
+    depth.set(id, d);
+
+    for (const cid of children.get(id) || []) {
+      const next = (inDegree.get(cid) || 1) - 1;
+      inDegree.set(cid, next);
+      if (next === 0) {
+        queue.push(cid);
+      }
+    }
+  }
+
+  // Fallback for any node not reached (defensive against malformed cycles)
+  for (const n of nodes) {
+    if (!visited.has(n.block_id)) {
+      depth.set(n.block_id, 0);
+    }
+  }
+
+  const layers = new Map();
+  for (const n of nodes) {
+    const d = depth.get(n.block_id) || 0;
+    if (!layers.has(d)) layers.set(d, []);
+    layers.get(d).push(n);
+  }
+
+  const sortedDepths = Array.from(layers.keys()).sort((a, b) => a - b);
+  for (const d of sortedDepths) {
+    layers.get(d).sort((a, b) => (a.slot || 0) - (b.slot || 0));
+  }
+
+  const NODE_W = 196;
+  const NODE_H = 62;
+  const GAP_X = 22;
+  const GAP_Y = 48;
+  const PAD_X = 24;
+  const PAD_Y = 22;
+
+  let maxCols = 1;
+  for (const d of sortedDepths) {
+    maxCols = Math.max(maxCols, layers.get(d).length);
+  }
+
+  const width = Math.max(460, PAD_X * 2 + maxCols * NODE_W + (maxCols - 1) * GAP_X);
+  const height = Math.max(
+    180,
+    PAD_Y * 2 + sortedDepths.length * NODE_H + Math.max(0, sortedDepths.length - 1) * GAP_Y
+  );
+
+  const positions = new Map();
+  for (let rowIdx = 0; rowIdx < sortedDepths.length; rowIdx += 1) {
+    const rowNodes = layers.get(sortedDepths[rowIdx]);
+    const rowWidth = rowNodes.length * NODE_W + (rowNodes.length - 1) * GAP_X;
+    const startX = (width - rowWidth) / 2;
+    const y = PAD_Y + rowIdx * (NODE_H + GAP_Y);
+
+    for (let colIdx = 0; colIdx < rowNodes.length; colIdx += 1) {
+      const node = rowNodes[colIdx];
+      positions.set(node.block_id, {
+        x: startX + colIdx * (NODE_W + GAP_X),
+        y,
+        w: NODE_W,
+        h: NODE_H,
+        node,
+      });
+    }
+  }
+
+  return { width, height, positions };
+}
+
+function svgEl(tag, attrs = {}) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+/**
+ * Render the interactive SVG DAG into `container`.
+ */
+export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
+  if (!container) return;
+  const nodes = dag?.nodes || [];
+  const edges = dag?.edges || [];
+
+  if (nodes.length === 0) {
+    container.innerHTML =
+      '<div class="dag-empty">No verified blocks admitted in this session yet. Run a query in <strong>Verify</strong> mode, click <strong>Verify in Lean 4</strong> on any claim, or submit a theorem below.</div>';
+    return;
+  }
+
+  const { width, height, positions } = computeLayeredLayout(nodes, edges);
+
+  const svg = svgEl("svg", {
+    class: "dag-svg",
+    width,
+    height,
+    viewBox: `0 0 ${width} ${height}`,
+    role: "img",
+    "aria-label": `Session VBM DAG with ${nodes.length} blocks`,
+  });
+
+  // Arrowhead markers
+  const defs = svgEl("defs");
+
+  const mkMarker = (id, color) => {
+    const marker = svgEl("marker", {
+      id,
+      viewBox: "0 0 10 10",
+      refX: 8,
+      refY: 5,
+      markerWidth: 6,
+      markerHeight: 6,
+      orient: "auto-start-reverse",
+    });
+    marker.appendChild(svgEl("path", { d: "M 0 1.5 L 8.5 5 L 0 8.5 z", fill: color }));
+    return marker;
+  };
+
+  defs.appendChild(mkMarker("arrow-active", "var(--accent-emerald)"));
+  defs.appendChild(mkMarker("arrow-withdrawn", "var(--accent-red)"));
+  svg.appendChild(defs);
+
+  // Edges layer
+  const edgesGroup = svgEl("g");
+  for (const e of edges) {
+    const src = positions.get(e.source_id);
+    const dst = positions.get(e.target_id);
+    if (!src || !dst) continue;
+
+    const x1 = src.x + src.w / 2;
+    const y1 = src.y + src.h;
+    const x2 = dst.x + dst.w / 2;
+    const y2 = dst.y - 2;
+    const midY = (y1 + y2) / 2;
+
+    const isWithdrawn =
+      src.node.status !== "active" || dst.node.status !== "active";
+
+    const path = svgEl("path", {
+      d: `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`,
+      fill: "none",
+      stroke: isWithdrawn ? "var(--accent-red)" : "var(--accent-emerald)",
+      "stroke-width": 1.6,
+      "stroke-opacity": isWithdrawn ? 0.55 : 0.72,
+      "marker-end": isWithdrawn ? "url(#arrow-withdrawn)" : "url(#arrow-active)",
+    });
+    if (isWithdrawn) {
+      path.setAttribute("stroke-dasharray", "4 3");
+    }
+    edgesGroup.appendChild(path);
+  }
+  svg.appendChild(edgesGroup);
+
+  // Nodes layer
+  const nodesGroup = svgEl("g");
+  for (const { x, y, w, h, node } of positions.values()) {
+    const active = node.status === "active";
+    const selected = node.block_id === selectedNodeId;
+
+    const g = svgEl("g", {
+      class: "dag-node",
+      tabindex: "0",
+      role: "button",
+      "aria-label": `${node.const_name} (${node.status})`,
+    });
+
+    const rect = svgEl("rect", {
+      x,
+      y,
+      width: w,
+      height: h,
+      rx: 9,
+      ry: 9,
+      fill: active ? "var(--bg-surface)" : "var(--accent-red-bg)",
+      stroke: selected
+        ? "var(--accent-sky)"
+        : active
+        ? "var(--accent-emerald)"
+        : "var(--accent-red)",
+      "stroke-width": selected ? 2.2 : 1.3,
+    });
+    if (!active) {
+      rect.setAttribute("stroke-dasharray", "5 3");
+    }
+    g.appendChild(rect);
+
+    // Status dot
+    g.appendChild(
+      svgEl("circle", {
+        cx: x + 14,
+        cy: y + 21,
+        r: 4,
+        fill: active ? "var(--accent-emerald)" : "var(--accent-red)",
+      })
+    );
+
+    // Constant short name
+    const titleEl = svgEl("text", {
+      x: x + 25,
+      y: y + 25,
+      fill: "var(--text-primary)",
+      "font-family": "var(--font-mono)",
+      "font-size": 11.5,
+      "font-weight": 600,
+    });
+    titleEl.textContent = truncateText(shortConstName(node.const_name), 22);
+    g.appendChild(titleEl);
+
+    // Subtitle: model + kernel time / status
+    const modelTag = shortModelLabel(node.proved_by_model);
+    const metaParts = [];
+    if (modelTag) metaParts.push(modelTag);
+    if (active && node.kernel_ms != null) {
+      metaParts.push(formatMs(node.kernel_ms));
+    } else if (!active) {
+      metaParts.push("withdrawn");
+    }
+    const subEl = svgEl("text", {
+      x: x + 14,
+      y: y + 45,
+      fill: "var(--text-muted)",
+      "font-family": "var(--font-sans)",
+      "font-size": 10.5,
+    });
+    subEl.textContent = truncateText(metaParts.join(" · ") || node.mod_name || "", 28);
+    g.appendChild(subEl);
+
+    const handleSelect = () => onSelectNode(node.block_id);
+    g.addEventListener("click", handleSelect);
+    g.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        handleSelect();
+      }
+    });
+
+    nodesGroup.appendChild(g);
+  }
+  svg.appendChild(nodesGroup);
+
+  container.innerHTML = "";
+  container.appendChild(svg);
+}
+
+/**
+ * Render the selected DAG node details into `inspectorEl`.
+ */
+export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw) {
+  if (!inspectorEl) return;
+  const node = (dag?.nodes || []).find((n) => n.block_id === selectedNodeId);
+  if (!node) {
+    inspectorEl.classList.add("hidden");
+    inspectorEl.innerHTML = "";
+    return;
+  }
+
+  const active = node.status === "active";
+  const statusBadge = active
+    ? '<span class="badge badge--emerald">Active · T0</span>'
+    : '<span class="badge badge--red">Withdrawn</span>';
+
+  const axiomsText =
+    Array.isArray(node.axioms) && node.axioms.length > 0
+      ? node.axioms.join(", ")
+      : "None (pure kernel)";
+  const depsText =
+    Array.isArray(node.direct_dep_names) && node.direct_dep_names.length > 0
+      ? node.direct_dep_names.join(", ")
+      : "Self-contained (0 Stored deps)";
+
+  inspectorEl.classList.remove("hidden");
+  inspectorEl.innerHTML = `
+    <div class="dag-inspector-head">
+      <div>
+        <div class="claim-title-row">
+          <span class="mono" style="font-weight:600;font-size:12.5px;">${escapeHtml(node.const_name)}</span>
+          ${statusBadge}
+        </div>
+        ${node.title ? `<div class="drawer-sub">${escapeHtml(node.title)}</div>` : ""}
+      </div>
+      ${
+        active
+          ? `<button type="button" class="claim-btn claim-btn--withdraw" data-dag-withdraw="${escapeHtml(node.const_name)}">Withdraw</button>`
+          : ""
+      }
+    </div>
+    ${
+      node.pretty_type
+        ? `<pre class="claim-code">${escapeHtml(node.pretty_type)}</pre>`
+        : ""
+    }
+    ${
+      node.lean_code
+        ? `<pre class="claim-code">${escapeHtml(node.lean_code)}</pre>`
+        : ""
+    }
+    <dl class="claim-kv-grid">
+      <dt>Module</dt><dd class="mono">${escapeHtml(node.mod_name || "—")}</dd>
+      <dt>.olean SHA-256</dt><dd class="mono">${escapeHtml(node.olean_sha256 || "—")}</dd>
+      <dt>Scope SHA-256</dt><dd class="mono">${escapeHtml(dag?.scope_sha256 || "—")}</dd>
+      <dt>Proved by</dt><dd>${escapeHtml(node.proved_by_model || "—")}</dd>
+      <dt>Axioms</dt><dd class="mono">${escapeHtml(axiomsText)}</dd>
+      <dt>Dependencies</dt><dd class="mono">${escapeHtml(depsText)}</dd>
+    </dl>
+  `;
+
+  const withdrawBtn = inspectorEl.querySelector("[data-dag-withdraw]");
+  if (withdrawBtn) {
+    withdrawBtn.addEventListener("click", () => {
+      onWithdraw({ const_name: node.const_name, block_id: node.block_id }, withdrawBtn);
+    });
+  }
+}

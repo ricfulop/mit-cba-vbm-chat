@@ -1,0 +1,39 @@
+# Run from `demo/vbm-chat/`:
+#   docker compose up --build
+# Fast Core-only image (without Mathlib 4):
+#   WITH_MATHLIB=0 docker compose up --build
+#
+# Memory recommendation:
+#   16g RAM is recommended when WITH_MATHLIB=1 so the persistent dual-environment
+#   Lean 4.36 + Mathlib 4 verifier daemon stays warm without paging.
+
+services:
+  vbm-chat:
+    build:
+      context: ../..
+      dockerfile: demo/vbm-chat/Dockerfile
+      args:
+        WITH_MATHLIB: ${WITH_MATHLIB:-1}
+    image: vbm-chat:latest
+    container_name: vbm-chat
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      VBM_CHAT_DATA_DIR: /data
+      VBM_CHAT_HOST: 0.0.0.0
+      VBM_CHAT_PORT: 8080
+    ports:
+      - "${VBM_CHAT_PORT:-8080}:8080"
+    volumes:
+      - vbm_chat_data:/data
+    # Recommended memory envelope for warm Mathlib 4 dual-env daemon (adjust to host RAM):
+    # mem_limit: 16g
+    deploy:
+      resources:
+        reservations:
+          memory: 4g
+
+volumes:
+  vbm_chat_data:

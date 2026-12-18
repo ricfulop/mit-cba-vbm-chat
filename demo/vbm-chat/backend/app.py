@@ -1,0 +1,322 @@
+"""FastAPI application: REST + SSE for the VBM v8 / GigaLean split-screen chat."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
+import json
+import logging
+import time
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from vbm_v8.protocol import LEAN_COMMIT
+
+from . import DEMO_ROOT
+from .config import Settings
+from .gigalean import GigaLeanBridge, GigaLeanBridgeError, GigaLeanOffline
+from .llm import ApiKeys, LlmRouter
+from .models import (
+    ChatRequest,
+    DagSnapshot,
+    GigaLeanSearchResponse,
+    GigaLeanStats,
+    HealthResponse,
+    StarterPrompt,
+    VerifyClaimRequest,
+    VerifyClaimResponse,
+    WithdrawRequest,
+    WithdrawResponse,
+)
+from .orchestrator import ChatOrchestrator, LeanState, VerifierProtocol
+from .prompts import STARTER_PROMPTS
+from .store_manager import SessionStoreManager
+
+log = logging.getLogger("vbm_chat")
+MAX_SESSIONS = 5000
+HEARTBEAT_S = 15.0
+
+
+class SlidingWindowLimiter:
+    """Per-key sliding-window request limiter (in-memory, single process)."""
+
+    def __init__(self, limit_per_minute: int, window_s: float = 60.0) -> None:
+        self.limit = limit_per_minute
+        self.window = window_s
+        self._hits: dict[str, deque[float]] = {}
+        self._calls = 0
+
+    def check(self, key: str) -> float:
+        """Return 0 when allowed, else the seconds until the next slot frees."""
+        if self.limit <= 0:
+            return 0.0
+        now = time.monotonic()
+        q = self._hits.setdefault(key, deque())
+        while q and now - q[0] >= self.window:
+            q.popleft()
+        self._calls += 1
+        if self._calls % 512 == 0:
+            for k in [k for k, v in self._hits.items() if not v or now - v[-1] >= self.window]:
+                self._hits.pop(k, None)
+            q = self._hits.setdefault(key, deque())
+        if len(q) >= self.limit:
+            return max(0.1, self.window - (now - q[0]))
+        q.append(now)
+        return 0.0
+
+
+def _sse(event: str, data: Any) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, separators=(',', ':'))}\n\n"
+
+
+def _api_keys(request: Request) -> ApiKeys:
+    return ApiKeys(
+        gemini=request.headers.get("x-gemini-api-key") or None,
+        openai=request.headers.get("x-openai-api-key") or None,
+    )
+
+
+def create_app(
+    settings: Settings | None = None,
+    verifier: VerifierProtocol | None = None,
+    gigalean: GigaLeanBridge | None = None,
+    llm: LlmRouter | None = None,
+    stores: SessionStoreManager | None = None,
+) -> FastAPI:
+    settings = settings or Settings.from_env()
+    lean_state = LeanState(ready=False)
+    lean_error: str | None = None
+    if verifier is None and settings.lean_enabled:
+        try:
+            from .lean_daemon import ChatVerifierPool  # sibling module; absent in unit tests
+
+            verifier = ChatVerifierPool(settings)
+        except Exception as exc:  # import or construction failure must not stop GigaLean-only use
+            lean_error = f"Lean verifier unavailable: {type(exc).__name__}: {exc}"[:300]
+            verifier = None
+    elif verifier is None:
+        lean_error = "Lean verifier disabled (VBM_CHAT_LEAN_ENABLED=0)."
+    lean_state.error = lean_error
+
+    gigalean = gigalean or GigaLeanBridge(settings)
+    llm = llm or LlmRouter(settings)
+    stores = stores or SessionStoreManager(settings)
+    orchestrator = ChatOrchestrator(settings, verifier, gigalean, llm, stores, lean_state=lean_state)
+    limiter = SlidingWindowLimiter(settings.rate_limit_rpm)
+
+    async def _start_verifier() -> None:
+        if verifier is None:
+            return
+        try:
+            await asyncio.to_thread(verifier.start)
+            status = await asyncio.to_thread(verifier.health)
+            if isinstance(status, dict) and status.get("ready", status.get("ok")) is False:
+                lean_state.ready = False
+                lean_state.error = str(status.get("error") or getattr(verifier, "daemon_error", "") or "Lean verifier not ready")[:300]
+            else:
+                lean_state.ready = True
+                lean_state.error = None
+        except Exception as exc:
+            lean_state.ready = False
+            lean_state.error = f"Lean daemon failed to start: {type(exc).__name__}: {exc}"[:300]
+            log.error("lean daemon start failed: %s", type(exc).__name__)
+
+    async def _purge_loop() -> None:
+        while True:
+            await asyncio.sleep(600)
+            with suppress(Exception):
+                await asyncio.to_thread(stores.purge_expired)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        starter = asyncio.create_task(_start_verifier())
+        purger = asyncio.create_task(_purge_loop())
+        with suppress(TimeoutError):  # fast daemons are ready before the first request; slow ones warm up
+            await asyncio.wait_for(asyncio.shield(starter), timeout=2.0)
+        try:
+            yield
+        finally:
+            purger.cancel()
+            starter.cancel()
+            await asyncio.gather(starter, purger, return_exceptions=True)
+            if verifier is not None:
+                with suppress(Exception):
+                    await asyncio.to_thread(verifier.close)
+            with suppress(Exception):
+                await gigalean.close()
+            with suppress(Exception):
+                await llm.close()
+
+    app = FastAPI(title="VBM v8 + GigaLean Chat", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.cors_origins),
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-Gemini-Api-Key", "X-OpenAI-Api-Key"],
+    )
+    app.state.settings = settings
+    app.state.orchestrator = orchestrator
+    app.state.stores = stores
+    app.state.lean_state = lean_state
+
+    def _check_session(session_id: str) -> str:
+        try:
+            return stores.validate_session_id(session_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    def _rate_limit(request: Request) -> None:
+        ip = request.client.host if request.client else "unknown"
+        wait = limiter.check(ip)
+        if wait > 0:
+            raise HTTPException(status_code=429, detail="rate limit exceeded",
+                                headers={"Retry-After": str(int(wait) + 1)})
+
+    def _admit_session(session_id: str) -> None:
+        if not stores.exists(session_id) and stores.active_session_count() >= MAX_SESSIONS:
+            raise HTTPException(status_code=503, detail="too many active sessions")
+
+    # ------------------------------------------------------------------ routes
+    @app.get("/api/health", response_model=HealthResponse)
+    async def health() -> HealthResponse:
+        mathlib = "Mathlib" in settings.base_mods
+        base_mods = list(settings.base_mods)
+        base_consts = 0
+        err = lean_state.error
+        if verifier is not None and lean_state.ready:
+            try:
+                h = await asyncio.wait_for(asyncio.to_thread(verifier.health), timeout=5.0)
+                mathlib = bool(h.get("mathlib_loaded", mathlib))
+                if isinstance(h.get("base_mods"), list):
+                    base_mods = [str(m) for m in h["base_mods"]]
+                base_consts = int(h.get("base_const_count", 0) or 0)
+            except Exception:
+                pass
+        elif verifier is not None and not err:
+            err = "Lean verifier is warming up"
+        return HealthResponse(
+            ok=True,
+            lean_ready=bool(verifier is not None and lean_state.ready),
+            lean_commit=LEAN_COMMIT,
+            base_mods=base_mods,
+            mathlib_loaded=mathlib,
+            base_const_count=base_consts,
+            daemon_error=err,
+            models=llm.model_status(),
+            gigalean_snapshot_id=gigalean.snapshot_id,
+            gigalean_offline=settings.gigalean_offline,
+            active_sessions=stores.active_session_count(),
+            use_global_cache=settings.use_global_cache,
+        )
+
+    @app.get("/api/stats", response_model=GigaLeanStats)
+    async def stats() -> GigaLeanStats:
+        try:
+            return await gigalean.get_stats()
+        except GigaLeanOffline as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except GigaLeanBridgeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.get("/api/starters", response_model=list[StarterPrompt])
+    async def starters() -> list[StarterPrompt]:
+        return STARTER_PROMPTS
+
+    @app.get("/api/gigalean/search", response_model=GigaLeanSearchResponse)
+    async def gigalean_search(
+        q: str = Query(..., min_length=1, max_length=400),
+        mode: str = Query("hybrid", pattern="^(hybrid|search|typesearch|papers)$"),
+        domain: str | None = Query(None, max_length=80),
+        verified_only: bool = False,
+        limit: int = Query(10, ge=1, le=50),
+    ) -> GigaLeanSearchResponse:
+        return await gigalean.search(q, mode=mode, domain=domain, verified_only=verified_only, limit=limit)
+
+    @app.post("/api/chat/stream")
+    async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
+        _rate_limit(request)
+        _check_session(req.session_id)
+        if len(req.message) > settings.max_message_chars:
+            raise HTTPException(status_code=413, detail=f"message exceeds {settings.max_message_chars} characters")
+        _admit_session(req.session_id)
+        keys = _api_keys(request)
+
+        async def gen() -> AsyncIterator[str]:
+            agen = orchestrator.stream_turn(req, keys)
+            nxt: asyncio.Future[Any] | None = None
+            try:
+                nxt = asyncio.ensure_future(agen.__anext__())
+                while True:
+                    done, _ = await asyncio.wait({nxt}, timeout=HEARTBEAT_S)
+                    if not done:
+                        yield ": keepalive\n\n"
+                        continue
+                    try:
+                        name, payload = nxt.result()
+                    except StopAsyncIteration:
+                        nxt = None
+                        break
+                    yield _sse(name, payload)
+                    nxt = asyncio.ensure_future(agen.__anext__())
+            except Exception as exc:
+                nxt = None
+                log.error("chat stream failed: %s", type(exc).__name__)
+                yield _sse("error", {"turn_id": "", "message": f"{type(exc).__name__}: {exc}"[:300]})
+            finally:
+                if nxt is not None and not nxt.done():
+                    nxt.cancel()
+                    with suppress(BaseException):
+                        await nxt
+                with suppress(BaseException):
+                    await agen.aclose()
+
+        return StreamingResponse(
+            gen(), media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+        )
+
+    @app.post("/api/claims/verify", response_model=VerifyClaimResponse)
+    async def verify_claim(req: VerifyClaimRequest, request: Request) -> VerifyClaimResponse:
+        _rate_limit(request)
+        _check_session(req.session_id)
+        _admit_session(req.session_id)
+        return await orchestrator.verify_single_claim(req, _api_keys(request))
+
+    @app.get("/api/sessions/{session_id}/dag", response_model=DagSnapshot)
+    async def session_dag(session_id: str) -> DagSnapshot:
+        _check_session(session_id)
+        return await asyncio.to_thread(stores.get_dag, session_id)
+
+    @app.post("/api/sessions/{session_id}/withdraw", response_model=WithdrawResponse)
+    async def withdraw(session_id: str, body: WithdrawRequest) -> WithdrawResponse:
+        _check_session(session_id)
+        if not body.const_name and not body.block_id:
+            raise HTTPException(status_code=422, detail="const_name or block_id is required")
+        try:
+            return await asyncio.to_thread(
+                stores.withdraw, session_id, const_name=body.const_name, block_id=body.block_id
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="no active block matches") from exc
+
+    @app.delete("/api/sessions/{session_id}")
+    async def delete_session(session_id: str) -> dict[str, bool]:
+        _check_session(session_id)
+        await asyncio.to_thread(stores.delete_session, session_id)
+        orchestrator.forget_session(session_id)
+        return {"ok": True}
+
+    static_dir = DEMO_ROOT / "static"
+    if static_dir.is_dir():
+        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static-assets")
+        app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static")
+    return app
+
+
+app = create_app()

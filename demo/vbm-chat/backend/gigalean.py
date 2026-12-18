@@ -1,0 +1,434 @@
+"""Async, strictly read-only bridge to api.gigalean.org.
+
+The only network verbs used are ``GET`` on the public ``/api/v1`` read endpoints
+and the stateless ``POST /api/v1/audit-lean`` static scanner. This module never
+registers VBM blocks and never submits proofs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping
+import re
+import time
+from typing import Any
+
+import httpx
+
+from .config import Settings
+from .models import (
+    GigaLeanHit,
+    GigaLeanPaper,
+    GigaLeanSearchResponse,
+    GigaLeanStats,
+    StaticAuditResult,
+)
+
+USER_AGENT = "vbm-chat-demo/0.1 (read-only)"
+MAX_LIMIT = 50
+MAX_QUERY_CHARS = 400
+MAX_AUDIT_CHARS = 200_000
+SEARCH_MODES = frozenset({"hybrid", "search", "typesearch", "papers"})
+
+_TIER_TO_TRUST: dict[str, str] = {
+    "mit-cba": "verified_core",
+    "core-foundation": "verified_core",
+    "formalized-papers": "curated",
+    "conjectures-blueprints": "curated",
+    "systems-hardware-physics": "curated",
+    "ai-provers": "curated",
+    "cross-assistant": "curated",
+    "community-discovered": "community",
+}
+_TRUST_RANK = {"verified_core": 0, "curated": 1, "community": 2}
+_DB_DUR_RE = re.compile(r"db;dur=([0-9.]+)")
+
+
+class GigaLeanBridgeError(RuntimeError):
+    """Transport or protocol failure talking to api.gigalean.org."""
+
+
+class GigaLeanOffline(GigaLeanBridgeError):
+    """Raised internally when ``VBM_OFFLINE`` forbids network access."""
+
+
+def trust_for_tier(tier: str, explicit: str = "") -> str:
+    """Map an upstream ``tier`` to a ``trust_level`` when upstream omits one."""
+    if explicit:
+        return explicit
+    return _TIER_TO_TRUST.get(tier, "")
+
+
+def safe_url(value: Any) -> str:
+    """Only ``http(s)`` URLs may reach the UI; everything else becomes ``""``."""
+    if isinstance(value, str) and (value.startswith("https://") or value.startswith("http://")):
+        return value
+    return ""
+
+
+def _opt_bool(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _str(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _int_or_none(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _int(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def parse_db_ms(server_timing: str | None) -> float | None:
+    if not server_timing:
+        return None
+    m = _DB_DUR_RE.search(server_timing)
+    return float(m.group(1)) if m else None
+
+
+def hit_from_decl(raw: Mapping[str, Any], *, source: str) -> GigaLeanHit | None:
+    """Declaration-level hit (``/typesearch``)."""
+    name = _str(raw.get("name"))
+    if not name or raw.get("is_private") is True:
+        return None
+    tier = _str(raw.get("tier"))
+    return GigaLeanHit(
+        name=name,
+        kind=_str(raw.get("kind")),
+        repo=_str(raw.get("repo")),
+        path=_str(raw.get("path")),
+        module=_str(raw.get("module")),
+        domain=_str(raw.get("domain")),
+        tier=tier,
+        trust_level=trust_for_tier(tier, _str(raw.get("trust_level"))),
+        type_sig=_str(raw.get("type_sig")),
+        source_header=_str(raw.get("source_header")),
+        conclusion=_str(raw.get("conclusion")),
+        sorry_free=_opt_bool(raw.get("sorry_free")),
+        sorry_scan_scope=_str(raw.get("sorry_scan_scope")),
+        transitive_status=_str(raw.get("transitive_status")) or "unknown",
+        head_sha=raw.get("head_sha") if isinstance(raw.get("head_sha"), str) else None,
+        lean_toolchain=raw.get("lean_toolchain") if isinstance(raw.get("lean_toolchain"), str) else None,
+        url=safe_url(raw.get("url")),
+        source=source,
+        decl_id=raw.get("decl_id") if isinstance(raw.get("decl_id"), str) else None,
+        line=_int_or_none(raw.get("line")),
+    )
+
+
+def hit_from_module(raw: Mapping[str, Any], *, source: str) -> GigaLeanHit | None:
+    """Module/file-level hit (``/search``): there is no declaration name."""
+    module = _str(raw.get("module"))
+    path = _str(raw.get("path"))
+    name = module or path
+    if not name:
+        return None
+    tier = _str(raw.get("tier"))
+    return GigaLeanHit(
+        name=name,
+        kind="module",
+        repo=_str(raw.get("repo")),
+        path=path,
+        module=module,
+        domain=_str(raw.get("domain")),
+        tier=tier,
+        trust_level=trust_for_tier(tier, _str(raw.get("trust_level"))),
+        sorry_free=_opt_bool(raw.get("sorry_free")),
+        sorry_scan_scope=_str(raw.get("sorry_scan_scope")),
+        transitive_status=_str(raw.get("transitive_status")) or "unknown",
+        head_sha=raw.get("head_sha") if isinstance(raw.get("head_sha"), str) else None,
+        lean_toolchain=raw.get("lean_toolchain") if isinstance(raw.get("lean_toolchain"), str) else None,
+        url=safe_url(raw.get("blob_url")) or safe_url(raw.get("url")),
+        source=source,
+    )
+
+
+def paper_from_raw(raw: Mapping[str, Any]) -> GigaLeanPaper | None:
+    paper_id = _str(raw.get("paper_id"))
+    title = _str(raw.get("title")) or _str(raw.get("subarea")) or paper_id
+    if not title:
+        return None
+    authors = raw.get("authors")
+    if isinstance(authors, list):
+        authors = ", ".join(str(a) for a in authors[:6])
+    return GigaLeanPaper(
+        title=title,
+        paper_id=paper_id,
+        domain=_str(raw.get("primary_domain")) or _str(raw.get("domain")),
+        repo=_str(raw.get("repo")),
+        path=_str(raw.get("path")),
+        url=safe_url(raw.get("url")),
+        authors=authors if isinstance(authors, str) else "",
+    )
+
+
+def _hit_sort_key(item: tuple[int, GigaLeanHit]) -> tuple[int, int, int]:
+    idx, hit = item
+    strong_trust = 0 if hit.trust_level in ("verified_core", "curated") else 1
+    sorry_free = 0 if hit.sorry_free is True else 1
+    return (strong_trust, sorry_free, idx)
+
+
+def merge_hits(groups: list[list[GigaLeanHit]], limit: int) -> list[GigaLeanHit]:
+    """Deduplicate by ``(repo, path, name)`` and prioritize trusted / sorry-free hits."""
+    seen: set[tuple[str, str, str]] = set()
+    flat: list[GigaLeanHit] = []
+    for group in groups:
+        for hit in group:
+            key = (hit.repo, hit.path, hit.name)
+            if key in seen:
+                continue
+            seen.add(key)
+            flat.append(hit)
+    ranked = sorted(enumerate(flat), key=_hit_sort_key)
+    return [h for _, h in ranked[:limit]]
+
+
+class GigaLeanBridge:
+    """Read-only GigaLean client (shared ``httpx.AsyncClient`` with keep-alive)."""
+
+    def __init__(self, settings: Settings, *, client: httpx.AsyncClient | None = None) -> None:
+        self.settings = settings
+        self._owns_client = client is None
+        self._client = client or httpx.AsyncClient(
+            base_url=f"https://{settings.gigalean_host}",
+            timeout=httpx.Timeout(settings.gigalean_timeout_s, connect=min(10.0, settings.gigalean_timeout_s)),
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+            follow_redirects=False,
+        )
+        self._stats: GigaLeanStats | None = None
+        self._stats_at: float = 0.0
+        self._stats_lock = asyncio.Lock()
+        self._last_snapshot: str | None = None
+
+    # ------------------------------------------------------------------ basics
+    @property
+    def offline(self) -> bool:
+        return self.settings.gigalean_offline
+
+    @property
+    def snapshot_id(self) -> str | None:
+        """Last snapshot id seen on any response (no network call)."""
+        return self._last_snapshot
+
+    async def close(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    def _url(self, path: str) -> str:
+        return f"https://{self.settings.gigalean_host}{path}"
+
+    async def _get(self, path: str, params: Mapping[str, Any]) -> tuple[Any, httpx.Headers]:
+        if self.offline:
+            raise GigaLeanOffline("GigaLean access is disabled (VBM_OFFLINE=1)")
+        clean = {k: (str(v).lower() if isinstance(v, bool) else v) for k, v in params.items() if v is not None}
+        try:
+            resp = await self._client.get(self._url(path), params=clean)
+        except httpx.HTTPError as exc:
+            raise GigaLeanBridgeError(f"GigaLean request failed: {type(exc).__name__}") from exc
+        if resp.status_code != 200:
+            raise GigaLeanBridgeError(f"GigaLean HTTP {resp.status_code} for {path}")
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise GigaLeanBridgeError(f"GigaLean returned non-JSON for {path}") from exc
+        snap = resp.headers.get("x-snapshot-id")
+        if snap:
+            self._last_snapshot = snap
+        return data, resp.headers
+
+    # ------------------------------------------------------------------- stats
+    async def get_stats(self, force: bool = False) -> GigaLeanStats:
+        if self.offline:
+            raise GigaLeanOffline("GigaLean access is disabled (VBM_OFFLINE=1)")
+        async with self._stats_lock:
+            now = time.monotonic()
+            cached = self._stats
+            if (
+                not force
+                and cached is not None
+                and (now - self._stats_at) < self.settings.stats_ttl_s
+            ):
+                return cached.model_copy(update={"cached": True, "stale": False})
+            try:
+                (main, _), (ts, _) = await asyncio.gather(
+                    self._get("/api/v1/stats", {}),
+                    self._get("/api/v1/typesearch/stats", {}),
+                )
+            except GigaLeanBridgeError:
+                if cached is not None:
+                    return cached.model_copy(update={"cached": True, "stale": True})
+                raise
+            fresh = self._merge_stats(main, ts)
+            self._stats = fresh
+            self._stats_at = now
+            return fresh.model_copy()
+
+    @staticmethod
+    def _merge_stats(main: Any, ts: Any) -> GigaLeanStats:
+        main = main if isinstance(main, Mapping) else {}
+        ts = ts if isinstance(ts, Mapping) else {}
+        trust_counts: dict[str, dict[str, int]] = {}
+        raw_trust = main.get("trust_level_counts")
+        if isinstance(raw_trust, Mapping):
+            for level, vals in raw_trust.items():
+                if isinstance(vals, Mapping):
+                    trust_counts[str(level)] = {str(k): _int(v) for k, v in vals.items()}
+        snapshot = ts.get("snapshot_id") or main.get("snapshot_id")
+        return GigaLeanStats(
+            decl_count=_int(ts.get("decl_count")),
+            repo_count=_int(ts.get("repo_count")) or _int(main.get("lean4_repositories")),
+            formal_files=_int(main.get("grand_total_formal_files")),
+            lean4_files=_int(main.get("lean4_total_files")),
+            formalized_papers=_int(main.get("total_formalized_papers")),
+            domain_count=_int(main.get("domain_count")),
+            snapshot_id=snapshot if isinstance(snapshot, str) else None,
+            checked_at_utc=main.get("checked_at_utc") if isinstance(main.get("checked_at_utc"), str) else None,
+            trust_level_counts=trust_counts,
+            cached=False,
+            stale=False,
+        )
+
+    # ------------------------------------------------------------------ search
+    async def search(
+        self,
+        query: str,
+        *,
+        mode: str = "hybrid",
+        domain: str | None = None,
+        verified_only: bool = False,
+        limit: int = 10,
+    ) -> GigaLeanSearchResponse:
+        mode = mode if mode in SEARCH_MODES else "hybrid"
+        q = " ".join((query or "").split())[:MAX_QUERY_CHARS]
+        limit = max(1, min(MAX_LIMIT, int(limit)))
+        t0 = time.perf_counter()
+        resp = GigaLeanSearchResponse(query=q, mode=mode)
+        if not q:
+            return resp
+        if self.offline:
+            resp.error = "GigaLean offline (VBM_OFFLINE=1)"
+            return resp
+        dom = domain.strip() if domain and domain.strip() else None
+
+        jobs: dict[str, Any] = {}
+        if mode in ("hybrid", "typesearch"):
+            jobs["typesearch"] = self._get(
+                "/api/v1/typesearch",
+                {"q": q, "limit": limit, "exclude_private": True, "include_upstream": True, "domain": dom},
+            )
+        if mode in ("hybrid", "search"):
+            jobs["search"] = self._get(
+                "/api/v1/search",
+                {
+                    "q": q,
+                    "limit": limit,
+                    "exclude_flagged": True,
+                    "verified_only": True if verified_only else None,
+                    "domain": dom,
+                },
+            )
+        if mode in ("hybrid", "papers"):
+            jobs["papers"] = self._get(
+                "/api/v1/papers", {"q": q, "limit": min(limit, 10), "domain": dom}
+            )
+
+        names = list(jobs)
+        results = await asyncio.gather(*jobs.values(), return_exceptions=True)
+        groups: list[list[GigaLeanHit]] = []
+        papers: list[GigaLeanPaper] = []
+        errors: list[str] = []
+        db_ms: list[float] = []
+        for name, res in zip(names, results, strict=True):
+            if isinstance(res, BaseException):
+                errors.append(f"{name}: {res}")
+                continue
+            data, headers = res
+            snap = headers.get("x-snapshot-id")
+            if snap and not resp.snapshot_id:
+                resp.snapshot_id = snap
+            db = parse_db_ms(headers.get("server-timing"))
+            if db is not None:
+                db_ms.append(db)
+            if not isinstance(data, Mapping):
+                continue
+            if name == "typesearch":
+                groups.append(
+                    [h for h in (hit_from_decl(x, source="typesearch") for x in data.get("hits", []) or []
+                                 if isinstance(x, Mapping)) if h]
+                )
+            elif name == "search":
+                groups.append(
+                    [h for h in (hit_from_module(x, source="search") for x in data.get("results", []) or []
+                                 if isinstance(x, Mapping)) if h]
+                )
+            elif name == "papers":
+                papers = [p for p in (paper_from_raw(x) for x in data.get("papers", []) or []
+                                      if isinstance(x, Mapping)) if p]
+            if not resp.snapshot_id and isinstance(data.get("snapshot_id"), str):
+                resp.snapshot_id = data["snapshot_id"]
+
+        if verified_only:
+            for g in groups:
+                g[:] = [h for h in g if h.trust_level == "verified_core" or h.sorry_free is True]
+        resp.hits = merge_hits(groups, limit)
+        resp.papers = papers[: min(limit, 10)]
+        resp.server_db_ms = max(db_ms) if db_ms else None
+        if errors and not resp.hits and not resp.papers:
+            resp.error = "; ".join(errors)[:400]
+        resp.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return resp
+
+    # -------------------------------------------------------------- static scan
+    async def audit_lean(self, lean_code: str) -> StaticAuditResult:
+        """Stateless static scan (``T3``): sorry/axiom/import/SHA-256. Never T0."""
+        t0 = time.perf_counter()
+        if self.offline:
+            return StaticAuditResult(ok=False, error="GigaLean offline (VBM_OFFLINE=1)")
+        if not lean_code.strip():
+            return StaticAuditResult(ok=False, error="empty Lean source")
+        if len(lean_code) > MAX_AUDIT_CHARS:
+            return StaticAuditResult(ok=False, error="Lean source too large to scan")
+        try:
+            resp = await self._client.post(self._url("/api/v1/audit-lean"), json={"lean_code": lean_code})
+        except httpx.HTTPError as exc:
+            return StaticAuditResult(ok=False, error=f"audit request failed: {type(exc).__name__}")
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
+        if resp.status_code != 200:
+            return StaticAuditResult(ok=False, error=f"audit HTTP {resp.status_code}", elapsed_ms=elapsed)
+        try:
+            body = resp.json()
+        except ValueError:
+            return StaticAuditResult(ok=False, error="audit returned non-JSON", elapsed_ms=elapsed)
+        audit = body.get("audit") if isinstance(body, Mapping) else None
+        if not isinstance(audit, Mapping) or body.get("ok") is not True:
+            return StaticAuditResult(ok=False, error="audit rejected the source", elapsed_ms=elapsed)
+        snap = resp.headers.get("x-snapshot-id")
+        if snap:
+            self._last_snapshot = snap
+
+        def str_list(key: str) -> list[str]:
+            v = audit.get(key)
+            return [str(x) for x in v] if isinstance(v, list) else []
+
+        def int_list(key: str) -> list[int]:
+            v = audit.get(key)
+            return [x for x in v if isinstance(x, int) and not isinstance(x, bool)] if isinstance(v, list) else []
+
+        return StaticAuditResult(
+            ok=True,
+            sha256=_str(audit.get("sha256")),
+            imports=str_list("imports"),
+            axioms=str_list("axioms"),
+            sorry_lines=int_list("sorry_lines"),
+            megatheorem_lines=int_list("megatheorem_lines"),
+            axiom_free=audit.get("axiom_free") is True,
+            sorry_free=audit.get("sorry_free") is True,
+            declaration_count=_int(audit.get("declaration_count")),
+            sorry_scan_scope=_str(audit.get("sorry_scan_scope")) or "file_syntax",
+            transitive_status=_str(audit.get("transitive_status")) or "unknown",
+            elapsed_ms=elapsed,
+        )

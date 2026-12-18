@@ -1,0 +1,14 @@
+{"version": "1.3.0",
+ "packagesDir": ".lake/packages",
+ "packages":
+ [{"type": "path",
+   "scope": "",
+   "name": "«vbm-v8»",
+   "manifestFile": "lake-manifest.json",
+   "inherited": false,
+   "dir": "../../../inference/dev8/lean",
+   "copy": false,
+   "configFile": "lakefile.toml"}],
+ "name": "«vbm-chat»",
+ "lakeDir": ".lake",
+ "fixedToolchain": false}

@@ -1,0 +1,295 @@
+"""Typed domain models shared across backend, Lean daemon, and API responses."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+import re
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+STORED_IDENT_RE = re.compile(r"^Stored\.[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*$")
+MODEL_OVERRIDE_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,120}$")
+
+
+class ModelId(StrEnum):
+    NEON = "neon"
+    ASTRA = "astra"
+
+
+class VerifyMode(StrEnum):
+    FAST = "fast"
+    SCAN = "scan"
+    VERIFY = "verify"
+
+
+class TrustLevel(StrEnum):
+    T0_KERNEL = "T0_KERNEL"
+    T0_CACHED = "T0_CACHED"
+    T3_STATIC = "T3_STATIC"
+    T5_GIGALEAN = "T5_GIGALEAN"
+    UNVERIFIED = "UNVERIFIED"
+    WITHDRAWN = "WITHDRAWN"
+
+
+class GigaLeanStats(BaseModel):
+    decl_count: int = 0
+    repo_count: int = 0
+    formal_files: int = 0
+    lean4_files: int = 0
+    formalized_papers: int = 0
+    domain_count: int = 0
+    snapshot_id: str | None = None
+    checked_at_utc: str | None = None
+    trust_level_counts: dict[str, dict[str, int]] = Field(default_factory=dict)
+    cached: bool = False
+    stale: bool = False
+
+
+class GigaLeanHit(BaseModel):
+    name: str
+    kind: str = ""
+    repo: str = ""
+    path: str = ""
+    module: str = ""
+    domain: str = ""
+    tier: str = ""
+    trust_level: str = ""
+    type_sig: str = ""
+    source_header: str = ""
+    conclusion: str = ""
+    sorry_free: bool | None = None
+    sorry_scan_scope: str = ""
+    transitive_status: str = "unknown"
+    head_sha: str | None = None
+    lean_toolchain: str | None = None
+    url: str = ""
+    source: str = ""
+    decl_id: str | None = None
+    line: int | None = None
+
+
+class GigaLeanPaper(BaseModel):
+    title: str
+    paper_id: str = ""
+    domain: str = ""
+    repo: str = ""
+    path: str = ""
+    url: str = ""
+    authors: str = ""
+
+
+class GigaLeanSearchResponse(BaseModel):
+    query: str
+    mode: str
+    snapshot_id: str | None = None
+    elapsed_ms: float = 0.0
+    server_db_ms: float | None = None
+    hits: list[GigaLeanHit] = Field(default_factory=list)
+    papers: list[GigaLeanPaper] = Field(default_factory=list)
+    error: str | None = None
+
+
+class StaticAuditResult(BaseModel):
+    ok: bool = False
+    sha256: str = ""
+    imports: list[str] = Field(default_factory=list)
+    axioms: list[str] = Field(default_factory=list)
+    sorry_lines: list[int] = Field(default_factory=list)
+    megatheorem_lines: list[int] = Field(default_factory=list)
+    axiom_free: bool = False
+    sorry_free: bool = False
+    declaration_count: int = 0
+    sorry_scan_scope: str = "file_syntax"
+    transitive_status: str = "unknown"
+    elapsed_ms: float = 0.0
+    error: str | None = None
+
+
+class VerifyOutcome(BaseModel):
+    ok: bool
+    stage: Literal["cache", "syntax", "firewall", "elab", "audit", "emit", "done", "infra"] = "done"
+    ident: str = ""
+    verdict: dict[str, Any] = Field(default_factory=dict)
+    pretty_type: str = ""
+    olean_sha256: str = ""
+    olean_path: str = ""
+    overlay_size: int = 0
+    elab_ms: float = 0.0
+    kernel_ms: float = 0.0
+    emit_ms: float = 0.0
+    elapsed_ms: float = 0.0
+    error: str | None = None
+
+
+class ClaimRecord(BaseModel):
+    claim_id: str
+    title: str
+    summary: str = ""
+    const_name: str = ""
+    block_id: str | None = None
+    mod_name: str | None = None
+    trust_level: TrustLevel = TrustLevel.UNVERIFIED
+    lean_code: str = ""
+    pretty_type: str = ""
+    olean_sha256: str = ""
+    axioms: list[str] = Field(default_factory=list)
+    direct_deps: list[str] = Field(default_factory=list)
+    direct_dep_ids: list[str] = Field(default_factory=list)
+    kernel_ms: float | None = None
+    elab_ms: float | None = None
+    elapsed_ms: float | None = None
+    attempts: int = 0
+    cache_source: Literal["none", "session", "global"] = "none"
+    proved_by_model: str = ""
+    reused_blocks: list[str] = Field(default_factory=list)
+    static_audit: StaticAuditResult | None = None
+    diagnostic: str | None = None
+    gigalean_url: str = ""
+    gigalean_repo: str = ""
+    gigalean_tier: str = ""
+
+
+class BlockNode(BaseModel):
+    block_id: str
+    const_name: str
+    mod_name: str
+    title: str = ""
+    statement: str = ""
+    lean_code: str = ""
+    pretty_type: str = ""
+    status: str = "active"
+    olean_sha256: str = ""
+    axioms: list[str] = Field(default_factory=list)
+    direct_dep_ids: list[str] = Field(default_factory=list)
+    direct_dep_names: list[str] = Field(default_factory=list)
+    proved_by_model: str = ""
+    kernel_ms: float | None = None
+    slot: int = 0
+    created_at_ns: int = 0
+
+
+class DagEdge(BaseModel):
+    source_id: str
+    target_id: str
+    source_name: str
+    target_name: str
+
+
+class DagSnapshot(BaseModel):
+    session_id: str
+    scope_sha256: str = ""
+    active_count: int = 0
+    withdrawn_count: int = 0
+    cache_hits: int = 0
+    receipt_verified_count: int = 0
+    nodes: list[BlockNode] = Field(default_factory=list)
+    edges: list[DagEdge] = Field(default_factory=list)
+
+
+class HistoryMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., max_length=24_000)
+
+
+class ChatRequest(BaseModel):
+    session_id: str
+    message: str = Field(..., min_length=1, max_length=8000)
+    model: ModelId = ModelId.NEON
+    verify_mode: VerifyMode = VerifyMode.FAST
+    verified_only: bool = False
+    use_global_cache: bool = True
+    model_override: str | None = None
+    history_left: list[HistoryMessage] = Field(default_factory=list, max_length=24)
+    history_right: list[HistoryMessage] = Field(default_factory=list, max_length=24)
+
+    @field_validator("session_id")
+    @classmethod
+    def _check_session_id(cls, value: str) -> str:
+        if not SESSION_ID_RE.fullmatch(value):
+            raise ValueError("session_id must be 8-64 chars of [A-Za-z0-9_-]")
+        return value
+
+    @field_validator("model_override")
+    @classmethod
+    def _check_model_override(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        cleaned = value.strip()
+        if not MODEL_OVERRIDE_RE.fullmatch(cleaned):
+            raise ValueError("invalid model_override identifier")
+        return cleaned
+
+
+class VerifyClaimRequest(BaseModel):
+    session_id: str
+    claim_id: str = ""
+    title: str = "Claim"
+    summary: str = ""
+    const_name: str = ""
+    lean_code: str = Field(..., min_length=1, max_length=16_000)
+    model: ModelId = ModelId.NEON
+    model_override: str | None = None
+    allow_repair: bool = True
+    use_global_cache: bool = True
+
+    @field_validator("session_id")
+    @classmethod
+    def _check_session_id(cls, value: str) -> str:
+        if not SESSION_ID_RE.fullmatch(value):
+            raise ValueError("session_id must be 8-64 chars of [A-Za-z0-9_-]")
+        return value
+
+
+class VerifyClaimResponse(BaseModel):
+    claim: ClaimRecord
+    dag: DagSnapshot
+
+
+class WithdrawRequest(BaseModel):
+    const_name: str | None = None
+    block_id: str | None = None
+
+
+class WithdrawResponse(BaseModel):
+    root_const_name: str
+    retired_block_ids: list[str]
+    retired_const_names: list[str]
+    surviving_active_count: int
+    elapsed_ms: float
+    dag: DagSnapshot
+
+
+class ModelStatus(BaseModel):
+    id: ModelId
+    label: str
+    model: str
+    api_configured: bool
+    cli_available: bool
+    ready: bool
+
+
+class HealthResponse(BaseModel):
+    ok: bool
+    lean_ready: bool
+    lean_commit: str
+    base_mods: list[str]
+    mathlib_loaded: bool
+    base_const_count: int = 0
+    daemon_error: str | None = None
+    models: dict[str, ModelStatus]
+    gigalean_snapshot_id: str | None = None
+    gigalean_offline: bool = False
+    active_sessions: int = 0
+    use_global_cache: bool = True
+
+
+class StarterPrompt(BaseModel):
+    id: str
+    category: str
+    title: str
+    prompt: str
+    follow_up: str = ""
+    recommended_mode: VerifyMode = VerifyMode.VERIFY
+    needs_mathlib: bool = False
