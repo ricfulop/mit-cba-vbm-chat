@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from collections.abc import Mapping
+import hashlib
 import re
 import time
 from typing import Any
@@ -20,6 +21,7 @@ from .config import Settings
 from .models import (
     GigaLeanHit,
     GigaLeanPaper,
+    GigaLeanProfile,
     GigaLeanSearchResponse,
     GigaLeanStats,
     StaticAuditResult,
@@ -148,6 +150,48 @@ def hit_from_module(raw: Mapping[str, Any], *, source: str) -> GigaLeanHit | Non
     )
 
 
+def profile_from_raw(raw: Mapping[str, Any]) -> GigaLeanProfile | None:
+    handle = _str(raw.get("handle")).strip().lstrip("@").lower()
+    if not handle:
+        return None
+    repos = raw.get("repositories") if isinstance(raw.get("repositories"), list) else []
+    papers = raw.get("papers") if isinstance(raw.get("papers"), list) else []
+    stats = raw.get("stats") if isinstance(raw.get("stats"), Mapping) else {}
+    top_raw = raw.get("top_repos") if isinstance(raw.get("top_repos"), list) else []
+    top_repos: list[str] = []
+    for item in top_raw:
+        if isinstance(item, str) and item.strip():
+            top_repos.append(item.strip())
+        elif isinstance(item, Mapping):
+            nm = _str(item.get("repo")) or _str(item.get("name"))
+            if nm.strip():
+                top_repos.append(nm.strip())
+        if len(top_repos) >= 6:
+            break
+    if not top_repos:
+        for item in repos[:6]:
+            if isinstance(item, Mapping):
+                nm = _str(item.get("repo")) or _str(item.get("name"))
+                if nm.strip():
+                    top_repos.append(nm.strip())
+    repo_count = _int(stats.get("repo_count")) or _int(stats.get("repos")) or len(repos)
+    paper_count = _int(stats.get("paper_count")) or _int(stats.get("papers")) or len(papers)
+    return GigaLeanProfile(
+        handle=handle,
+        display_name=_str(raw.get("display_name")),
+        affiliation=_str(raw.get("affiliation")),
+        bio=_str(raw.get("bio")),
+        avatar_url=safe_url(raw.get("avatar_url")),
+        profile_url=safe_url(raw.get("profile_url")) or f"https://gigalean.org/@{handle}",
+        verified_level=_str(raw.get("verified_level")),
+        claimed=raw.get("claimed") is True,
+        entity_type=_str(raw.get("entity_type")) or "researcher",
+        repo_count=repo_count,
+        paper_count=paper_count,
+        top_repos=top_repos,
+    )
+
+
 def paper_from_raw(raw: Mapping[str, Any]) -> GigaLeanPaper | None:
     paper_id = _str(raw.get("paper_id"))
     title = _str(raw.get("title")) or _str(raw.get("subarea")) or paper_id
@@ -207,6 +251,7 @@ class GigaLeanBridge:
         self._stats_lock = asyncio.Lock()
         self._search_cache: OrderedDict[tuple[str, str, str, bool, int], tuple[float, GigaLeanSearchResponse]] = OrderedDict()
         self._search_inflight: dict[tuple[str, str, str, bool, int], asyncio.Future[GigaLeanSearchResponse]] = {}
+        self._auth_cache: OrderedDict[str, tuple[float, tuple[GigaLeanProfile, bool, bool]]] = OrderedDict()
         self._last_snapshot: str | None = None
 
     # ------------------------------------------------------------------ basics
@@ -489,6 +534,128 @@ class GigaLeanBridge:
             elapsed_ms=elapsed,
         )
 
+    # ------------------------------------------------- researcher profiles & auth
+    async def auth_login(
+        self, *, handle: str, login_key: str
+    ) -> tuple[str, GigaLeanProfile | None, bool, bool]:
+        if self.offline:
+            raise GigaLeanOffline("GigaLean auth is disabled (VBM_OFFLINE=1)")
+        clean_handle = handle.strip().lstrip("@").lower()
+        try:
+            resp = await self._client.post(
+                self._url("/api/v1/auth/login"),
+                json={"handle": clean_handle, "login_key": login_key.strip()},
+            )
+        except httpx.HTTPError as exc:
+            raise GigaLeanBridgeError(f"GigaLean login failed: {type(exc).__name__}") from exc
+        if resp.status_code in (401, 403):
+            raise PermissionError("Invalid GigaLean @handle or sign-in key.")
+        if resp.status_code != 200:
+            raise GigaLeanBridgeError(f"GigaLean login HTTP {resp.status_code}")
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise GigaLeanBridgeError("GigaLean login returned non-JSON") from exc
+        if not isinstance(data, Mapping) or not data.get("ok") or not _str(data.get("session_token")):
+            raise PermissionError("Invalid GigaLean @handle or sign-in key.")
+        token = _str(data.get("session_token"))
+        ok, profile, has_key, can_create = await self.auth_me(token, force=True)
+        if not ok:
+            raise GigaLeanBridgeError("Could not load GigaLean profile after login.")
+        return token, profile, has_key, can_create
+
+    async def auth_me(
+        self, session_token: str, *, force: bool = False
+    ) -> tuple[bool, GigaLeanProfile | None, bool, bool]:
+        token = session_token.strip()
+        if not token:
+            return False, None, False, False
+        if self.offline:
+            raise GigaLeanOffline("GigaLean auth is disabled (VBM_OFFLINE=1)")
+        cache_key = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        now = time.monotonic()
+        if not force and cache_key in self._auth_cache:
+            expires_at, entry = self._auth_cache[cache_key]
+            if now < expires_at:
+                self._auth_cache.move_to_end(cache_key)
+                profile, has_key, can_create = entry
+                return True, profile, has_key, can_create
+            self._auth_cache.pop(cache_key, None)
+        try:
+            resp = await self._client.get(
+                self._url("/api/v1/auth/me"),
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        except httpx.HTTPError as exc:
+            raise GigaLeanBridgeError(f"GigaLean auth check failed: {type(exc).__name__}") from exc
+        if resp.status_code in (401, 403):
+            self._auth_cache.pop(cache_key, None)
+            return False, None, False, False
+        if resp.status_code != 200:
+            raise GigaLeanBridgeError(f"GigaLean auth/me HTTP {resp.status_code}")
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise GigaLeanBridgeError("GigaLean auth/me returned non-JSON") from exc
+        if not isinstance(data, Mapping) or data.get("authenticated") is not True:
+            self._auth_cache.pop(cache_key, None)
+            return False, None, False, False
+        raw_profile = data.get("profile")
+        profile = profile_from_raw(raw_profile) if isinstance(raw_profile, Mapping) else None
+        if profile is None:
+            self._auth_cache.pop(cache_key, None)
+            return False, None, False, False
+        has_key = data.get("has_login_key") is True
+        can_create = data.get("can_create_login_key") is True
+        self._auth_cache[cache_key] = (now + 60.0, (profile, has_key, can_create))
+        self._auth_cache.move_to_end(cache_key)
+        while len(self._auth_cache) > 256:
+            self._auth_cache.popitem(last=False)
+        return True, profile, has_key, can_create
+
+    async def auth_logout(self, session_token: str) -> bool:
+        token = session_token.strip()
+        if not token:
+            return False
+        cache_key = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        self._auth_cache.pop(cache_key, None)
+        if self.offline:
+            return False
+        try:
+            resp = await self._client.post(
+                self._url("/api/v1/auth/logout"),
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            if resp.status_code != 200:
+                return False
+            data = resp.json()
+            return isinstance(data, Mapping) and data.get("ok") is True
+        except (httpx.HTTPError, ValueError):
+            return False
+
+    async def get_profile(self, handle: str) -> GigaLeanProfile | None:
+        if self.offline:
+            raise GigaLeanOffline("GigaLean profiles are disabled (VBM_OFFLINE=1)")
+        clean_handle = handle.strip().lstrip("@").lower()
+        if not clean_handle:
+            return None
+        try:
+            resp = await self._client.get(self._url(f"/api/v1/profiles/{clean_handle}"))
+        except httpx.HTTPError as exc:
+            raise GigaLeanBridgeError(f"GigaLean profile request failed: {type(exc).__name__}") from exc
+        if resp.status_code == 404:
+            return None
+        if resp.status_code != 200:
+            raise GigaLeanBridgeError(f"GigaLean profile HTTP {resp.status_code}")
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise GigaLeanBridgeError("GigaLean profile returned non-JSON") from exc
+        if not isinstance(data, Mapping):
+            return None
+        raw = data.get("profile") if isinstance(data.get("profile"), Mapping) else data
+        return profile_from_raw(raw)
+
     # ------------------------------------------------- explicit opt-in publishing
     async def submit_proof(
         self,
@@ -501,6 +668,8 @@ class GigaLeanBridge:
         notes: str = "",
         license_name: str = "MIT",
         lean_toolchain: str = "leanprover/lean4:v4.36.0",
+        auth_token: str | None = None,
+        handle: str | None = None,
     ) -> dict[str, Any]:
         """Explicitly submit a verified Lean 4 bundle to GigaLean's intake queue."""
         if self.offline:
@@ -517,8 +686,15 @@ class GigaLeanBridge:
             "license": license_name,
             "notes": notes,
         }
+        headers: dict[str, str] = {}
+        if auth_token:
+            headers["Authorization"] = f"Bearer {auth_token}"
+        if handle:
+            headers["X-GigaLean-Handle"] = handle
         try:
-            resp = await self._client.post(self._url("/api/v1/submissions"), json=payload)
+            resp = await self._client.post(
+                self._url("/api/v1/submissions"), json=payload, headers=headers or None
+            )
         except httpx.HTTPError as exc:
             raise GigaLeanBridgeError(f"GigaLean submission failed: {type(exc).__name__}") from exc
         if resp.status_code not in (200, 201):
@@ -543,6 +719,8 @@ class GigaLeanBridge:
         dependencies: list[dict[str, Any]],
         block_id: str = "",
         gigalean_key: str | None = None,
+        auth_token: str | None = None,
+        handle: str | None = None,
     ) -> dict[str, Any]:
         """Explicitly register a Layer 3 VBM block (requires X-GigaLean-Key when write auth is enabled)."""
         if self.offline:
@@ -558,6 +736,10 @@ class GigaLeanBridge:
         headers: dict[str, str] = {}
         if gigalean_key:
             headers["X-GigaLean-Key"] = gigalean_key
+        if auth_token:
+            headers["Authorization"] = f"Bearer {auth_token}"
+        if handle:
+            headers["X-GigaLean-Handle"] = handle
         try:
             resp = await self._client.post(
                 self._url("/api/v1/vbm/blocks"), json=payload, headers=headers

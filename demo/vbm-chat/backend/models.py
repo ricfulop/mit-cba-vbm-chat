@@ -82,6 +82,41 @@ class GigaLeanPaper(BaseModel):
     authors: str = ""
 
 
+class GigaLeanProfile(BaseModel):
+    handle: str
+    display_name: str = ""
+    affiliation: str = ""
+    bio: str = ""
+    avatar_url: str = ""
+    profile_url: str = ""
+    verified_level: str = ""
+    claimed: bool = False
+    entity_type: str = "researcher"
+    repo_count: int = 0
+    paper_count: int = 0
+    top_repos: list[str] = Field(default_factory=list)
+
+
+class GigaLeanLoginRequest(BaseModel):
+    handle: str = Field(..., min_length=1, max_length=80)
+    login_key: str = Field(..., min_length=1, max_length=256)
+
+
+class GigaLeanAuthResponse(BaseModel):
+    ok: bool = True
+    authenticated: bool = False
+    session_token: str = ""
+    profile: GigaLeanProfile | None = None
+    has_login_key: bool = False
+    can_create_login_key: bool = False
+    error: str = ""
+
+
+class GigaLeanLogoutResponse(BaseModel):
+    ok: bool = True
+    revoked: bool = False
+
+
 class GigaLeanSearchResponse(BaseModel):
     query: str
     mode: str
@@ -844,6 +879,8 @@ class AutopilotJobSummary(BaseModel):
     max_work_tokens: int = 250_000
     enable_t4_synthesis: bool = True
     auto_publish_gigalean: bool = False
+    owner_handle: str = ""
+    owner_display_name: str = ""
     total_effective_work_w: int = 0
     total_verified_blocks: int = 0
     t4_passed_count: int = 0

@@ -3,7 +3,7 @@
  * Backed solely by /api/paper-results.
  */
 
-import { escapeHtml } from "./render.js?v=20261219e";
+import { escapeHtml } from "./render.js?v=20261219f";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 

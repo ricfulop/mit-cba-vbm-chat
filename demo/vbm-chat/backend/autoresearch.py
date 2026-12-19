@@ -3308,6 +3308,10 @@ class AutopilotEngine:
         job_store: Any,
         *,
         gigalean_key: str | None = None,
+        owner_handle: str = "",
+        owner_display_name: str = "",
+        owner_affiliation: str = "",
+        auth_token: str | None = None,
         emit_event: Any = None,
         dry_run: bool = False,
     ) -> list[Any]:
@@ -3319,6 +3323,10 @@ class AutopilotEngine:
             gigalean=self.gigalean,
             job_store=job_store,
             gigalean_key=gigalean_key,
+            owner_handle=owner_handle,
+            owner_display_name=owner_display_name,
+            owner_affiliation=owner_affiliation,
+            auth_token=auth_token,
             emit_event=emit_event,
             dry_run=dry_run,
         )

@@ -13,6 +13,9 @@ import {
   fetchShareSnapshot,
   fetchStarters,
   fetchStats,
+  gigaleanLogin,
+  gigaleanLogout,
+  gigaleanMe,
   probeRetiredBlock,
   publishSessionToGigaLean,
   runWhatIfSurgery,
@@ -21,10 +24,17 @@ import {
   streamSandboxRun,
   verifyClaim,
   withdrawBlock,
-} from "./api.js?v=20261219e";
-import { initAutopilot, openAutopilotDrawer, refreshAutopilotModeHint, renderAutopilotChallenges } from "./autopilot.js?v=20261219e";
-import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219e";
-import { renderPaperTab } from "./paper.js?v=20261219e";
+} from "./api.js?v=20261219f";
+import {
+  initAutopilot,
+  openAutopilotDrawer,
+  refreshAutopilotJobs,
+  refreshAutopilotModeHint,
+  renderAutopilotChallenges,
+  syncAutopilotAuthUI,
+} from "./autopilot.js?v=20261219f";
+import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219f";
+import { renderPaperTab } from "./paper.js?v=20261219f";
 import {
   escapeHtml,
   formatCompactNumber,
@@ -35,18 +45,19 @@ import {
   safeUrl,
   tierBadgeClass,
   trustMeta,
-} from "./render.js?v=20261219e";
+} from "./render.js?v=20261219f";
 import {
   checkBridgeHealth,
   normalizeBridgeUrl,
   runLocalBridgeChatTurn,
   streamSandboxLeftViaBridge,
-} from "./local_bridge.js?v=20261219e";
+} from "./local_bridge.js?v=20261219f";
 import {
   MODE_HINTS,
   MODEL_LABELS,
   adoptSessionId,
   buildHistory,
+  clearGigaLeanSession,
   clearLocalBridgeToken,
   createTurn,
   getActiveDagSessionId,
@@ -57,13 +68,14 @@ import {
   loadSessionTurns,
   rotateSessionId,
   saveApiKeys,
+  saveGigaLeanSession,
   saveGlobalCachePref,
   saveLocalBridge,
   saveModelOverrides,
   saveSessionTurns,
   saveTheme,
   state,
-} from "./state.js?v=20261219e";
+} from "./state.js?v=20261219f";
 
 const $ = (id) => document.getElementById(id);
 
@@ -150,6 +162,8 @@ const dom = {
   apToggleAutopromote: $("ap-toggle-autopromote"),
   apJobsPanel: $("ap-jobs-panel"),
   apJobsCount: $("ap-jobs-count"),
+  apJobsMineWrap: $("ap-jobs-mine-wrap"),
+  apJobsMineToggle: $("ap-jobs-mine-toggle"),
   apJobsRefreshBtn: $("ap-jobs-refresh-btn"),
   apJobsList: $("ap-jobs-list"),
   apModeHint: $("ap-mode-hint"),
@@ -202,6 +216,7 @@ const dom = {
   publishCloseBtn: $("publish-close-btn"),
   publishForm: $("publish-form"),
   pubSessionMeta: $("pub-session-meta"),
+  pubGlAttr: $("pub-gl-attr"),
   pubTitle: $("pub-title"),
   pubAuthor: $("pub-author"),
   pubAffiliation: $("pub-affiliation"),
@@ -212,6 +227,26 @@ const dom = {
   pubPreviewCode: $("pub-preview-code"),
   pubResult: $("pub-result"),
   pubSubmitBtn: $("pub-submit-btn"),
+  glProfileBtn: $("gl-profile-btn"),
+  glProfileAvatar: $("gl-profile-avatar"),
+  glProfileLabel: $("gl-profile-label"),
+  glAuthModal: $("gl-auth-modal"),
+  glAuthCloseBtn: $("gl-auth-close-btn"),
+  glAuthGuest: $("gl-auth-guest"),
+  glAuthSigned: $("gl-auth-signed"),
+  glLoginForm: $("gl-login-form"),
+  glLoginHandle: $("gl-login-handle"),
+  glLoginKey: $("gl-login-key"),
+  glLoginSubmit: $("gl-login-submit"),
+  glAuthStatus: $("gl-auth-status"),
+  glCardAvatar: $("gl-card-avatar"),
+  glCardName: $("gl-card-name"),
+  glCardHandle: $("gl-card-handle"),
+  glCardVerified: $("gl-card-verified"),
+  glCardAffiliation: $("gl-card-affiliation"),
+  glCardStats: $("gl-card-stats"),
+  glCardLink: $("gl-card-link"),
+  glLogoutBtn: $("gl-logout-btn"),
   exportModal: $("export-modal"),
   exportCloseBtn: $("export-close-btn"),
   expSummary: $("exp-summary"),
@@ -332,7 +367,7 @@ function applyTheme(theme) {
 let publishTargetSessionId = "";
 
 function closeTopStackedModal() {
-  for (const el of [dom.bridgeModal, dom.publishModal, dom.trustModal, dom.exportModal]) {
+  for (const el of [dom.glAuthModal, dom.bridgeModal, dom.publishModal, dom.trustModal, dom.exportModal]) {
     if (el && !el.classList.contains("hidden")) {
       el.classList.add("hidden");
       return true;
@@ -342,6 +377,7 @@ function closeTopStackedModal() {
 }
 
 function closeAllOverlays() {
+  dom.glAuthModal?.classList.add("hidden");
   dom.bridgeModal?.classList.add("hidden");
   dom.publishModal?.classList.add("hidden");
   dom.trustModal?.classList.add("hidden");
@@ -430,11 +466,164 @@ function buildSessionLeanBundle(dag, title = "Verified Proof Library") {
   return lines.join("\n");
 }
 
+function renderGigaLeanProfileUI() {
+  const sess = state.gigaleanSession || { token: "", profile: null };
+  const p = sess.token && sess.profile?.handle ? sess.profile : null;
+  if (dom.glProfileBtn) {
+    dom.glProfileBtn.classList.toggle("is-signed-in", Boolean(p));
+    dom.glProfileBtn.title = p
+      ? `Signed in as @${p.handle} (${p.display_name || p.handle})`
+      : "Sign in with your GigaLean @handle profile";
+  }
+  if (dom.glProfileLabel) {
+    dom.glProfileLabel.textContent = p ? `@${p.handle}` : "Sign in";
+  }
+  if (dom.glProfileAvatar) {
+    if (p && p.avatar_url) {
+      dom.glProfileAvatar.src = safeUrl(p.avatar_url);
+      dom.glProfileAvatar.classList.remove("hidden");
+    } else {
+      dom.glProfileAvatar.removeAttribute("src");
+      dom.glProfileAvatar.classList.add("hidden");
+    }
+  }
+  dom.glAuthGuest?.classList.toggle("hidden", Boolean(p));
+  dom.glAuthSigned?.classList.toggle("hidden", !p);
+  if (p) {
+    if (dom.glCardName) dom.glCardName.textContent = p.display_name || `@${p.handle}`;
+    if (dom.glCardHandle) dom.glCardHandle.textContent = `@${p.handle}`;
+    if (dom.glCardAffiliation) dom.glCardAffiliation.textContent = p.affiliation || "";
+    if (dom.glCardStats) {
+      dom.glCardStats.textContent = `${p.repo_count || 0} repos · ${p.paper_count || 0} papers`;
+    }
+    if (dom.glCardVerified) {
+      const vl = (p.verified_level || "").replace(/_/g, " ");
+      dom.glCardVerified.textContent = vl || "verified";
+      dom.glCardVerified.classList.toggle("hidden", !vl);
+    }
+    if (dom.glCardAvatar) {
+      if (p.avatar_url) {
+        dom.glCardAvatar.src = safeUrl(p.avatar_url);
+        dom.glCardAvatar.classList.remove("hidden");
+      } else {
+        dom.glCardAvatar.removeAttribute("src");
+        dom.glCardAvatar.classList.add("hidden");
+      }
+    }
+    if (dom.glCardLink) {
+      dom.glCardLink.href = safeUrl(p.profile_url) || `https://gigalean.org/@${encodeURIComponent(p.handle)}`;
+    }
+  }
+  syncAutopilotAuthUI();
+}
+
+function openGigaLeanAuthModal() {
+  renderGigaLeanProfileUI();
+  if (dom.glAuthStatus) {
+    dom.glAuthStatus.textContent = "";
+    dom.glAuthStatus.classList.add("hidden");
+  }
+  dom.backdrop.classList.remove("hidden");
+  dom.glAuthModal?.classList.remove("hidden");
+  if (!state.gigaleanSession?.profile) {
+    dom.glLoginHandle?.focus();
+  }
+}
+
+async function restoreGigaLeanSession() {
+  renderGigaLeanProfileUI();
+  const tok = state.gigaleanSession?.token || "";
+  if (!tok) return;
+  try {
+    const res = await gigaleanMe(tok);
+    if (res?.authenticated && res.profile?.handle) {
+      state.gigaleanSession = { token: tok, profile: res.profile };
+      saveGigaLeanSession(state.gigaleanSession);
+    } else {
+      state.gigaleanSession = { token: "", profile: null };
+      clearGigaLeanSession();
+    }
+  } catch {
+    // Keep current UI gracefully on transient network issue
+  }
+  renderGigaLeanProfileUI();
+}
+
+async function handleGigaLeanLoginSubmit(ev) {
+  ev.preventDefault();
+  const handle = (dom.glLoginHandle?.value || "").trim().replace(/^@/, "");
+  const loginKey = (dom.glLoginKey?.value || "").trim();
+  if (!handle || !loginKey) return;
+  if (dom.glLoginSubmit) {
+    dom.glLoginSubmit.disabled = true;
+    dom.glLoginSubmit.textContent = "Signing in…";
+  }
+  if (dom.glAuthStatus) {
+    dom.glAuthStatus.textContent = "";
+    dom.glAuthStatus.classList.add("hidden");
+  }
+  try {
+    const res = await gigaleanLogin(handle, loginKey);
+    if (!res?.authenticated || !res.session_token || !res.profile) {
+      throw new Error("Invalid @handle or sign-in key.");
+    }
+    state.gigaleanSession = { token: res.session_token, profile: res.profile };
+    saveGigaLeanSession(state.gigaleanSession);
+    if (dom.glLoginKey) dom.glLoginKey.value = "";
+    renderGigaLeanProfileUI();
+    refreshAutopilotJobs();
+    showToast(`Signed in as @${res.profile.handle}`, "success");
+  } catch (err) {
+    if (dom.glAuthStatus) {
+      dom.glAuthStatus.textContent = err.message || "Could not sign in.";
+      dom.glAuthStatus.classList.remove("hidden");
+    }
+  } finally {
+    if (dom.glLoginSubmit) {
+      dom.glLoginSubmit.disabled = false;
+      dom.glLoginSubmit.textContent = "Sign in";
+    }
+  }
+}
+
+async function handleGigaLeanLogout() {
+  const tok = state.gigaleanSession?.token || "";
+  if (dom.glLogoutBtn) dom.glLogoutBtn.disabled = true;
+  try {
+    if (tok) await gigaleanLogout(tok);
+  } catch {
+    // Always clear local session
+  } finally {
+    if (dom.glLogoutBtn) dom.glLogoutBtn.disabled = false;
+  }
+  state.gigaleanSession = { token: "", profile: null };
+  clearGigaLeanSession();
+  renderGigaLeanProfileUI();
+  refreshAutopilotJobs();
+  showToast("Signed out of GigaLean", "success");
+}
+
 async function openPublishModal(sessionId, defaultTitle = "", defaultNotes = "") {
   const target = sessionId || getActiveDagSessionId();
   publishTargetSessionId = target;
   if (dom.pubTitle) dom.pubTitle.value = defaultTitle || `VBM verified proofs (${target})`;
   if (dom.pubNotes) dom.pubNotes.value = defaultNotes.slice(0, 600);
+  const glProfile = state.gigaleanSession?.token ? state.gigaleanSession?.profile : null;
+  if (glProfile?.handle) {
+    if (dom.pubAuthor && !dom.pubAuthor.value.trim()) {
+      dom.pubAuthor.value = glProfile.display_name || `@${glProfile.handle}`;
+    }
+    if (dom.pubAffiliation && !dom.pubAffiliation.value.trim() && glProfile.affiliation) {
+      dom.pubAffiliation.value = glProfile.affiliation;
+    }
+    if (dom.pubGlAttr) {
+      dom.pubGlAttr.textContent = `Signed in as @${glProfile.handle} — submission will be attributed to your GigaLean profile.`;
+      dom.pubGlAttr.classList.remove("hidden");
+    }
+  } else if (dom.pubGlAttr) {
+    dom.pubGlAttr.textContent = "";
+    dom.pubGlAttr.classList.add("hidden");
+  }
   if (dom.pubResult) {
     dom.pubResult.classList.add("hidden");
     dom.pubResult.innerHTML = "";
@@ -476,7 +665,8 @@ async function handlePublishSubmit(ev) {
         notes: dom.pubNotes.value.trim(),
         register_vbm_block: Boolean(dom.pubRegisterVbm.checked),
       },
-      dom.pubGigaleanKey.value.trim()
+      dom.pubGigaleanKey.value.trim(),
+      state.gigaleanSession?.token || ""
     );
     const warnHtml = (res.warnings || [])
       .map((w) => `<div class="pub-warn">${escapeHtml(w)}</div>`)
@@ -2784,6 +2974,15 @@ function bindEvents() {
     dom.pubGigaleanKey?.classList.toggle("hidden", !dom.pubRegisterVbm.checked);
   });
   dom.publishForm?.addEventListener("submit", handlePublishSubmit);
+  dom.glProfileBtn?.addEventListener("click", openGigaLeanAuthModal);
+  dom.glAuthCloseBtn?.addEventListener("click", () => {
+    dom.glAuthModal?.classList.add("hidden");
+    if ([dom.autopilotDrawer, dom.paperDrawer, dom.dagDrawer, dom.explorerDrawer, dom.settingsModal, dom.publishModal, dom.trustModal, dom.exportModal, dom.bridgeModal].every((e) => !e || e.classList.contains("hidden"))) {
+      dom.backdrop.classList.add("hidden");
+    }
+  });
+  dom.glLoginForm?.addEventListener("submit", handleGigaLeanLoginSubmit);
+  dom.glLogoutBtn?.addEventListener("click", handleGigaLeanLogout);
 
   initAutopilot({
     dom,
@@ -3137,6 +3336,7 @@ async function bootstrap() {
   if (state.localBridge.enabled && state.localBridge.token) {
     testBridgeConnection({ silent: true });
   }
+  restoreGigaLeanSession();
 
   // Periodically refresh live GigaLean corpus counts in visible tabs
   setInterval(async () => {

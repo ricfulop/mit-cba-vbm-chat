@@ -43,6 +43,7 @@ from .models import (
     AutopilotVerifyMode,
     AutopilotWorkPoint,
     GigaLeanHit,
+    GigaLeanProfile,
     LeverAction,
     ModelId,
     PromotionRecord,
@@ -77,6 +78,9 @@ class _ActiveJobHandle:
     max_work_tokens: int = 250_000
     enable_t4_synthesis: bool = True
     auto_publish_gigalean: bool = False
+    owner_handle: str = ""
+    owner_display_name: str = ""
+    owner_affiliation: str = ""
     status: AutopilotStatus = AutopilotStatus.RUNNING
     created_at: float = field(default_factory=time.time)
     winner_label: str | None = None
@@ -156,6 +160,9 @@ def _serialize_run_state(
     t4_falsified_count: int = 0,
     promoted_count: int = 0,
     winner_label: str | None = None,
+    owner_handle: str = "",
+    owner_display_name: str = "",
+    owner_affiliation: str = "",
 ) -> dict[str, Any]:
     return {
         "run_id": run.run_id,
@@ -173,6 +180,9 @@ def _serialize_run_state(
         "t4_falsified_count": t4_falsified_count,
         "promoted_count": promoted_count,
         "winner_label": winner_label,
+        "owner_handle": owner_handle,
+        "owner_display_name": owner_display_name,
+        "owner_affiliation": owner_affiliation,
     }
 
 
@@ -237,6 +247,8 @@ class JobRunner:
             max_work_tokens=row["max_work_tokens"],
             enable_t4_synthesis=row["enable_t4_synthesis"],
             auto_publish_gigalean=row["auto_publish_gigalean"],
+            owner_handle=str(row.get("owner_handle") or state.get("owner_handle") or ""),
+            owner_display_name=str(state.get("owner_display_name") or ""),
             total_effective_work_w=sum(t.effective_work_w for t in teams),
             total_verified_blocks=sum(t.verified_count for t in teams),
             t4_passed_count=int(state.get("t4_passed_count", 0)),
@@ -257,6 +269,9 @@ class JobRunner:
             t4_falsified_count=handle.t4_falsified_count,
             promoted_count=handle.promoted_count,
             winner_label=handle.winner_label,
+            owner_handle=handle.owner_handle,
+            owner_display_name=handle.owner_display_name,
+            owner_affiliation=handle.owner_affiliation,
         )
         self.job_store.upsert_job(
             run_id=handle.run_id,
@@ -271,6 +286,7 @@ class JobRunner:
             max_work_tokens=handle.max_work_tokens,
             enable_t4_synthesis=handle.enable_t4_synthesis,
             auto_publish_gigalean=handle.auto_publish_gigalean,
+            owner_handle=handle.owner_handle,
             state=state,
             created_at=handle.created_at,
         )
@@ -291,8 +307,21 @@ class JobRunner:
                 q.put_nowait(_SUBSCRIBER_SENTINEL)
         handle.subscribers.clear()
 
-    async def list_jobs(self, limit: int = 50) -> list[AutopilotJobSummary]:
-        rows = await asyncio.to_thread(self.job_store.list_jobs, limit)
+    @staticmethod
+    def _check_owner(row: dict[str, Any], caller_handle: str | None) -> None:
+        owner = str(row.get("owner_handle") or "").strip().lstrip("@").lower()
+        if not owner:
+            return
+        caller = (caller_handle or "").strip().lstrip("@").lower()
+        if caller != owner:
+            raise PermissionError(
+                f"This job belongs to @{owner}; sign in as @{owner} to modify it."
+            )
+
+    async def list_jobs(
+        self, limit: int = 50, owner_handle: str | None = None
+    ) -> list[AutopilotJobSummary]:
+        rows = await asyncio.to_thread(self.job_store.list_jobs, limit, owner_handle)
         return [self._summary_from_row(r) for r in rows]
 
     async def get_job(self, run_id: str) -> AutopilotJobDetail | None:
@@ -311,16 +340,14 @@ class JobRunner:
         proms = [PromotionRecord.model_validate(p) for p in await asyncio.to_thread(self.job_store.list_promotions, run_id)]
         return AutopilotJobDetail(**summary.model_dump(), events=events, work_points=wps, promotions=proms)
 
-    async def list_promotions(self, run_id: str) -> list[PromotionRecord]:
-        rows = await asyncio.to_thread(self.job_store.list_promotions, run_id)
-        return [PromotionRecord.model_validate(r) for r in rows]
-
     async def start_job(
         self,
         req: AutopilotJobCreateRequest,
         api_keys: ApiKeys,
         *,
         gigalean_key: str | None = None,
+        owner: GigaLeanProfile | None = None,
+        gigalean_token: str | None = None,
     ) -> AutopilotJobSummary:
         challenge_base = AUTOPILOT_CHALLENGES.get(req.challenge_id)
         if challenge_base is None:
@@ -462,6 +489,9 @@ class JobRunner:
             max_work_tokens=req.max_work_tokens,
             enable_t4_synthesis=req.enable_t4_synthesis,
             auto_publish_gigalean=req.auto_publish_gigalean,
+            owner_handle=(owner.handle.strip().lstrip("@").lower() if owner else ""),
+            owner_display_name=(owner.display_name if owner else ""),
+            owner_affiliation=(owner.affiliation if owner else ""),
             status=AutopilotStatus.RUNNING,
             created_at=now,
             run_state=run_state,
@@ -471,7 +501,13 @@ class JobRunner:
         await asyncio.to_thread(self._persist_handle, handle)
 
         handle.task = asyncio.create_task(
-            self._run_job_loop(handle, api_keys=api_keys, gigalean_key=gigalean_key, initial_review=False)
+            self._run_job_loop(
+                handle,
+                api_keys=api_keys,
+                gigalean_key=gigalean_key,
+                gigalean_token=gigalean_token,
+                initial_review=False,
+            )
         )
         row = await asyncio.to_thread(self.job_store.get_job, run_id)
         assert row is not None
@@ -484,6 +520,8 @@ class JobRunner:
         api_keys: ApiKeys,
         *,
         gigalean_key: str | None = None,
+        caller_handle: str | None = None,
+        gigalean_token: str | None = None,
     ) -> AutopilotJobSummary:
         existing_handle = self._handles.get(run_id)
         if existing_handle is not None and existing_handle.task is not None and not existing_handle.task.done():
@@ -492,6 +530,7 @@ class JobRunner:
         row = await asyncio.to_thread(self.job_store.get_job, run_id)
         if row is None:
             raise KeyError(f"Unknown job: {run_id}")
+        self._check_owner(row, caller_handle)
         run_state = _deserialize_run_state(row["state"])
         v_mode = req.verification_mode or run_state.verification_mode
         if v_mode == AutopilotVerifyMode.VERIFY:
@@ -557,6 +596,9 @@ class JobRunner:
             max_work_tokens=new_max_w,
             enable_t4_synthesis=row["enable_t4_synthesis"],
             auto_publish_gigalean=auto_pub,
+            owner_handle=str(row.get("owner_handle") or state.get("owner_handle") or ""),
+            owner_display_name=str(state.get("owner_display_name") or ""),
+            owner_affiliation=str(state.get("owner_affiliation") or ""),
             status=AutopilotStatus.RUNNING,
             created_at=row["created_at"],
             t4_passed_count=int(state.get("t4_passed_count", 0)),
@@ -574,6 +616,7 @@ class JobRunner:
                 handle,
                 api_keys=api_keys,
                 gigalean_key=gigalean_key,
+                gigalean_token=gigalean_token,
                 initial_review=req.force_outside_review,
             )
         )
@@ -581,11 +624,14 @@ class JobRunner:
         assert refreshed is not None
         return self._summary_from_row(refreshed)
 
-    async def steer_job(self, run_id: str, req: AutopilotJobSteerRequest) -> AutopilotJobSummary:
+    async def steer_job(
+        self, run_id: str, req: AutopilotJobSteerRequest, *, caller_handle: str | None = None
+    ) -> AutopilotJobSummary:
         handle = self._handles.get(run_id)
         row = await asyncio.to_thread(self.job_store.get_job, run_id)
         if row is None:
             raise KeyError(f"Unknown job: {run_id}")
+        self._check_owner(row, caller_handle)
         run_state = handle.run_state if handle and handle.run_state else _deserialize_run_state(row["state"])
         note = req.steering_note.strip()
         sg_title = req.add_subgoal_title.strip()
@@ -630,6 +676,9 @@ class JobRunner:
                 t4_falsified_count=int(row["state"].get("t4_falsified_count", 0)),
                 promoted_count=int(row["state"].get("promoted_count", 0)),
                 winner_label=row["state"].get("winner_label"),
+                owner_handle=str(row.get("owner_handle") or row["state"].get("owner_handle") or ""),
+                owner_display_name=str(row["state"].get("owner_display_name") or ""),
+                owner_affiliation=str(row["state"].get("owner_affiliation") or ""),
             )
             await asyncio.to_thread(
                 self.job_store.upsert_job,
@@ -645,6 +694,7 @@ class JobRunner:
                 max_work_tokens=row["max_work_tokens"],
                 enable_t4_synthesis=row["enable_t4_synthesis"],
                 auto_publish_gigalean=row["auto_publish_gigalean"],
+                owner_handle=str(row.get("owner_handle") or ""),
                 state=state,
                 created_at=row["created_at"],
             )
@@ -652,40 +702,49 @@ class JobRunner:
         assert refreshed is not None
         return self._summary_from_row(refreshed)
 
-    async def pause_job(self, run_id: str) -> AutopilotJobSummary:
+    async def pause_job(
+        self, run_id: str, *, caller_handle: str | None = None
+    ) -> AutopilotJobSummary:
+        row = await asyncio.to_thread(self.job_store.get_job, run_id)
+        if row is None:
+            raise KeyError(f"Unknown job: {run_id}")
+        self._check_owner(row, caller_handle)
         handle = self._handles.get(run_id)
         if handle is not None and handle.task is not None and not handle.task.done():
             handle.pause_requested = True
             handle.status = AutopilotStatus.PAUSED
             await asyncio.to_thread(self._persist_handle, handle)
-        else:
-            row = await asyncio.to_thread(self.job_store.get_job, run_id)
-            if row is None:
-                raise KeyError(f"Unknown job: {run_id}")
-            if row["status"] == "running":
-                await asyncio.to_thread(
-                    self.job_store.upsert_job,
-                    run_id=run_id,
-                    challenge_id=row["challenge_id"],
-                    title=row["title"],
-                    problem=row["problem"],
-                    mode=row["mode"],
-                    verification_mode=row["verification_mode"],
-                    status="paused",
-                    max_hours=row["max_hours"],
-                    max_rounds=row["max_rounds"],
-                    max_work_tokens=row["max_work_tokens"],
-                    enable_t4_synthesis=row["enable_t4_synthesis"],
-                    auto_publish_gigalean=row["auto_publish_gigalean"],
-                    state=row["state"],
-                    created_at=row["created_at"],
-                )
+        elif row["status"] == "running":
+            await asyncio.to_thread(
+                self.job_store.upsert_job,
+                run_id=run_id,
+                challenge_id=row["challenge_id"],
+                title=row["title"],
+                problem=row["problem"],
+                mode=row["mode"],
+                verification_mode=row["verification_mode"],
+                status="paused",
+                max_hours=row["max_hours"],
+                max_rounds=row["max_rounds"],
+                max_work_tokens=row["max_work_tokens"],
+                enable_t4_synthesis=row["enable_t4_synthesis"],
+                auto_publish_gigalean=row["auto_publish_gigalean"],
+                owner_handle=str(row.get("owner_handle") or ""),
+                state=row["state"],
+                created_at=row["created_at"],
+            )
         refreshed = await asyncio.to_thread(self.job_store.get_job, run_id)
         if refreshed is None:
             raise KeyError(f"Unknown job: {run_id}")
         return self._summary_from_row(refreshed)
 
-    async def stop_job(self, run_id: str) -> AutopilotJobSummary:
+    async def stop_job(
+        self, run_id: str, *, caller_handle: str | None = None
+    ) -> AutopilotJobSummary:
+        row = await asyncio.to_thread(self.job_store.get_job, run_id)
+        if row is None:
+            raise KeyError(f"Unknown job: {run_id}")
+        self._check_owner(row, caller_handle)
         handle = self._handles.get(run_id)
         if handle is not None and handle.task is not None and not handle.task.done():
             handle.stop_requested = True
@@ -693,9 +752,6 @@ class JobRunner:
             with suppress(BaseException):
                 await handle.task
         else:
-            row = await asyncio.to_thread(self.job_store.get_job, run_id)
-            if row is None:
-                raise KeyError(f"Unknown job: {run_id}")
             await asyncio.to_thread(
                 self.job_store.upsert_job,
                 run_id=run_id,
@@ -710,6 +766,7 @@ class JobRunner:
                 max_work_tokens=row["max_work_tokens"],
                 enable_t4_synthesis=row["enable_t4_synthesis"],
                 auto_publish_gigalean=row["auto_publish_gigalean"],
+                owner_handle=str(row.get("owner_handle") or ""),
                 state=row["state"],
                 created_at=row["created_at"],
             )
@@ -726,20 +783,38 @@ class JobRunner:
         return [PromotionRecord.model_validate(r) for r in recs]
 
     async def promote_job(
-        self, run_id: str, *, gigalean_key: str | None = None
+        self,
+        run_id: str,
+        *,
+        gigalean_key: str | None = None,
+        caller_handle: str | None = None,
+        gigalean_token: str | None = None,
     ) -> list[PromotionRecord]:
         from .promotion import is_promoted_status
 
         row = await asyncio.to_thread(self.job_store.get_job, run_id)
         if row is None:
             raise KeyError(f"Unknown job: {run_id}")
+        self._check_owner(row, caller_handle)
         handle = self._handles.get(run_id)
         if handle is not None and handle.run_state is not None:
             run = handle.run_state
+            o_handle = handle.owner_handle
+            o_name = handle.owner_display_name
+            o_affil = handle.owner_affiliation
         else:
             run = _deserialize_run_state(row["state"])
+            o_handle = str(row.get("owner_handle") or row["state"].get("owner_handle") or "")
+            o_name = str(row["state"].get("owner_display_name") or "")
+            o_affil = str(row["state"].get("owner_affiliation") or "")
         records = await self.engine._auto_promote_run(
-            run, self.job_store, gigalean_key=gigalean_key
+            run,
+            self.job_store,
+            gigalean_key=gigalean_key,
+            owner_handle=o_handle,
+            owner_display_name=o_name,
+            owner_affiliation=o_affil,
+            auth_token=gigalean_token,
         )
         all_recs = await asyncio.to_thread(self.job_store.list_promotions, run_id)
         promoted_total = sum(1 for r in all_recs if is_promoted_status(str(r.get("status", ""))))
@@ -763,6 +838,7 @@ class JobRunner:
                 max_work_tokens=row["max_work_tokens"],
                 enable_t4_synthesis=row["enable_t4_synthesis"],
                 auto_publish_gigalean=row["auto_publish_gigalean"],
+                owner_handle=str(row.get("owner_handle") or ""),
                 state=state,
                 created_at=row["created_at"],
             )
@@ -847,6 +923,7 @@ class JobRunner:
         *,
         api_keys: ApiKeys,
         gigalean_key: str | None,
+        gigalean_token: str | None = None,
         initial_review: bool,
     ) -> None:
         assert handle.run_state is not None
@@ -1022,7 +1099,14 @@ class JobRunner:
 
                 if handle.auto_publish_gigalean and callable(promote_fn):
                     await promote_fn(
-                        run, self.job_store, gigalean_key=gigalean_key, emit_event=emit_event,
+                        run,
+                        self.job_store,
+                        gigalean_key=gigalean_key,
+                        owner_handle=handle.owner_handle,
+                        owner_display_name=handle.owner_display_name,
+                        owner_affiliation=handle.owner_affiliation,
+                        auth_token=gigalean_token,
+                        emit_event=emit_event,
                     )
                     # Refresh GigaLean search hits so newly published lemmas feed the next wave.
                     fresh_hits = await self.engine._search_gigalean(
@@ -1036,7 +1120,14 @@ class JobRunner:
             # Final promotion pass on completion if enabled.
             if handle.auto_publish_gigalean and callable(promote_fn) and not handle.stop_requested:
                 await promote_fn(
-                    run, self.job_store, gigalean_key=gigalean_key, emit_event=emit_event,
+                    run,
+                    self.job_store,
+                    gigalean_key=gigalean_key,
+                    owner_handle=handle.owner_handle,
+                    owner_display_name=handle.owner_display_name,
+                    owner_affiliation=handle.owner_affiliation,
+                    auth_token=gigalean_token,
+                    emit_event=emit_event,
                 )
 
             run.elapsed_offset_ms = round(base_elapsed + (time.perf_counter() - t0) * 1000.0, 1)

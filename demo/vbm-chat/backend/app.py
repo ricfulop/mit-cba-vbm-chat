@@ -41,6 +41,10 @@ from .models import (
     T4ScreenResult,
     ChatRequest,
     DagSnapshot,
+    GigaLeanAuthResponse,
+    GigaLeanLoginRequest,
+    GigaLeanLogoutResponse,
+    GigaLeanProfile,
     GigaLeanPublishRequest,
     GigaLeanPublishResponse,
     GigaLeanSearchResponse,
@@ -600,18 +604,118 @@ def create_app(
         keys = _api_keys(request)
         return _sse_response(lambda: autopilot.stream_explain(req, keys), "autopilot explain")
 
+    # ------------------------------------------------------------------ GigaLean Researcher Auth & Profiles
+    def _bearer_token(request: Request) -> str | None:
+        auth = (request.headers.get("authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            tok = auth[7:].strip()
+            if tok:
+                return tok
+        alt = (request.headers.get("x-gigalean-session") or "").strip()
+        return alt or None
+
+    async def _resolve_gigalean_user(request: Request) -> tuple[str | None, GigaLeanProfile | None]:
+        token = _bearer_token(request)
+        if not token:
+            return None, None
+        try:
+            ok, profile, _has_key, _can_create = await gigalean.auth_me(token)
+        except (GigaLeanOffline, GigaLeanBridgeError):
+            return None, None
+        if not ok or profile is None:
+            return None, None
+        return token, profile
+
+    @app.post("/api/gigalean/auth/login", response_model=GigaLeanAuthResponse)
+    async def gigalean_auth_login(req: GigaLeanLoginRequest, request: Request) -> GigaLeanAuthResponse:
+        _rate_limit(request)
+        try:
+            token, profile, has_key, can_create = await gigalean.auth_login(
+                handle=req.handle, login_key=req.login_key
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except GigaLeanOffline as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except GigaLeanBridgeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return GigaLeanAuthResponse(
+            ok=True,
+            authenticated=True,
+            session_token=token,
+            profile=profile,
+            has_login_key=has_key,
+            can_create_login_key=can_create,
+        )
+
+    @app.get("/api/gigalean/auth/me", response_model=GigaLeanAuthResponse)
+    async def gigalean_auth_me(request: Request) -> GigaLeanAuthResponse:
+        token = _bearer_token(request)
+        if not token:
+            return GigaLeanAuthResponse(ok=True, authenticated=False)
+        try:
+            ok, profile, has_key, can_create = await gigalean.auth_me(token)
+        except (GigaLeanOffline, GigaLeanBridgeError):
+            return GigaLeanAuthResponse(ok=True, authenticated=False)
+        if not ok or profile is None:
+            return GigaLeanAuthResponse(ok=True, authenticated=False)
+        return GigaLeanAuthResponse(
+            ok=True,
+            authenticated=True,
+            profile=profile,
+            has_login_key=has_key,
+            can_create_login_key=can_create,
+        )
+
+    @app.post("/api/gigalean/auth/logout", response_model=GigaLeanLogoutResponse)
+    async def gigalean_auth_logout(request: Request) -> GigaLeanLogoutResponse:
+        token = _bearer_token(request)
+        if not token:
+            return GigaLeanLogoutResponse(ok=True, revoked=False)
+        revoked = await gigalean.auth_logout(token)
+        return GigaLeanLogoutResponse(ok=True, revoked=revoked)
+
+    @app.get("/api/gigalean/profiles/{handle}", response_model=GigaLeanProfile)
+    async def gigalean_get_profile(handle: str) -> GigaLeanProfile:
+        try:
+            profile = await gigalean.get_profile(handle)
+        except GigaLeanOffline as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except GigaLeanBridgeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if profile is None:
+            raise HTTPException(status_code=404, detail=f"Unknown GigaLean researcher: {handle}")
+        return profile
+
     # ------------------------------------------------------------------ Durable Background Jobs (Phase 1)
     @app.get("/api/autopilot/jobs", response_model=list[AutopilotJobSummary])
-    async def list_autopilot_jobs(limit: int = Query(50, ge=1, le=200)) -> list[AutopilotJobSummary]:
-        return await job_runner.list_jobs(limit=limit)
+    async def list_autopilot_jobs(
+        request: Request,
+        limit: int = Query(50, ge=1, le=200),
+        owner: str | None = Query(None),
+    ) -> list[AutopilotJobSummary]:
+        owner_filter: str | None = None
+        if owner:
+            norm = owner.strip().lstrip("@").lower()
+            if norm == "me":
+                _tok, profile = await _resolve_gigalean_user(request)
+                if profile is None:
+                    return []
+                owner_filter = profile.handle
+            else:
+                owner_filter = norm
+        return await job_runner.list_jobs(limit=limit, owner_handle=owner_filter)
 
     @app.post("/api/autopilot/jobs", response_model=AutopilotJobSummary)
     async def create_autopilot_job(req: AutopilotJobCreateRequest, request: Request) -> AutopilotJobSummary:
         _rate_limit(request)
         keys = _api_keys(request)
         gl_key = request.headers.get("x-gigalean-key") or settings.gigalean_key
+        gl_token, profile = await _resolve_gigalean_user(request)
         try:
-            return await job_runner.start_job(req, keys, gigalean_key=gl_key)
+            return await job_runner.start_job(
+                req, keys, gigalean_key=gl_key, owner=profile, gigalean_token=gl_token
+            )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except RuntimeError as exc:
@@ -635,9 +739,14 @@ def create_app(
         )
 
     @app.post("/api/autopilot/jobs/{run_id}/pause", response_model=AutopilotJobSummary)
-    async def pause_autopilot_job(run_id: str) -> AutopilotJobSummary:
+    async def pause_autopilot_job(run_id: str, request: Request) -> AutopilotJobSummary:
+        _tok, profile = await _resolve_gigalean_user(request)
         try:
-            return await job_runner.pause_job(run_id)
+            return await job_runner.pause_job(
+                run_id, caller_handle=profile.handle if profile else None
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -648,24 +757,46 @@ def create_app(
         _rate_limit(request)
         keys = _api_keys(request)
         gl_key = request.headers.get("x-gigalean-key") or settings.gigalean_key
+        gl_token, profile = await _resolve_gigalean_user(request)
         try:
-            return await job_runner.resume_job(run_id, req, keys, gigalean_key=gl_key)
+            return await job_runner.resume_job(
+                run_id,
+                req,
+                keys,
+                gigalean_key=gl_key,
+                caller_handle=profile.handle if profile else None,
+                gigalean_token=gl_token,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/autopilot/jobs/{run_id}/steer", response_model=AutopilotJobSummary)
-    async def steer_autopilot_job(run_id: str, req: AutopilotJobSteerRequest) -> AutopilotJobSummary:
+    async def steer_autopilot_job(
+        run_id: str, req: AutopilotJobSteerRequest, request: Request
+    ) -> AutopilotJobSummary:
+        _tok, profile = await _resolve_gigalean_user(request)
         try:
-            return await job_runner.steer_job(run_id, req)
+            return await job_runner.steer_job(
+                run_id, req, caller_handle=profile.handle if profile else None
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.post("/api/autopilot/jobs/{run_id}/stop", response_model=AutopilotJobSummary)
-    async def stop_autopilot_job(run_id: str) -> AutopilotJobSummary:
+    async def stop_autopilot_job(run_id: str, request: Request) -> AutopilotJobSummary:
+        _tok, profile = await _resolve_gigalean_user(request)
         try:
-            return await job_runner.stop_job(run_id)
+            return await job_runner.stop_job(
+                run_id, caller_handle=profile.handle if profile else None
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -680,8 +811,16 @@ def create_app(
     async def promote_autopilot_job(run_id: str, request: Request) -> list[PromotionRecord]:
         _rate_limit(request)
         gl_key = request.headers.get("x-gigalean-key") or settings.gigalean_key
+        gl_token, profile = await _resolve_gigalean_user(request)
         try:
-            return await job_runner.promote_job(run_id, gigalean_key=gl_key)
+            return await job_runner.promote_job(
+                run_id,
+                gigalean_key=gl_key,
+                caller_handle=profile.handle if profile else None,
+                gigalean_token=gl_token,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -708,11 +847,18 @@ def create_app(
             f"- {n.const_name} (olean={n.olean_sha256[:12]}, model={n.proved_by_model or 'kernel'})"
             for n in active_nodes[:20]
         ]
+        gl_token, profile = await _resolve_gigalean_user(request)
+        researcher_line = (
+            f"\nResearcher: @{profile.handle} ({profile.profile_url})"
+            if profile is not None
+            else ""
+        )
         notes = (
             f"{body.notes.strip()}\n\n"
             f"VBM scope_sha256: {dag.scope_sha256}\n"
             f"Active T0 blocks: {dag.active_count}\n"
             + "\n".join(receipt_lines)
+            + researcher_line
         ).strip()
         try:
             sub_resp = await gigalean.submit_proof(
@@ -723,6 +869,8 @@ def create_app(
                 domain=body.domain,
                 notes=notes,
                 license_name=body.license,
+                auth_token=gl_token,
+                handle=profile.handle if profile else None,
             )
         except GigaLeanOffline as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -743,6 +891,8 @@ def create_app(
                     dependencies=[],
                     block_id=f"vbm-{dag.scope_sha256[:16]}" if dag.scope_sha256 else "",
                     gigalean_key=gl_key,
+                    auth_token=gl_token,
+                    handle=profile.handle if profile else None,
                 )
                 vbm_block_id = str(vbm_resp.get("block_id") or "")
                 raw_rcpt = vbm_resp.get("t0_receipt")

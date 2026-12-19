@@ -17,7 +17,7 @@
   <script defer src="/static/vendor/katex/contrib/copy-tex.min.js"></script>
 
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230b0d10'/%3E%3Cpath d='M4 6l8 13 8-13' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M8.5 6L12 11.5 15.5 6' fill='none' stroke='%2310b981' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=20261219e">
+  <link rel="stylesheet" href="/static/styles.css?v=20261219f">
 </head>
 <body>
   <div class="app-shell">
@@ -101,6 +101,11 @@
           <svg id="theme-icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
           </svg>
+        </button>
+
+        <button id="gl-profile-btn" class="icon-btn icon-btn--labeled gl-profile-btn" type="button" title="Sign in with your GigaLean @handle profile">
+          <img id="gl-profile-avatar" class="gl-avatar hidden" alt="">
+          <span id="gl-profile-label">Sign in</span>
         </button>
 
         <button id="settings-btn" class="icon-btn" type="button" aria-label="Settings" title="Model keys &amp; server settings">
@@ -424,7 +429,13 @@
       <details id="ap-jobs-panel" class="ap-jobs-panel">
         <summary class="ap-jobs-summary">
           <span class="ap-jobs-title">Durable Research Jobs <span id="ap-jobs-count" class="badge badge--neutral">0</span></span>
-          <button type="button" id="ap-jobs-refresh-btn" class="ghost-btn btn-sm">Refresh</button>
+          <div class="ap-jobs-summary-actions">
+            <label class="checkbox-control ap-chk hidden" id="ap-jobs-mine-wrap">
+              <input type="checkbox" id="ap-jobs-mine-toggle">
+              <span>My Jobs</span>
+            </label>
+            <button type="button" id="ap-jobs-refresh-btn" class="ghost-btn btn-sm">Refresh</button>
+          </div>
         </summary>
         <div id="ap-jobs-list" class="ap-jobs-list">
           <div class="dag-empty">No durable background jobs yet.</div>
@@ -882,6 +893,7 @@
       </div>
       <form id="publish-form" class="modal-body">
         <div id="pub-session-meta" class="pub-meta mono">Session: —</div>
+        <div id="pub-gl-attr" class="pub-gl-attr hidden"></div>
         <div class="form-grid-2">
           <div class="form-row">
             <label class="field-label" for="pub-title">Submission Title</label>
@@ -1025,9 +1037,61 @@ cd demo/vbm-chat &amp;&amp; VBM_CHAT_ALLOW_LOCAL_CLI=1 VBM_CHAT_LEAN_WORKERS=4 u
     </div>
   </div>
 
+  <!-- Stacked Modal: Sign in with GigaLean Profile -->
+  <div id="gl-auth-modal" class="modal modal--top hidden" role="dialog" aria-modal="true" aria-labelledby="gl-auth-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="gl-auth-modal-title" class="drawer-title">GigaLean Profile</h2>
+          <p class="drawer-sub">Link your existing GigaLean <code>@handle</code> to own background jobs and attribute published proofs.</p>
+        </div>
+        <button id="gl-auth-close-btn" class="icon-btn" type="button" aria-label="Close GigaLean Profile modal">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="gl-auth-guest">
+          <form id="gl-login-form" autocomplete="off">
+            <div class="form-row">
+              <label class="field-label" for="gl-login-handle">GigaLean Handle</label>
+              <input id="gl-login-handle" class="text-input mono" type="text" required placeholder="@ricfulop">
+            </div>
+            <div class="form-row">
+              <label class="field-label" for="gl-login-key">Sign-in Key</label>
+              <input id="gl-login-key" class="text-input mono" type="password" required autocomplete="current-password" placeholder="Paste your GigaLean sign-in key">
+            </div>
+            <div id="gl-auth-status" class="gl-auth-status hidden"></div>
+            <div class="modal-footer">
+              <a class="mini-status gl-create-link" href="https://gigalean.org/" target="_blank" rel="noopener">Create profile or key on gigalean.org ↗</a>
+              <button id="gl-login-submit" class="primary-btn" type="submit">Sign in</button>
+            </div>
+          </form>
+        </div>
+        <div id="gl-auth-signed" class="hidden">
+          <div class="gl-profile-card">
+            <img id="gl-card-avatar" class="gl-card-avatar hidden" alt="">
+            <div class="gl-card-meta">
+              <div class="gl-card-name-row">
+                <strong id="gl-card-name" class="gl-card-name">—</strong>
+                <span id="gl-card-verified" class="gl-verified-badge hidden">verified</span>
+              </div>
+              <div id="gl-card-handle" class="mono gl-card-handle">@—</div>
+              <div id="gl-card-affiliation" class="gl-card-affiliation"></div>
+              <div id="gl-card-stats" class="mono gl-card-stats"></div>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <a id="gl-card-link" class="ghost-btn btn-sm" href="https://gigalean.org/" target="_blank" rel="noopener">View on gigalean.org ↗</a>
+            <button id="gl-logout-btn" class="stop-btn btn-sm" type="button">Sign out</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=20261219e"></script>
+  <script type="module" src="/static/app.js?v=20261219f"></script>
 </body>
 </html>

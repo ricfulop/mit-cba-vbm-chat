@@ -2,7 +2,7 @@
  * HTTP REST and SSE streaming client for VBM v8 + GigaLean backend.
  */
 
-function buildHeaders(apiKeys = {}, includeJson = false) {
+function buildHeaders(apiKeys = {}, includeJson = false, gigaleanToken = "") {
   const headers = {};
   if (includeJson) {
     headers["Content-Type"] = "application/json";
@@ -15,6 +15,9 @@ function buildHeaders(apiKeys = {}, includeJson = false) {
   }
   if (apiKeys.openai) {
     headers["X-OpenAI-Api-Key"] = apiKeys.openai;
+  }
+  if (gigaleanToken && gigaleanToken.trim()) {
+    headers.Authorization = `Bearer ${gigaleanToken.trim()}`;
   }
   return headers;
 }
@@ -111,10 +114,13 @@ export async function streamAutopilotExplain(payload, apiKeys, onEvent, signal) 
   await consumeSse(response, onEvent);
 }
 
-export function publishSessionToGigaLean(sessionId, payload, gigaleanKey = "") {
+export function publishSessionToGigaLean(sessionId, payload, gigaleanKey = "", authToken = "") {
   const headers = { "Content-Type": "application/json" };
   if (gigaleanKey && gigaleanKey.trim()) {
     headers["X-GigaLean-Key"] = gigaleanKey.trim();
+  }
+  if (authToken && authToken.trim()) {
+    headers.Authorization = `Bearer ${authToken.trim()}`;
   }
   return fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/publish-gigalean`, {
     method: "POST",
@@ -314,14 +320,47 @@ export function fetchShareSnapshot(shareId) {
   return fetchJson(`/api/shares/${encodeURIComponent(shareId)}`);
 }
 
-export function listAutopilotJobs(limit = 30) {
-  return fetchJson(`/api/autopilot/jobs?limit=${encodeURIComponent(limit)}`);
+export function gigaleanLogin(handle, loginKey) {
+  return fetchJson("/api/gigalean/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ handle, login_key: loginKey }),
+  });
 }
 
-export function createAutopilotJob(payload, apiKeys = {}) {
+export function gigaleanMe(token) {
+  return fetchJson("/api/gigalean/auth/me", {
+    method: "GET",
+    headers: token && token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {},
+  });
+}
+
+export function gigaleanLogout(token) {
+  return fetchJson("/api/gigalean/auth/logout", {
+    method: "POST",
+    headers: token && token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {},
+  });
+}
+
+export function fetchGigaLeanProfile(handle) {
+  return fetchJson(`/api/gigalean/profiles/${encodeURIComponent(handle)}`);
+}
+
+export function listAutopilotJobs(limit = 30, { owner = "", token = "" } = {}) {
+  const params = new URLSearchParams();
+  params.set("limit", String(limit));
+  if (owner && owner.trim()) {
+    params.set("owner", owner.trim());
+  }
+  return fetchJson(`/api/autopilot/jobs?${params.toString()}`, {
+    headers: token && token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {},
+  });
+}
+
+export function createAutopilotJob(payload, apiKeys = {}, token = "") {
   return fetchJson("/api/autopilot/jobs", {
     method: "POST",
-    headers: buildHeaders(apiKeys || {}, true),
+    headers: buildHeaders(apiKeys || {}, true, token),
     body: JSON.stringify(payload),
   });
 }
@@ -342,31 +381,33 @@ export async function streamAutopilotJobEvents(runId, afterSeq = 0, onEvent, sig
   await consumeSse(response, onEvent);
 }
 
-export function pauseAutopilotJob(runId) {
+export function pauseAutopilotJob(runId, token = "") {
   return fetchJson(`/api/autopilot/jobs/${encodeURIComponent(runId)}/pause`, {
     method: "POST",
+    headers: token && token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {},
   });
 }
 
-export function resumeAutopilotJob(runId, payload = {}, apiKeys = {}) {
+export function resumeAutopilotJob(runId, payload = {}, apiKeys = {}, token = "") {
   return fetchJson(`/api/autopilot/jobs/${encodeURIComponent(runId)}/resume`, {
     method: "POST",
-    headers: buildHeaders(apiKeys || {}, true),
+    headers: buildHeaders(apiKeys || {}, true, token),
     body: JSON.stringify(payload),
   });
 }
 
-export function steerAutopilotJob(runId, payload) {
+export function steerAutopilotJob(runId, payload, token = "") {
   return fetchJson(`/api/autopilot/jobs/${encodeURIComponent(runId)}/steer`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildHeaders({}, true, token),
     body: JSON.stringify(payload),
   });
 }
 
-export function stopAutopilotJob(runId) {
+export function stopAutopilotJob(runId, token = "") {
   return fetchJson(`/api/autopilot/jobs/${encodeURIComponent(runId)}/stop`, {
     method: "POST",
+    headers: token && token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {},
   });
 }
 
@@ -374,10 +415,10 @@ export function listJobPromotions(runId) {
   return fetchJson(`/api/autopilot/jobs/${encodeURIComponent(runId)}/promotions`);
 }
 
-export function promoteJob(runId, apiKeys = {}) {
+export function promoteJob(runId, apiKeys = {}, token = "") {
   return fetchJson(`/api/autopilot/jobs/${encodeURIComponent(runId)}/promote`, {
     method: "POST",
-    headers: buildHeaders(apiKeys || {}, false),
+    headers: buildHeaders(apiKeys || {}, false, token),
   });
 }
 

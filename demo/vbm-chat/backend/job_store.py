@@ -42,6 +42,7 @@ class JobStore:
                     max_work_tokens INTEGER NOT NULL,
                     enable_t4_synthesis INTEGER NOT NULL DEFAULT 1,
                     auto_publish_gigalean INTEGER NOT NULL DEFAULT 0,
+                    owner_handle TEXT NOT NULL DEFAULT '',
                     state_json TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS job_events (
@@ -73,6 +74,12 @@ class JobStore:
                 CREATE INDEX IF NOT EXISTS idx_jprom_sha ON job_promotions(statement_sha256);
                 """
             )
+            cols = {str(r["name"]) for r in self._conn.execute("PRAGMA table_info(jobs)").fetchall()}
+            if "owner_handle" not in cols:
+                self._conn.execute("ALTER TABLE jobs ADD COLUMN owner_handle TEXT NOT NULL DEFAULT ''")
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_jobs_owner ON jobs(owner_handle, updated_at DESC)"
+            )
             self._conn.commit()
 
     def close(self) -> None:
@@ -95,10 +102,12 @@ class JobStore:
         enable_t4_synthesis: bool,
         auto_publish_gigalean: bool,
         state: dict[str, Any],
+        owner_handle: str = "",
         created_at: float | None = None,
     ) -> None:
         now = time.time()
         c_at = created_at if created_at is not None else now
+        norm_owner = (owner_handle or "").strip().lstrip("@").lower()
         state_json = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
         with self._lock:
             self._conn.execute(
@@ -106,8 +115,8 @@ class JobStore:
                 INSERT INTO jobs (
                     run_id, challenge_id, title, problem, mode, verification_mode,
                     status, created_at, updated_at, max_hours, max_rounds, max_work_tokens,
-                    enable_t4_synthesis, auto_publish_gigalean, state_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    enable_t4_synthesis, auto_publish_gigalean, owner_handle, state_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(run_id) DO UPDATE SET
                     challenge_id = excluded.challenge_id,
                     title = excluded.title,
@@ -121,6 +130,7 @@ class JobStore:
                     max_work_tokens = excluded.max_work_tokens,
                     enable_t4_synthesis = excluded.enable_t4_synthesis,
                     auto_publish_gigalean = excluded.auto_publish_gigalean,
+                    owner_handle = excluded.owner_handle,
                     state_json = excluded.state_json
                 """,
                 (
@@ -138,6 +148,7 @@ class JobStore:
                     int(max_work_tokens),
                     1 if enable_t4_synthesis else 0,
                     1 if auto_publish_gigalean else 0,
+                    norm_owner,
                     state_json,
                 ),
             )
@@ -159,6 +170,7 @@ class JobStore:
             "max_work_tokens": int(row["max_work_tokens"]),
             "enable_t4_synthesis": bool(row["enable_t4_synthesis"]),
             "auto_publish_gigalean": bool(row["auto_publish_gigalean"]),
+            "owner_handle": str(row["owner_handle"] or ""),
             "state": json.loads(row["state_json"]),
         }
 
@@ -167,12 +179,19 @@ class JobStore:
             row = self._conn.execute("SELECT * FROM jobs WHERE run_id = ?", (run_id,)).fetchone()
             return self._row_to_job(row) if row is not None else None
 
-    def list_jobs(self, limit: int = 50) -> list[dict[str, Any]]:
+    def list_jobs(self, limit: int = 50, owner_handle: str | None = None) -> list[dict[str, Any]]:
         safe_limit = max(1, min(int(limit), 200))
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM jobs ORDER BY updated_at DESC LIMIT ?", (safe_limit,)
-            ).fetchall()
+            if owner_handle is not None:
+                norm = owner_handle.strip().lstrip("@").lower()
+                rows = self._conn.execute(
+                    "SELECT * FROM jobs WHERE owner_handle = ? ORDER BY updated_at DESC LIMIT ?",
+                    (norm, safe_limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM jobs ORDER BY updated_at DESC LIMIT ?", (safe_limit,)
+                ).fetchall()
             return [self._row_to_job(r) for r in rows]
 
     def append_event(self, run_id: str, seq: int, event_name: str, payload: dict[str, Any]) -> None:

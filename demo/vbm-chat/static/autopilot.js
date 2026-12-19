@@ -15,14 +15,14 @@ import {
   streamAutopilotExplain,
   streamAutopilotJobEvents,
   verifyClaim,
-} from "./api.js?v=20261219e";
+} from "./api.js?v=20261219f";
 import {
   escapeHtml,
   formatCompactNumber,
   formatMs,
   renderInlineRichSafe,
   renderRichContent,
-} from "./render.js?v=20261219e";
+} from "./render.js?v=20261219f";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const TEAM_COLORS = [
@@ -841,15 +841,33 @@ function buildRunPayload() {
   };
 }
 
+export function syncAutopilotAuthUI() {
+  const signedIn = Boolean(ap.state?.gigaleanSession?.token && ap.state?.gigaleanSession?.profile?.handle);
+  ap.dom?.apJobsMineWrap?.classList.toggle("hidden", !signedIn);
+  if (!signedIn && ap.dom?.apJobsMineToggle) {
+    ap.dom.apJobsMineToggle.checked = false;
+  }
+}
+
+export function refreshAutopilotJobs() {
+  syncAutopilotAuthUI();
+  return refreshJobsList();
+}
+
 async function refreshJobsList() {
   const listEl = ap.dom?.apJobsList;
   const countEl = ap.dom?.apJobsCount;
   if (!listEl) return;
+  syncAutopilotAuthUI();
+  const glToken = ap.state?.gigaleanSession?.token || "";
+  const mineOnly = Boolean(glToken && ap.dom?.apJobsMineToggle?.checked);
   try {
-    const jobs = await listAutopilotJobs(25);
+    const jobs = await listAutopilotJobs(25, { owner: mineOnly ? "me" : "", token: glToken });
     if (countEl) countEl.textContent = String(jobs.length);
     if (!jobs.length) {
-      listEl.innerHTML = '<div class="dag-empty">No durable background jobs yet.</div>';
+      listEl.innerHTML = mineOnly
+        ? '<div class="dag-empty">No durable background jobs owned by your GigaLean profile yet.</div>'
+        : '<div class="dag-empty">No durable background jobs yet.</div>';
       return;
     }
     listEl.innerHTML = jobs
@@ -862,6 +880,9 @@ async function refreshJobsList() {
         const canResume = status === "paused" || status === "budget_exhausted" || status === "stopped";
         const canStop = status === "running" || status === "paused";
         const shortId = escapeHtml(String(j.run_id || "").slice(0, 12));
+        const ownerTag = j.owner_handle
+          ? `<span class="ap-job-owner mono">@${escapeHtml(j.owner_handle)}</span>`
+          : "";
         return `
           <div class="ap-job-row" data-job-id="${escapeHtml(j.run_id)}">
             <div class="ap-job-main">
@@ -869,6 +890,7 @@ async function refreshJobsList() {
                 <strong class="ap-job-title">${escapeHtml(j.title || j.challenge_id)}</strong>
                 <span class="${statusCls}">${escapeHtml(status)}</span>
                 <span class="ap-badge ap-badge--neutral mono">${escapeHtml(j.verification_mode || "verify")}</span>
+                ${ownerTag}
                 <span class="mono ap-ev-ms">${shortId}</span>
               </div>
               <div class="ap-job-meta mono">
@@ -957,7 +979,8 @@ async function startBackgroundJob() {
   };
   try {
     if (ap.dom.apBgStartBtn) ap.dom.apBgStartBtn.disabled = true;
-    const job = await createAutopilotJob(payload, ap.state.apiKeys);
+    const glToken = ap.state?.gigaleanSession?.token || "";
+    const job = await createAutopilotJob(payload, ap.state.apiKeys, glToken);
     if (ap.dom.apJobsPanel) ap.dom.apJobsPanel.open = true;
     ap.callbacks.showToast(`Started durable job ${String(job.run_id || "").slice(0, 12)}`, "success");
     await refreshJobsList();
@@ -971,6 +994,7 @@ async function startBackgroundJob() {
 
 async function handleJobAction(action, runId, btn) {
   if (!runId) return;
+  const glToken = ap.state?.gigaleanSession?.token || "";
   try {
     if (action === "attach") {
       await attachJob(runId);
@@ -978,16 +1002,16 @@ async function handleJobAction(action, runId, btn) {
     }
     if (btn) btn.disabled = true;
     if (action === "pause") {
-      await pauseAutopilotJob(runId);
+      await pauseAutopilotJob(runId, glToken);
       ap.callbacks.showToast("Pause requested", "success");
       await refreshJobsList();
     } else if (action === "resume") {
-      await resumeAutopilotJob(runId, {}, ap.state.apiKeys);
+      await resumeAutopilotJob(runId, {}, ap.state.apiKeys, glToken);
       ap.callbacks.showToast("Job resumed", "success");
       await refreshJobsList();
       attachJob(runId);
     } else if (action === "promote") {
-      const recs = await promoteJob(runId, ap.state.apiKeys);
+      const recs = await promoteJob(runId, ap.state.apiKeys, glToken);
       const count = Array.isArray(recs) ? recs.length : 0;
       ap.callbacks.showToast(
         count ? `Processed ${count} promotion candidate(s)` : "No new qualifying T0 blocks to promote",
@@ -995,7 +1019,7 @@ async function handleJobAction(action, runId, btn) {
       );
       await refreshJobsList();
     } else if (action === "stop") {
-      await stopAutopilotJob(runId);
+      await stopAutopilotJob(runId, glToken);
       ap.callbacks.showToast("Job stopped", "warn");
       await refreshJobsList();
     }
@@ -1243,6 +1267,13 @@ export function initAutopilot({ dom, state, callbacks }) {
   dom.apBgStartBtn?.addEventListener("click", () => startBackgroundJob());
   dom.apJobsRefreshBtn?.addEventListener("click", (ev) => {
     ev.preventDefault();
+    ev.stopPropagation();
+    refreshJobsList();
+  });
+  dom.apJobsMineWrap?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+  });
+  dom.apJobsMineToggle?.addEventListener("change", (ev) => {
     ev.stopPropagation();
     refreshJobsList();
   });

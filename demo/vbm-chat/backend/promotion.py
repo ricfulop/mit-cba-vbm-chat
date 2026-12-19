@@ -184,6 +184,10 @@ async def promote_job_blocks(
     gigalean: GigaLeanBridge,
     job_store: JobStore,
     gigalean_key: str | None = None,
+    owner_handle: str = "",
+    owner_display_name: str = "",
+    owner_affiliation: str = "",
+    auth_token: str | None = None,
     emit_event: Callable[..., Awaitable[None]] | None = None,
     dry_run: bool = False,
 ) -> list[PromotionRecord]:
@@ -227,16 +231,34 @@ async def promote_job_blocks(
             if dry_run or gigalean.offline:
                 status = "global_cached" if cached_local else "skipped_offline"
             else:
+                norm_handle = (owner_handle or "").strip().lstrip("@").lower()
+                if norm_handle:
+                    submit_author = (
+                        f"{owner_display_name} (@{norm_handle})"
+                        if owner_display_name.strip()
+                        else f"@{norm_handle}"
+                    )
+                    submit_affil = owner_affiliation.strip() or "MIT CBA VBM Autoresearch"
+                    submit_notes = (
+                        f"run_id={run.run_id} | researcher=@{norm_handle} | reason={base_reason} "
+                        f"| olean={node.olean_sha256[:16]}"
+                    )
+                else:
+                    submit_author = node.proved_by_model or "VBM Autoresearch"
+                    submit_affil = "MIT CBA VBM Autoresearch"
+                    submit_notes = (
+                        f"run_id={run.run_id} | reason={base_reason} "
+                        f"| olean={node.olean_sha256[:16]}"
+                    )
                 try:
                     resp = await gigalean.submit_proof(
                         title=f"{run.challenge.title}: {node.const_name}",
-                        author=node.proved_by_model or "VBM Autoresearch",
+                        author=submit_author,
                         lean_code=bundle,
-                        affiliation="MIT CBA VBM Autoresearch",
-                        notes=(
-                            f"run_id={run.run_id} | reason={base_reason} "
-                            f"| olean={node.olean_sha256[:16]}"
-                        ),
+                        affiliation=submit_affil,
+                        notes=submit_notes,
+                        auth_token=auth_token,
+                        handle=norm_handle or None,
                     )
                     status = "submitted"
                     submission_id = str(resp.get("submission_id") or resp.get("id") or "")
@@ -257,6 +279,8 @@ async def promote_job_blocks(
                             dependencies=[{"const_name": d} for d in node.direct_dep_names],
                             block_id=node.block_id,
                             gigalean_key=gigalean_key,
+                            auth_token=auth_token,
+                            handle=norm_handle or None,
                         )
                         status = "registered"
                         vbm_block_id = str(reg.get("block_id") or reg.get("id") or node.block_id)

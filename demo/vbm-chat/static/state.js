@@ -16,6 +16,8 @@ const STORAGE_KEYS = {
   BRIDGE_URL: "vbm_chat_bridge_url",
   BRIDGE_TOKEN: "vbm_chat_bridge_token",
   BRIDGE_ENABLED: "vbm_chat_bridge_enabled",
+  GIGALEAN_TOKEN: "vbm_chat_gigalean_token",
+  GIGALEAN_PROFILE: "vbm_chat_gigalean_profile",
   TURNS_PREFIX: "vbm_chat_turns_",
 };
 
@@ -138,6 +140,46 @@ export function clearLocalBridgeToken() {
   writeSessionStorage(STORAGE_KEYS.BRIDGE_ENABLED, "0");
 }
 
+export function loadGigaLeanSession() {
+  try {
+    const token = (localStorage.getItem(STORAGE_KEYS.GIGALEAN_TOKEN) || "").trim();
+    const rawProfile = localStorage.getItem(STORAGE_KEYS.GIGALEAN_PROFILE) || "";
+    const profile = rawProfile ? JSON.parse(rawProfile) : null;
+    if (!token) return { token: "", profile: null };
+    return { token, profile: profile && profile.handle ? profile : null };
+  } catch {
+    return { token: "", profile: null };
+  }
+}
+
+export function saveGigaLeanSession({ token, profile }) {
+  try {
+    const tok = (token || "").trim();
+    if (!tok) {
+      localStorage.removeItem(STORAGE_KEYS.GIGALEAN_TOKEN);
+      localStorage.removeItem(STORAGE_KEYS.GIGALEAN_PROFILE);
+      return;
+    }
+    localStorage.setItem(STORAGE_KEYS.GIGALEAN_TOKEN, tok);
+    if (profile && profile.handle) {
+      localStorage.setItem(STORAGE_KEYS.GIGALEAN_PROFILE, JSON.stringify(profile));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.GIGALEAN_PROFILE);
+    }
+  } catch {
+    // Ignore localStorage quota / private mode errors
+  }
+}
+
+export function clearGigaLeanSession() {
+  try {
+    localStorage.removeItem(STORAGE_KEYS.GIGALEAN_TOKEN);
+    localStorage.removeItem(STORAGE_KEYS.GIGALEAN_PROFILE);
+  } catch {
+    // Ignore
+  }
+}
+
 export function loadModelOverrides() {
   return {
     neon: readSessionStorage(STORAGE_KEYS.NEON_OVERRIDE, "").trim(),
@@ -227,6 +269,7 @@ export const state = {
     models: {},
     error: "",
   },
+  gigaleanSession: loadGigaLeanSession(),
   health: null,
   stats: null,
   starters: [],
