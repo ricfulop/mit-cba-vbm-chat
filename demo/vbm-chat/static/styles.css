@@ -504,11 +504,10 @@ code {
 /* Empty State */
 .empty-state {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 40px 24px 48px;
-  max-width: 1120px;
   width: 100%;
-  margin: 0 auto;
+  padding: 40px max(24px, calc((100% - 1072px) / 2)) 48px;
 }
 
 .empty-header {
