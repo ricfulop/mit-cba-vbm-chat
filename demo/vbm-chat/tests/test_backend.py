@@ -904,6 +904,213 @@ def test_extract_json_object_variants():
             extract_json_object(bad)
 
 
+def _write_cli_script(path: Path, body: str) -> str:
+    import sys
+
+    path.write_text(f"#!{sys.executable}\n{body}\n", encoding="utf-8")
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_cli_stream_agy_claude_codex_streaming_and_usage(tmp_path):
+    agy_rec = tmp_path / "agy_rec.json"
+    claude_rec = tmp_path / "claude_rec.json"
+    codex_rec = tmp_path / "codex_rec.json"
+
+    agy_bin = _write_cli_script(
+        tmp_path / "fake_agy",
+        f"""
+import json, pathlib, sys
+rec = pathlib.Path({str(agy_rec)!r})
+calls = json.loads(rec.read_text()) if rec.exists() else []
+calls.append({{"argv": sys.argv[1:], "stdin": sys.stdin.read()}})
+rec.write_text(json.dumps(calls))
+events = [
+    {{"event": "init", "conversation_id": "c1", "init": {{}}}},
+    {{"event": "step_update", "step_update": {{"step_index": 0, "state": "DONE", "step_type": "user_input"}}}},
+    {{"event": "step_update", "step_update": {{"step_index": 1, "state": "DONE", "step_type": "thought", "text_delta": "ignore"}}}},
+    {{"event": "step_update", "step_update": {{"step_index": 2, "state": "ACTIVE", "step_type": "agent_response", "text_delta": '{{"ok": '}}}},
+    {{"event": "step_update", "step_update": {{"step_index": 2, "state": "DONE", "step_type": "agent_response", "text_delta": 'true}}', "usage": {{"input_tokens": 100, "output_tokens": 7}}}}}},
+    {{"event": "result", "result": {{"status": "SUCCESS", "response": '{{"ok": true}}', "usage": {{"input_tokens": 100, "output_tokens": 7}}}}}},
+]
+for ev in events:
+    print(json.dumps(ev), flush=True)
+""",
+    )
+
+    claude_bin = _write_cli_script(
+        tmp_path / "fake_claude",
+        f"""
+import json, pathlib, sys
+rec = pathlib.Path({str(claude_rec)!r})
+calls = json.loads(rec.read_text()) if rec.exists() else []
+calls.append({{"argv": sys.argv[1:], "stdin": sys.stdin.read()}})
+rec.write_text(json.dumps(calls))
+events = [
+    {{"type": "system", "subtype": "init", "model": "claude-fable-5-2"}},
+    {{"type": "stream_event", "event": {{"type": "content_block_delta", "delta": {{"type": "text_delta", "text": "Fab"}}}}}},
+    {{"type": "stream_event", "event": {{"type": "content_block_delta", "delta": {{"type": "text_delta", "text": "le"}}}}}},
+    {{"type": "result", "subtype": "success", "is_error": False, "result": "Fable", "usage": {{"input_tokens": 2, "cache_creation_input_tokens": 500, "cache_read_input_tokens": 100, "output_tokens": 9}}}},
+]
+for ev in events:
+    print(json.dumps(ev), flush=True)
+""",
+    )
+
+    codex_bin = _write_cli_script(
+        tmp_path / "fake_codex",
+        f"""
+import json, pathlib, sys
+rec = pathlib.Path({str(codex_rec)!r})
+calls = json.loads(rec.read_text()) if rec.exists() else []
+calls.append({{"argv": sys.argv[1:], "stdin": sys.stdin.read()}})
+rec.write_text(json.dumps(calls))
+events = [
+    {{"type": "thread.started", "thread_id": "t1"}},
+    {{"type": "item.completed", "item": {{"id": "i0", "type": "agent_message", "text": "thinking...", "phase": "commentary"}}}},
+    {{"type": "item.completed", "item": {{"id": "i1", "type": "agent_message", "text": "Astra answer", "phase": "final_answer"}}}},
+    {{"type": "turn.completed", "usage": {{"input_tokens": 14500, "cached_input_tokens": 9000, "output_tokens": 27}}}},
+]
+for ev in events:
+    print(json.dumps(ev), flush=True)
+""",
+    )
+
+    settings = make_settings(
+        tmp_path,
+        allow_local_cli=True,
+        agy_bin=agy_bin,
+        claude_bin=claude_bin,
+        codex_bin=codex_bin,
+    )
+    router = LlmRouter(settings)
+
+    async def run() -> None:
+        neon_usage: list[LlmUsage] = []
+        neon_chunks = [
+            d async for d in router.stream_text(
+                ModelId.NEON, "SYS-N", [{"role": "user", "content": "- leading hyphen"}],
+                on_usage=neon_usage.append,
+            )
+        ]
+        assert neon_chunks == ['{"ok": ', "true}"]
+        assert (neon_usage[0].input_tokens, neon_usage[0].output_tokens) == (100, 7)
+        neon_json, neon_ju = await router.complete_json(ModelId.NEON, "SYS-N", "give json")
+        assert neon_json == {"ok": True}
+        assert (neon_ju.input_tokens, neon_ju.output_tokens) == (100, 7)
+
+        fable_usage: list[LlmUsage] = []
+        fable_chunks = [
+            d async for d in router.stream_text(
+                ModelId.FABLE, "SYS-F", [{"role": "user", "content": "hello fable"}],
+                on_usage=fable_usage.append,
+            )
+        ]
+        assert fable_chunks == ["Fab", "le"]
+        assert (fable_usage[0].input_tokens, fable_usage[0].output_tokens) == (602, 9)
+        assert fable_usage[0].model_name == "claude-fable-5-2"
+
+        _ = [
+            d async for d in router.stream_text(
+                ModelId.FABLE, "SYS-F", [{"role": "user", "content": "override"}],
+                model_override="claude-opus-4-6",
+            )
+        ]
+
+        astra_usage: list[LlmUsage] = []
+        astra_chunks = [
+            d async for d in router.stream_text(
+                ModelId.ASTRA, "SYS-A", [{"role": "user", "content": "hello astra"}],
+                on_usage=astra_usage.append,
+            )
+        ]
+        assert astra_chunks == ["Astra answer"]
+        assert (astra_usage[0].input_tokens, astra_usage[0].output_tokens) == (14500, 27)
+        await router.close()
+
+    asyncio.run(run())
+
+    agy_calls = json.loads(agy_rec.read_text())
+    agy_argv = agy_calls[0]["argv"]
+    assert "--disable-slash-commands" in agy_argv
+    assert agy_argv[agy_argv.index("--output-format") + 1] == "stream-json"
+    print_args = [a for a in agy_argv if a.startswith("--print=")]
+    assert len(print_args) == 1 and "SYS-N" in print_args[0] and "- leading hyphen" in print_args[0]
+
+    claude_calls = json.loads(claude_rec.read_text())
+    c0, c1 = claude_calls[0]["argv"], claude_calls[1]["argv"]
+    assert c0[c0.index("--model") + 1] == "fable"
+    assert c1[c1.index("--model") + 1] == "claude-opus-4-6"
+    for flag, val in [
+        ("--tools", ""),
+        ("--setting-sources", ""),
+        ("--output-format", "stream-json"),
+        ("--system-prompt", "SYS-F"),
+    ]:
+        assert c0[c0.index(flag) + 1] == val
+    for flag in ("--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config", "--verbose", "--include-partial-messages"):
+        assert flag in c0
+    assert "hello fable" in claude_calls[0]["stdin"]
+
+    codex_calls = json.loads(codex_rec.read_text())
+    x0 = codex_calls[0]["argv"]
+    assert x0[0] == "exec" and x0[-1] == "-"
+    for flag in ("--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--json"):
+        assert flag in x0
+    assert x0[x0.index("-s") + 1] == "read-only"
+    assert x0[x0.index("-c") + 1] == 'approval_policy="never"'
+    assert x0[x0.index("-m") + 1] == "gpt-6.3-astra"
+    assert "SYS-A" in codex_calls[0]["stdin"] and "hello astra" in codex_calls[0]["stdin"]
+
+
+def test_cli_stream_errors_fallback_and_large_lines(tmp_path):
+    from backend.llm import LlmError
+
+    err_claude = _write_cli_script(
+        tmp_path / "err_claude",
+        """
+import json
+print(json.dumps({"type": "result", "subtype": "error", "is_error": True, "result": "quota exhausted"}), flush=True)
+""",
+    )
+    exit_codex = _write_cli_script(
+        tmp_path / "exit_codex",
+        """
+import sys
+sys.stderr.write("login expired\\n")
+sys.exit(2)
+""",
+    )
+    large_fallback_claude = _write_cli_script(
+        tmp_path / "large_claude",
+        """
+import json
+print(json.dumps({"type": "system", "subtype": "init", "pad": "x" * 90000}), flush=True)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "fallback ok", "usage": {"input_tokens": 11, "output_tokens": 3}}), flush=True)
+""",
+    )
+
+    async def run() -> None:
+        r_err = LlmRouter(make_settings(tmp_path, allow_local_cli=True, claude_bin=err_claude))
+        with pytest.raises(LlmError, match="quota exhausted"):
+            _ = [d async for d in r_err.stream_text(ModelId.FABLE, "s", [{"role": "user", "content": "hi"}])]
+        await r_err.close()
+
+        r_exit = LlmRouter(make_settings(tmp_path, allow_local_cli=True, codex_bin=exit_codex))
+        with pytest.raises(LlmError, match="login expired"):
+            _ = [d async for d in r_exit.stream_text(ModelId.ASTRA, "s", [{"role": "user", "content": "hi"}])]
+        await r_exit.close()
+
+        r_large = LlmRouter(make_settings(tmp_path, allow_local_cli=True, claude_bin=large_fallback_claude))
+        usage: list[LlmUsage] = []
+        chunks = [d async for d in r_large.stream_text(ModelId.FABLE, "s", [{"role": "user", "content": "hi"}], on_usage=usage.append)]
+        assert chunks == ["fallback ok"]
+        assert (usage[0].input_tokens, usage[0].output_tokens) == (11, 3)
+        await r_large.close()
+
+    asyncio.run(run())
+
+
 # ------------------------------------------------------------------ GigaLean bridge
 def _giga_handler(log: list[httpx.Request], *, fail_stats: bool = False):
     def handler(request: httpx.Request) -> httpx.Response:

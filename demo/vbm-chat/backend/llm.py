@@ -10,6 +10,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 import json
+import os
 import re
 import time
 from typing import Any
@@ -22,7 +23,11 @@ from .models import MODEL_OVERRIDE_RE, HistoryMessage, ModelId, ModelStatus
 _KEY_RE = re.compile(r"^[\x21-\x7e]{8,512}$")
 _FENCE_RE = re.compile(r"^\s*```[A-Za-z0-9_-]*\s*\n?(.*?)\n?```\s*$", re.DOTALL)
 CLI_TIMEOUT_S = 180.0
+CLI_STDOUT_LIMIT = 4 * 1024 * 1024
 MAX_ERROR_CHARS = 300
+_CLI_MODEL_ALIASES: dict[tuple[ModelId, str], str] = {
+    (ModelId.FABLE, "claude-fable-5-2"): "fable",
+}
 
 
 class ProviderNotConfiguredError(RuntimeError):
@@ -107,6 +112,150 @@ def _scrub(text: str, secrets: Sequence[str | None]) -> str:
         if s:
             text = text.replace(s, "***")
     return text[:MAX_ERROR_CHARS]
+
+
+def _cli_command(
+    model: ModelId, exe: str, name: str, system_prompt: str, msgs: Sequence[tuple[str, str]],
+) -> tuple[list[str], bytes | None]:
+    convo = "\n\n".join(f"{'Assistant' if r == 'assistant' else 'User'}: {c}" for r, c in msgs)
+    if model == ModelId.FABLE:
+        cli_model = _CLI_MODEL_ALIASES.get((model, name), name)
+        args = [
+            exe, "-p", "--model", cli_model,
+            "--system-prompt", system_prompt,
+            "--tools", "",
+            "--no-session-persistence",
+            "--disable-slash-commands",
+            "--strict-mcp-config",
+            "--setting-sources", "",
+            "--output-format", "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+        ]
+        return args, f"{convo}\n\nAssistant:".encode("utf-8")
+    prompt = f"{system_prompt}\n\n{convo}\n\nAssistant:"
+    if model == ModelId.NEON:
+        args = [
+            exe, "--model", name,
+            "--disable-slash-commands",
+            "--output-format", "stream-json",
+            f"--print={prompt}",
+        ]
+        return args, None
+    args = [
+        exe, "exec",
+        "--skip-git-repo-check",
+        "-s", "read-only",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "-c", 'approval_policy="never"',
+        "--json",
+        "-m", name,
+        "-",
+    ]
+    return args, prompt.encode("utf-8")
+
+
+def _parse_cli_event(
+    model: ModelId, line: str, usage: list[int], *, emitted_any: bool,
+) -> tuple[str | None, str | None]:
+    s = line.strip()
+    if not s:
+        return None, None
+    try:
+        data = json.loads(s)
+    except ValueError:
+        return None, None
+    if not isinstance(data, Mapping):
+        return None, None
+
+    if model == ModelId.NEON:
+        ev = data.get("event")
+        if ev == "step_update":
+            su = data.get("step_update")
+            if isinstance(su, Mapping) and su.get("step_type") == "agent_response":
+                text = su.get("text_delta")
+                if isinstance(text, str) and text:
+                    return text, None
+        elif ev == "result":
+            res = data.get("result")
+            if isinstance(res, Mapping):
+                u = res.get("usage")
+                if isinstance(u, Mapping):
+                    tin = u.get("input_tokens")
+                    tout = u.get("output_tokens")
+                    if isinstance(tin, int) and not isinstance(tin, bool):
+                        usage[0] = tin
+                    if isinstance(tout, int) and not isinstance(tout, bool):
+                        usage[1] = tout
+                status = res.get("status")
+                if status not in (None, "SUCCESS"):
+                    return None, str(res.get("error") or res.get("message") or f"agy status {status}")
+                if not emitted_any:
+                    text = res.get("response")
+                    if isinstance(text, str) and text:
+                        return text, None
+        return None, None
+
+    if model == ModelId.FABLE:
+        t = data.get("type")
+        if t == "stream_event":
+            ev = data.get("event")
+            if isinstance(ev, Mapping) and ev.get("type") == "content_block_delta":
+                delta = ev.get("delta")
+                if isinstance(delta, Mapping) and delta.get("type") == "text_delta":
+                    text = delta.get("text")
+                    if isinstance(text, str) and text:
+                        return text, None
+        elif t == "result":
+            u = data.get("usage")
+            if isinstance(u, Mapping):
+                usage[0] = (
+                    int(u.get("input_tokens") or 0)
+                    + int(u.get("cache_creation_input_tokens") or 0)
+                    + int(u.get("cache_read_input_tokens") or 0)
+                )
+                usage[1] = int(u.get("output_tokens") or 0)
+            if data.get("is_error"):
+                return None, str(data.get("result") or data.get("error") or "Claude CLI returned an error")
+            if not emitted_any:
+                text = data.get("result")
+                if isinstance(text, str) and text:
+                    return text, None
+        return None, None
+
+    t = data.get("type")
+    if t == "item.completed":
+        item = data.get("item")
+        if isinstance(item, Mapping) and item.get("type") == "agent_message" and item.get("phase") != "commentary":
+            text = item.get("text")
+            if isinstance(text, str) and text:
+                return text, None
+    elif t == "turn.completed":
+        u = data.get("usage")
+        if isinstance(u, Mapping):
+            usage[0] = int(u.get("input_tokens") or 0)
+            usage[1] = int(u.get("output_tokens") or 0)
+    elif t in ("error", "turn.failed"):
+        err_obj = data.get("error")
+        err = data.get("message") or (err_obj.get("message") if isinstance(err_obj, Mapping) else None)
+        return None, str(err or "Codex CLI failed")
+    return None, None
+
+
+async def _drain_bounded(stream: asyncio.StreamReader | None, max_bytes: int = 4096) -> bytes:
+    if stream is None:
+        return b""
+    buf = bytearray()
+    while True:
+        chunk = await stream.read(4096)
+        if not chunk:
+            break
+        remaining = max_bytes - len(buf)
+        if remaining > 0:
+            buf.extend(chunk[:remaining])
+    return bytes(buf)
 
 
 class LlmRouter:
@@ -234,7 +383,7 @@ class LlmRouter:
             cli = self._cli_bin(model)
             if cli is None:
                 raise ProviderNotConfiguredError(self._not_configured_message(model))
-            gen = self._cli_stream(model, cli, name, system_prompt, msgs)
+            gen = self._cli_stream(model, cli, name, system_prompt, msgs, usage)
         async for delta in gen:
             if delta:
                 yield delta
@@ -266,8 +415,9 @@ class LlmRouter:
             cli = self._cli_bin(model)
             if cli is None:
                 raise ProviderNotConfiguredError(self._not_configured_message(model))
-            parts = [d async for d in self._cli_stream(model, cli, name, system_prompt, msgs)]
-            text, tin, tout = "".join(parts), 0, 0
+            usage = [0, 0]
+            parts = [d async for d in self._cli_stream(model, cli, name, system_prompt, msgs, usage)]
+            text, tin, tout = "".join(parts), usage[0], usage[1]
         data = extract_json_object(text)
         return data, LlmUsage(tin, tout, name, round((time.perf_counter() - t0) * 1000.0, 2))
 
@@ -598,32 +748,74 @@ class LlmRouter:
     # --------------------------------------------------------- local CLI fallback
     async def _cli_stream(
         self, model: ModelId, exe: str, name: str, system_prompt: str, msgs: Sequence[tuple[str, str]],
+        usage: list[int],
     ) -> AsyncIterator[str]:
-        convo = "\n\n".join(f"{'Assistant' if r == 'assistant' else 'User'}: {c}" for r, c in msgs)
-        prompt = f"{system_prompt}\n\n{convo}\n\nAssistant:"
-        if model in (ModelId.NEON, ModelId.FABLE):
-            args = [exe, "-p", prompt, "--model", name, "--output-format", "text"]
-            stdin_data: bytes | None = None
-        else:
-            args = [exe, "exec", "--skip-git-repo-check", "-s", "read-only", "-m", name, "-"]
-            stdin_data = prompt.encode("utf-8")
+        args, stdin_data = _cli_command(model, exe, name, system_prompt, msgs)
+        env = (
+            {k: v for k, v in os.environ.items() if k not in {"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"}}
+            if model == ModelId.FABLE
+            else None
+        )
         try:
             proc = await asyncio.create_subprocess_exec(
                 *args,
                 stdin=asyncio.subprocess.PIPE if stdin_data is not None else asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+                env=env,
+                limit=CLI_STDOUT_LIMIT,
             )
         except OSError as exc:
             raise LlmError(f"could not start local CLI: {type(exc).__name__}") from exc
+        stderr_task = asyncio.create_task(_drain_bounded(proc.stderr))
+        emitted_any = False
+        cli_error: str | None = None
+        deadline = time.monotonic() + CLI_TIMEOUT_S
         try:
-            out, _ = await asyncio.wait_for(proc.communicate(stdin_data), timeout=CLI_TIMEOUT_S)
+            if stdin_data is not None and proc.stdin is not None:
+                try:
+                    proc.stdin.write(stdin_data)
+                    await proc.stdin.drain()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                finally:
+                    proc.stdin.close()
+            assert proc.stdout is not None
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                raw_line = await asyncio.wait_for(proc.stdout.readline(), timeout=remaining)
+                if not raw_line:
+                    break
+                delta, err = _parse_cli_event(
+                    model, raw_line.decode("utf-8", "replace"), usage, emitted_any=emitted_any,
+                )
+                if delta:
+                    emitted_any = True
+                    yield delta
+                if err:
+                    cli_error = err
+                    break
+            await asyncio.wait_for(proc.wait(), timeout=max(1.0, deadline - time.monotonic()))
+            stderr_bytes = await stderr_task
         except TimeoutError as exc:
-            proc.kill()
-            await proc.wait()
             raise LlmError("local CLI timed out") from exc
+        finally:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
+            if not stderr_task.done():
+                stderr_task.cancel()
+            try:
+                await stderr_task
+            except asyncio.CancelledError:
+                pass
+        if cli_error:
+            raise LlmError(f"local CLI error: {_scrub(cli_error, [])}")
         if proc.returncode != 0:
-            raise LlmError(f"local CLI exited with status {proc.returncode}")
-        text = out.decode("utf-8", "replace").strip()
-        if text:
-            yield text
+            detail = _scrub(stderr_bytes.decode("utf-8", "replace").strip(), [])
+            raise LlmError(f"local CLI exited with status {proc.returncode}" + (f": {detail}" if detail else ""))
