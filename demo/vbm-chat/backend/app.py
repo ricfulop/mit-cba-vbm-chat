@@ -101,10 +101,10 @@ class _CacheHeadersMiddleware:
 
     @staticmethod
     def _policy_for(path: str) -> str | None:
-        if path.startswith("/static/vendor/"):
+        if path.startswith("/static/vendor/") or path.startswith("/static/logos/"):
             return "public, max-age=31536000, immutable"
         if path.startswith("/static/"):
-            return "public, max-age=300, stale-while-revalidate=3600"
+            return "no-cache"
         if path in _CACHEABLE_API_PATHS:
             return "public, max-age=60"
         if path.startswith("/api/shares/"):

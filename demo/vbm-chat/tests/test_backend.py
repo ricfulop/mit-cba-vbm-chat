@@ -1478,7 +1478,16 @@ def test_high_perf_compression_cache_headers_and_proxy_rate_limit(tmp_path):
 
         app_js = c.get("/static/app.js")
         assert app_js.status_code == 200
-        assert app_js.headers.get("cache-control") == "public, max-age=300, stale-while-revalidate=3600"
+        assert app_js.headers.get("cache-control") == "no-cache"
+
+        for logo in (
+            "/static/logos/mit-lockup-black.png",
+            "/static/logos/mit-cba-logo.png",
+            "/static/logos/mit-cba-logo-dark.png",
+        ):
+            lr = c.get(logo)
+            assert lr.status_code == 200 and len(lr.content) > 0, logo
+            assert lr.headers.get("cache-control") == "public, max-age=31536000, immutable"
 
         sse = c.post(
             "/api/sandbox/run",

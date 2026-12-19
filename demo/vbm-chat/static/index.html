@@ -16,7 +16,7 @@
   <script defer src="/static/vendor/katex/contrib/mhchem.min.js"></script>
   <script defer src="/static/vendor/katex/contrib/copy-tex.min.js"></script>
 
-  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/styles.css?v=20261219">
 </head>
 <body>
   <div class="app-shell">
@@ -25,26 +25,13 @@
       <div class="topbar-left">
         <div class="brand">
           <div class="brand-logos" aria-label="MIT and MIT Center for Bits and Atoms">
-            <!-- MIT geometric bar mark -->
-            <svg class="mit-mark" viewBox="0 0 68 36" width="34" height="18" role="img" aria-label="MIT">
-              <rect x="0" y="0" width="6.5" height="36" fill="var(--mit-accent)"/>
-              <rect x="11" y="0" width="6.5" height="24" fill="var(--mit-accent)"/>
-              <rect x="22" y="0" width="6.5" height="36" fill="var(--mit-accent)"/>
-              <rect x="33" y="0" width="6.5" height="6.5" fill="var(--mit-accent)"/>
-              <rect x="33" y="11" width="6.5" height="25" fill="var(--mit-accent)"/>
-              <rect x="44" y="0" width="24" height="6.5" fill="var(--mit-accent)"/>
-              <rect x="44" y="11" width="6.5" height="25" fill="var(--mit-muted)"/>
-            </svg>
-            <!-- MIT CBA emblem -->
-            <span class="cba-mark" title="MIT Center for Bits and Atoms">
-              <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
-                <rect x="1.5" y="1.5" width="7" height="7" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/>
-                <rect x="11.5" y="1.5" width="7" height="7" rx="1" fill="var(--accent-emerald)" fill-opacity="0.85"/>
-                <rect x="1.5" y="11.5" width="7" height="7" rx="1" fill="currentColor" fill-opacity="0.7"/>
-                <circle cx="15" cy="15" r="3.4" fill="none" stroke="currentColor" stroke-width="1.6"/>
-              </svg>
-              <span>CBA</span>
-            </span>
+            <a class="brand-logo-link" href="https://web.mit.edu" target="_blank" rel="noopener" title="Massachusetts Institute of Technology">
+              <img class="mono-logo brand-logo-mit" src="/static/logos/mit-lockup-black.png" alt="Massachusetts Institute of Technology">
+            </a>
+            <a class="brand-logo-link" href="https://cba.mit.edu" target="_blank" rel="noopener" title="MIT Center for Bits and Atoms">
+              <img class="logo-light brand-logo-cba" src="/static/logos/mit-cba-logo.png" alt="MIT Center for Bits and Atoms">
+              <img class="logo-dark brand-logo-cba" src="/static/logos/mit-cba-logo-dark.png" alt="MIT Center for Bits and Atoms">
+            </a>
           </div>
           <span class="brand-sep" aria-hidden="true"></span>
           <span class="brand-title">VBM <span class="brand-x">×</span> GigaLean</span>
@@ -237,6 +224,26 @@
             <div class="starter-skeleton">Loading curated prompts…</div>
           </div>
         </div>
+
+        <footer class="site-footer">
+          <div class="footer-logos">
+            <a class="footer-logo-chip" href="https://web.mit.edu" target="_blank" rel="noopener" aria-label="Massachusetts Institute of Technology">
+              <img class="mono-logo" src="/static/logos/mit-lockup-black.png" alt="Massachusetts Institute of Technology">
+            </a>
+            <a class="footer-logo-chip" href="https://cba.mit.edu" target="_blank" rel="noopener" aria-label="MIT Center for Bits and Atoms">
+              <img class="logo-light" src="/static/logos/mit-cba-logo.png" alt="The Center for Bits and Atoms, MIT">
+              <img class="logo-dark" src="/static/logos/mit-cba-logo-dark.png" alt="The Center for Bits and Atoms, MIT">
+            </a>
+          </div>
+          <div class="footer-meta">
+            <span>© 2026 Ric Fulop, MIT Center for Bits and Atoms · <strong>VBM × GigaLean</strong> · Open-Source MIT License</span>
+            <div class="footer-links">
+              <a href="https://gigalean.org" target="_blank" rel="noopener">gigalean.org</a>
+              <a href="https://cba.mit.edu" target="_blank" rel="noopener">MIT CBA</a>
+              <a href="https://github.com/ricfulop/mit-cba-vbm-chat" target="_blank" rel="noopener">GitHub</a>
+            </div>
+          </div>
+        </footer>
       </section>
 
       <!-- Session Telemetry Comparison Bar (shown once workspace is open) -->
@@ -286,6 +293,10 @@
         </div>
       </section>
     </main>
+
+    <footer class="workspace-footer">
+      <span>© 2026 Ric Fulop, MIT Center for Bits and Atoms · <a href="https://gigalean.org" target="_blank" rel="noopener">gigalean.org</a></span>
+    </footer>
   </div>
 
   <!-- Slide-over Drawer Backdrop -->
@@ -914,6 +925,6 @@
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js"></script>
+  <script type="module" src="/static/app.js?v=20261219"></script>
 </body>
 </html>
