@@ -3323,3 +3323,43 @@ code {
   align-items: center;
   gap: 8px;
 }
+
+/* ---------- Turn Footer Action Icons (Copy response / Copy link) ---------- */
+.turn-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.turn-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.turn-action-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-subtle);
+  border-color: var(--border-subtle);
+}
+
+.turn-action-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.turn-action-btn.is-copied {
+  color: var(--accent-emerald);
+  background: var(--accent-emerald-bg);
+  border-color: var(--accent-emerald-border);
+}

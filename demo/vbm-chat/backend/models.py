@@ -9,6 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+SHARE_ID_RE = re.compile(r"^[a-f0-9]{12,32}$")
 STORED_IDENT_RE = re.compile(r"^Stored\.[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*$")
 MODEL_OVERRIDE_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,120}$")
 
@@ -671,3 +672,26 @@ class GigaLeanPublishResponse(BaseModel):
     vbm_receipt: dict[str, Any] | None = None
     warnings: list[str] = Field(default_factory=list)
     lean_bundle: str = ""
+
+
+class ShareCreateRequest(BaseModel):
+    title: str = Field("", max_length=240)
+    sandbox_id: str = Field("", max_length=64)
+    turns: list[dict[str, Any]] = Field(..., min_length=1, max_length=20)
+    dag: dict[str, Any] | None = None
+    totals: dict[str, Any] | None = None
+
+
+class ShareCreateResponse(BaseModel):
+    share_id: str
+    created_at_utc: str
+
+
+class ShareSnapshotResponse(BaseModel):
+    share_id: str
+    created_at_utc: str
+    title: str = ""
+    sandbox_id: str = ""
+    turns: list[dict[str, Any]] = Field(default_factory=list)
+    dag: dict[str, Any] | None = None
+    totals: dict[str, Any] | None = None

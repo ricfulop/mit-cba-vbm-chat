@@ -301,3 +301,15 @@ export async function streamSandboxRun(payload, apiKeys, onEvent, signal) {
   });
   await consumeSse(response, onEvent);
 }
+
+export function createShareSnapshot(payload) {
+  return fetchJson("/api/shares", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchShareSnapshot(shareId) {
+  return fetchJson(`/api/shares/${encodeURIComponent(shareId)}`);
+}

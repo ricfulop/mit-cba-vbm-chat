@@ -6,9 +6,11 @@ import asyncio
 from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from datetime import datetime, timezone
 import json
 import logging
 import os
+import secrets
 import time
 from typing import Any
 
@@ -37,8 +39,12 @@ from .models import (
     HealthResponse,
     ProbeRetiredRequest,
     ProbeRetiredResponse,
+    SHARE_ID_RE,
     SandboxRunRequest,
     SandboxScenario,
+    ShareCreateRequest,
+    ShareCreateResponse,
+    ShareSnapshotResponse,
     StarterPrompt,
     VerifyClaimRequest,
     VerifyClaimResponse,
@@ -55,6 +61,8 @@ from .store_manager import SessionStoreManager
 
 log = logging.getLogger("vbm_chat")
 MAX_SESSIONS = 5000
+MAX_SHARE_BYTES = 512 * 1024
+MAX_SHARES = 2000
 HEARTBEAT_S = 15.0
 _SSE_PATHS = frozenset({
     "/api/chat/stream",
@@ -99,6 +107,8 @@ class _CacheHeadersMiddleware:
             return "public, max-age=300, stale-while-revalidate=3600"
         if path in _CACHEABLE_API_PATHS:
             return "public, max-age=60"
+        if path.startswith("/api/shares/"):
+            return "public, max-age=3600"
         return None
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
@@ -679,6 +689,55 @@ def create_app(
         await asyncio.to_thread(stores.delete_session, session_id)
         orchestrator.forget_session(session_id)
         return {"ok": True}
+
+    shares_dir = settings.data_dir / "shares"
+
+    def _write_share(share_id: str, raw: bytes) -> None:
+        shares_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path = shares_dir / f".{share_id}.tmp"
+        dest_path = shares_dir / f"{share_id}.json"
+        tmp_path.write_bytes(raw)
+        tmp_path.replace(dest_path)
+        files = sorted(shares_dir.glob("*.json"), key=lambda p: p.stat().st_mtime)
+        if len(files) > MAX_SHARES:
+            for old_file in files[: len(files) - MAX_SHARES]:
+                with suppress(OSError):
+                    old_file.unlink()
+
+    def _read_share(share_id: str) -> dict[str, Any] | None:
+        dest_path = shares_dir / f"{share_id}.json"
+        if not dest_path.is_file():
+            return None
+        return json.loads(dest_path.read_text(encoding="utf-8"))
+
+    @app.post("/api/shares", response_model=ShareCreateResponse)
+    async def create_share(req: ShareCreateRequest, request: Request) -> ShareCreateResponse:
+        _rate_limit(request)
+        share_id = secrets.token_hex(6)
+        created_at_utc = datetime.now(timezone.utc).isoformat()
+        snapshot = {
+            "share_id": share_id,
+            "created_at_utc": created_at_utc,
+            "title": req.title,
+            "sandbox_id": req.sandbox_id,
+            "turns": req.turns,
+            "dag": req.dag,
+            "totals": req.totals,
+        }
+        raw = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(raw) > MAX_SHARE_BYTES:
+            raise HTTPException(status_code=413, detail="share snapshot exceeds 512 KiB limit")
+        await asyncio.to_thread(_write_share, share_id, raw)
+        return ShareCreateResponse(share_id=share_id, created_at_utc=created_at_utc)
+
+    @app.get("/api/shares/{share_id}", response_model=ShareSnapshotResponse)
+    async def get_share(share_id: str) -> ShareSnapshotResponse:
+        if not SHARE_ID_RE.fullmatch(share_id):
+            raise HTTPException(status_code=422, detail="invalid share_id")
+        data = await asyncio.to_thread(_read_share, share_id)
+        if data is None:
+            raise HTTPException(status_code=404, detail="share snapshot not found")
+        return ShareSnapshotResponse(**data)
 
     static_dir = DEMO_ROOT / "static"
     if static_dir.is_dir():

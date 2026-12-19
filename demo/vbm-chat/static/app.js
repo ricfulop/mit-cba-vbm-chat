@@ -3,12 +3,14 @@
  */
 
 import {
+  createShareSnapshot,
   deleteSession,
   fetchAutopilotChallenges,
   fetchDag,
   fetchHealth,
   fetchPaperResults,
   fetchSandboxScenarios,
+  fetchShareSnapshot,
   fetchStarters,
   fetchStats,
   probeRetiredBlock,
@@ -1149,6 +1151,7 @@ function createTurnDOM(turn) {
         <span class="streaming-placeholder"><span class="spinner"></span>Generating answer…</span>
       </div>
       <div class="turn-error hidden left-error"></div>
+      <div class="turn-actions hidden left-actions"></div>
     </div>
   `;
   dom.leftTurns.appendChild(leftTurnEl);
@@ -1189,6 +1192,7 @@ function createTurnDOM(turn) {
       </div>
       <div class="claims-list right-claims"></div>
       <div class="turn-error hidden right-error"></div>
+      <div class="turn-actions hidden right-actions"></div>
       <div class="right-followup-slot"></div>
     </div>
   `;
@@ -1200,6 +1204,7 @@ function createTurnDOM(turn) {
     leftTiming: leftTurnEl.querySelector(".left-turn-timing"),
     leftProse: leftTurnEl.querySelector(".left-prose"),
     leftError: leftTurnEl.querySelector(".left-error"),
+    leftActions: leftTurnEl.querySelector(".left-actions"),
     rightTurnEl,
     rightModelBadge: rightTurnEl.querySelector(".right-model-badge"),
     rightTiming: rightTurnEl.querySelector(".right-turn-timing"),
@@ -1215,6 +1220,7 @@ function createTurnDOM(turn) {
     rightProse: rightTurnEl.querySelector(".right-prose"),
     rightClaims: rightTurnEl.querySelector(".right-claims"),
     rightError: rightTurnEl.querySelector(".right-error"),
+    rightActions: rightTurnEl.querySelector(".right-actions"),
     rightFollowupSlot: rightTurnEl.querySelector(".right-followup-slot"),
   };
 
@@ -1586,6 +1592,199 @@ function buildClaimCard(turn, claim) {
   );
 
   return card;
+}
+
+const ICON_COPY = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+const ICON_LINK = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`;
+const ICON_CHECK = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback
+    }
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
+  ta.remove();
+  return ok;
+}
+
+function flashActionCopied(btn, originalIcon) {
+  if (!btn) return;
+  btn.classList.add("is-copied");
+  btn.innerHTML = ICON_CHECK;
+  if (btn._copyResetTimer) clearTimeout(btn._copyResetTimer);
+  btn._copyResetTimer = setTimeout(() => {
+    btn.classList.remove("is-copied");
+    btn.innerHTML = originalIcon;
+    btn._copyResetTimer = null;
+  }, 1800);
+}
+
+function formatTurnResponseForCopy(turn, side) {
+  if (side === "left") {
+    return (turn.left?.text || "").trim();
+  }
+  const body = (turn.right?.text || "").trim();
+  const leanClaims = (turn.right?.claims || []).filter(
+    (c) => c && typeof c.lean_code === "string" && c.lean_code.trim()
+  );
+  if (!leanClaims.length || body.includes("```lean")) {
+    return body;
+  }
+  const blocks = leanClaims.map((c) => {
+    const label = [c.title, c.trust_level ? `[${c.trust_level}]` : "", c.const_name ? `\`${c.const_name}\`` : ""]
+      .filter(Boolean)
+      .join(" ");
+    return `#### ${label}\n\`\`\`lean\n${c.lean_code.trim()}\n\`\`\``;
+  });
+  return [body, "### Verified Lean 4 Blocks", ...blocks].filter(Boolean).join("\n\n");
+}
+
+async function handleCopyResponse(turn, side, btn) {
+  const text = formatTurnResponseForCopy(turn, side);
+  if (!text) {
+    showToast("Nothing to copy yet", "warn");
+    return;
+  }
+  const ok = await copyTextToClipboard(text);
+  if (ok) {
+    flashActionCopied(btn, ICON_COPY);
+    showToast("Response copied", "success");
+  } else {
+    showToast("Could not copy response", "error");
+  }
+}
+
+async function handleCopyShareLink(turn, btn) {
+  const idx = state.turns.indexOf(turn);
+  const slice = idx >= 0 ? state.turns.slice(0, idx + 1) : [turn];
+  const cacheKey = `${idx}:${state.dag?.scope_sha256 || ""}:${(turn.right?.text || "").length}:${(turn.right?.claims || []).length}`;
+  let url = "";
+
+  if (turn._shareId && turn._shareKey === cacheKey) {
+    url = `${window.location.origin}/?share=${encodeURIComponent(turn._shareId)}`;
+  } else {
+    if (btn) btn.disabled = true;
+    try {
+      const cleanTurns = slice.map((t) => {
+        const copy = { ...t };
+        delete copy._shareId;
+        delete copy._shareKey;
+        return copy;
+      });
+      const res = await createShareSnapshot({
+        title: (turn.question || "").slice(0, 200),
+        sandbox_id: turn.sandboxId || "",
+        turns: cleanTurns,
+        dag: state.dag || null,
+        totals: state.totals || null,
+      });
+      turn._shareId = res.share_id;
+      turn._shareKey = cacheKey;
+      url = `${window.location.origin}/?share=${encodeURIComponent(res.share_id)}`;
+    } catch {
+      if (turn.sandboxId) {
+        const params = new URLSearchParams({
+          sandbox: turn.sandboxId,
+          model: turn.model || state.model,
+          race: dom.sandboxRaceToggle?.checked ? "1" : "0",
+        });
+        url = `${window.location.origin}/?${params.toString()}`;
+      } else {
+        const params = new URLSearchParams({
+          q: turn.question || "",
+          mode: turn.verifyMode || state.verifyMode,
+          model: turn.model || state.model,
+        });
+        url = `${window.location.origin}/?${params.toString()}`;
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  const ok = await copyTextToClipboard(url);
+  if (ok) {
+    flashActionCopied(btn, ICON_LINK);
+    showToast(url.includes("?share=") ? "Shareable link copied" : "Runnable link copied", "success");
+  } else {
+    showToast("Could not copy link", "error");
+  }
+}
+
+function renderTurnActions(turn, side) {
+  const refs = turnEls.get(turn.turnId);
+  if (!refs) return;
+  const container = side === "left" ? refs.leftActions : refs.rightActions;
+  if (!container) return;
+
+  if (side === "left") {
+    if (!turn.left?.text?.trim()) {
+      container.classList.add("hidden");
+      container.innerHTML = "";
+      return;
+    }
+    container.innerHTML = "";
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "turn-action-btn";
+    copyBtn.dataset.action = "copy-response";
+    copyBtn.title = "Copy response";
+    copyBtn.setAttribute("aria-label", "Copy response");
+    copyBtn.innerHTML = ICON_COPY;
+    copyBtn.addEventListener("click", () => handleCopyResponse(turn, "left", copyBtn));
+    container.appendChild(copyBtn);
+    container.classList.remove("hidden");
+    return;
+  }
+
+  const hasContent = Boolean(
+    turn.right?.text?.trim() || (turn.right?.claims && turn.right.claims.length > 0) || turn.right?.done
+  );
+  if (!hasContent) {
+    container.classList.add("hidden");
+    container.innerHTML = "";
+    return;
+  }
+  container.innerHTML = "";
+
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "turn-action-btn";
+  copyBtn.dataset.action = "copy-response";
+  copyBtn.title = "Copy VBM response";
+  copyBtn.setAttribute("aria-label", "Copy response");
+  copyBtn.innerHTML = ICON_COPY;
+  copyBtn.addEventListener("click", () => handleCopyResponse(turn, "right", copyBtn));
+  container.appendChild(copyBtn);
+
+  const linkBtn = document.createElement("button");
+  linkBtn.type = "button";
+  linkBtn.className = "turn-action-btn";
+  linkBtn.dataset.action = "copy-link";
+  linkBtn.title = "Copy shareable link";
+  linkBtn.setAttribute("aria-label", "Copy link");
+  linkBtn.innerHTML = ICON_LINK;
+  linkBtn.addEventListener("click", () => handleCopyShareLink(turn, linkBtn));
+  container.appendChild(linkBtn);
+
+  container.classList.remove("hidden");
 }
 
 function renderFollowUpChip(turn) {
@@ -1996,6 +2195,7 @@ function makeStreamEventHandler(turn, turnElsMap) {
           state.totals.leftOutTokens += Number(turn.left.outputTokens) || 0;
         }
         refs.leftTiming.textContent = parts.join(" · ") || "Done";
+        renderTurnActions(turn, "left");
         updatePaneHeaders();
         saveSessionTurns(state.sessionId, state.turns, state.totals);
         scrollPaneToBottom(dom.leftTurns);
@@ -2084,6 +2284,7 @@ function makeStreamEventHandler(turn, turnElsMap) {
         }
         refs.rightTiming.textContent = parts.join(" · ") || "Done";
 
+        renderTurnActions(turn, "right");
         renderFollowUpChip(turn);
         updatePaneHeaders();
         saveSessionTurns(state.sessionId, state.turns, state.totals);
@@ -2416,6 +2617,9 @@ async function handleNewChat() {
   dom.emptyState.classList.remove("hidden");
   updatePaneHeaders();
   renderDagView();
+  if (window.location.search) {
+    window.history.replaceState(null, "", window.location.pathname);
+  }
   dom.queryInput.focus();
 
   deleteSession(oldSessionId).catch(() => {
@@ -2687,11 +2891,12 @@ function bindEvents() {
   });
 }
 
-function restorePersistedTurns() {
-  const saved = loadSessionTurns(state.sessionId);
-  if (!saved || !saved.turns.length) return;
-  state.turns = saved.turns;
-  if (saved.totals) state.totals = { ...state.totals, ...saved.totals };
+function renderRestoredTurns(turns, totals) {
+  state.turns = turns;
+  if (totals) state.totals = { ...state.totals, ...totals };
+  turnEls.clear();
+  dom.leftTurns.innerHTML = "";
+  dom.rightTurns.innerHTML = "";
   for (const turn of state.turns) {
     const refs = createTurnDOM(turn);
     if (turn.left?.modelName && refs.leftModelBadge) refs.leftModelBadge.textContent = turn.left.modelName;
@@ -2701,6 +2906,7 @@ function restorePersistedTurns() {
       refs.leftError.classList.remove("hidden");
     }
     refs.leftTiming.textContent = turn.left?.elapsedMs != null ? formatMs(turn.left.elapsedMs) : "Done";
+    if (turn.left?.done || turn.left?.text) renderTurnActions(turn, "left");
 
     if (turn.right?.modelName && refs.rightModelBadge) {
       refs.rightModelBadge.textContent = `${turn.right.modelName} · ${turn.verifyMode || "verify"}`;
@@ -2714,19 +2920,36 @@ function restorePersistedTurns() {
       refs.rightError.classList.remove("hidden");
     }
     refs.rightTiming.textContent = turn.right?.elapsedMs != null ? formatMs(turn.right.elapsedMs) : "Done";
+    if (turn.right?.done || turn.right?.text) renderTurnActions(turn, "right");
     renderFollowUpChip(turn);
   }
   updatePaneHeaders();
 }
 
+function restorePersistedTurns() {
+  const saved = loadSessionTurns(state.sessionId);
+  if (!saved || !saved.turns.length) return;
+  renderRestoredTurns(saved.turns, saved.totals);
+}
+
 async function bootstrap() {
+  const params = new URLSearchParams(window.location.search);
+  const shareParam = (params.get("share") || "").trim();
+  const sandboxParam = (params.get("sandbox") || "").trim();
+  const queryParam = (params.get("q") || "").trim();
+  const modelParam = (params.get("model") || "").trim().toLowerCase();
+  const modeParam = (params.get("mode") || "").trim().toLowerCase();
+  const raceParam = params.get("race");
+
   applyTheme(state.theme);
-  setModel(state.model);
-  setVerifyMode(state.verifyMode);
+  setModel(modelParam && ["neon", "fable", "astra"].includes(modelParam) ? modelParam : state.model);
+  setVerifyMode(modeParam && ["fast", "scan", "verify"].includes(modeParam) ? modeParam : state.verifyMode);
   setMobilePane("left");
   updatePaneHeaders();
   bindEvents();
-  restorePersistedTurns();
+  if (!shareParam && !sandboxParam) {
+    restorePersistedTurns();
+  }
 
   const [healthRes, statsRes, startersRes, sandboxRes, autopilotRes, paperRes, dagRes] = await Promise.allSettled([
     fetchHealth(),
@@ -2773,6 +2996,35 @@ async function bootstrap() {
 
   if (dagRes.status === "fulfilled") {
     applyDagUpdate(dagRes.value);
+  }
+
+  if (shareParam) {
+    try {
+      const snap = await fetchShareSnapshot(shareParam);
+      if (Array.isArray(snap?.turns) && snap.turns.length) {
+        renderRestoredTurns(snap.turns, snap.totals || null);
+        if (snap.dag) applyDagUpdate(snap.dag);
+        showToast("Loaded shared VBM chat", "success");
+      }
+    } catch (err) {
+      showToast(err.message || "Shared link not found", "warn");
+      restorePersistedTurns();
+    }
+  } else if (sandboxParam) {
+    if (raceParam === "1" || raceParam === "0") {
+      raceToggleUserChanged = true;
+      if (dom.sandboxRaceToggle) dom.sandboxRaceToggle.checked = raceParam === "1";
+    }
+    const sc = (state.sandboxScenarios || []).find((s) => s.id === sandboxParam);
+    if (sc) {
+      runSandboxScenario(sc, state.model);
+    } else {
+      restorePersistedTurns();
+    }
+  } else if (queryParam) {
+    dom.queryInput.value = queryParam;
+    autoResizeTextarea();
+    dom.queryInput.focus();
   }
 
   if (state.localBridge.enabled && state.localBridge.token) {

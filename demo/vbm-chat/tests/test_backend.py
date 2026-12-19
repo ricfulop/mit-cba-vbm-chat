@@ -1641,3 +1641,49 @@ def test_gigalean_dynamic_label_and_publish_endpoint(tmp_path):
             json={"session_id": "pub-off-0001", "title": "Offline Publish", "author": "Tester"},
         )
         assert r_off.status_code == 503
+
+
+def test_share_snapshot_roundtrip_and_validation(env):
+    c = env.client
+    payload = {
+        "title": "Gauss sum check",
+        "sandbox_id": "withdrawal-diamond",
+        "turns": [
+            {
+                "turnId": "t_1",
+                "question": "Prove Gauss sum",
+                "model": "neon",
+                "verifyMode": "verify",
+                "left": {"text": "Base answer", "done": True},
+                "right": {"text": "Verified answer", "done": True, "claims": []},
+            }
+        ],
+        "dag": {"session_id": "s1", "active_count": 1, "nodes": [], "edges": []},
+        "totals": {"leftMs": 100, "rightMs": 50},
+    }
+    created = c.post("/api/shares", json=payload)
+    assert created.status_code == 200
+    share_id = created.json()["share_id"]
+    assert len(share_id) == 12 and all(ch in "0123456789abcdef" for ch in share_id)
+
+    fetched = c.get(f"/api/shares/{share_id}")
+    assert fetched.status_code == 200
+    assert fetched.headers.get("cache-control") == "public, max-age=3600"
+    data = fetched.json()
+    assert data["share_id"] == share_id
+    assert data["title"] == "Gauss sum check"
+    assert data["sandbox_id"] == "withdrawal-diamond"
+    assert data["turns"][0]["right"]["text"] == "Verified answer"
+    assert data["dag"]["active_count"] == 1
+
+    # Invalid and unknown IDs
+    assert c.get("/api/shares/BAD_ID").status_code == 422
+    assert c.get("/api/shares/%2e%2e%2fetc").status_code in (404, 422)
+    assert c.get("/api/shares/000000000000").status_code == 404
+
+    # Oversized payload rejected with 413
+    big_payload = {
+        "title": "Big",
+        "turns": [{"turnId": "big", "right": {"text": "x" * (520 * 1024)}}],
+    }
+    assert c.post("/api/shares", json=big_payload).status_code == 413
