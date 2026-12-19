@@ -46,7 +46,9 @@ FAMILY_ID = "chat"
 GLOBAL_KEY = "__global__"  # cannot collide with a validated session id
 MAX_IDENT_CHARS = 48
 _MOD_NAME_RE = re.compile(r"^Stored\.B_[0-9a-f]{16}$")
-_THEOREM_DECL_RE = re.compile(r"\b(theorem|lemma)\s+(Stored(?:\.[A-Za-z_][\w']*)+|[A-Za-z_][\w'.]*)")
+_THEOREM_DECL_RE = re.compile(
+    r"\b((?:noncomputable\s+)?(?:theorem|lemma|def|abbrev))\s+(Stored(?:\.[A-Za-z_][\w']*)+|[A-Za-z_][\w'.]*)"
+)
 _STORED_NAME_RE = re.compile(r"Stored(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
 
 
@@ -203,6 +205,7 @@ class SessionStoreManager:
             lean_code=str(r.get("lean_code", "")),
             pretty_type=str(r.get("pretty_type", "")),
             status=blk.status,
+            decl_kind="definition" if str(r.get("decl_kind", "theorem")) == "definition" else "theorem",
             olean_sha256=blk.olean_sha256,
             axioms=list(blk.axioms),
             direct_dep_ids=list(blk.direct_dep_ids),
@@ -413,6 +416,7 @@ class SessionStoreManager:
             "summary": summary,
             "lean_code": lean_code,
             "pretty_type": pretty_type,
+            "decl_kind": "definition" if str(verdict.get("decl_kind", "theorem")) == "definition" else "theorem",
             "proved_by_model": proved_by_model,
             "kernel_ms": kernel_ms,
             "elab_ms": elab_ms,
@@ -454,6 +458,18 @@ class SessionStoreManager:
         if promote_global and self.settings.use_global_cache and not dep_names:
             self._promote_global(blk, recipe)
         return node
+
+    def promote_block_to_global(self, session_id: str, block_id: str) -> bool:
+        """Public wrapper: promote a zero-dep active T0 block into the shared global cache."""
+        if not self.settings.use_global_cache or not self.exists(session_id):
+            return False
+        with self._open(session_id) as store:
+            blk = store.get_block(block_id)
+            if blk is None or blk.status != "active" or blk.direct_dep_ids:
+                return False
+            recipe = dict(blk.recipe)
+        self._promote_global(blk, recipe)
+        return True
 
     def _promote_global(self, blk: StoredBlock, recipe: dict[str, Any]) -> None:
         """Best-effort: duplicates (statement/const/block) are silently ignored."""

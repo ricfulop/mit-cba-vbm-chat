@@ -180,7 +180,7 @@ def test_admit_reuse_recheck_withdraw(pool, settings, tmp_path):
         "theorem Stored.X : IO Unit = IO Unit := rfl",
         "theorem Stored.X : _root_.System.FilePath = System.FilePath := rfl",
         "open Lean.Meta\ntheorem Stored.X : True := trivial",
-        "def Stored.X := 1",
+        "partial def Stored.X (n : Nat) : Nat := Stored.X n",
         "@[simp] theorem Stored.X : True := trivial",
         "private theorem Stored.X : True := trivial",
         "noncomputable theorem Stored.X : True := trivial",
@@ -544,3 +544,97 @@ def test_autopilot_kernel_demos_real_lean_daemon(pool, tmp_path):
                 stores.session_dir(team["session_id"]),
             ) as st:
                 assert st.verify_all_receipts(verify_olean_on_disk=True) == dag.active_count + dag.withdrawn_count
+
+
+def test_safe_definition_and_abbrev_real_lean_daemon(pool, tmp_path):
+    """Phase 2: safe def/abbrev compile to .olean, can be cited by theorems, withdraw cascades, unsafe rejected."""
+    sdir = tmp_path / "defs"
+    with IncrementalVbmStore(sdir / "store.db", sdir) as store:
+        bid1 = f"blk_{101:016x}"
+        mod1 = mod_name_for_block_id(bid1)
+        out1 = store.olean_path_for(bid1)
+        dres = pool.verify_theorem(
+            "Stored.LyapMargin",
+            "def Stored.LyapMargin (n : Nat) : Int := (n : Int) * (n : Int) - 5 * (n : Int) - 12",
+            mod_name=mod1,
+            out_olean=out1,
+            base_import="Init",
+        )
+        assert dres.ok and dres.stage == "done", dres
+        assert dres.verdict.get("decl_kind") == "definition"
+        blk1 = store.admit(
+            BlockAdmission(
+                family_id="chat",
+                slot=1,
+                const_name="Stored.LyapMargin",
+                statement=dres.pretty_type,
+                block_id=bid1,
+                mod_name=mod1,
+                olean_path=out1,
+                olean_sha256=dres.olean_sha256,
+                verdict=dres.verdict,
+                recipe={"decl_kind": "definition"},
+            )
+        )
+
+        # abbrev support
+        bid_ab = f"blk_{102:016x}"
+        mod_ab = mod_name_for_block_id(bid_ab)
+        out_ab = store.olean_path_for(bid_ab)
+        ares = pool.verify_theorem(
+            "Stored.MarginAlias",
+            "abbrev Stored.MarginAlias (n : Nat) : Int := Stored.LyapMargin n",
+            mod_name=mod_ab,
+            out_olean=out_ab,
+            base_import="Init",
+            direct_stored_mods=[blk1.mod_name],
+            authorized_stored=store.authorized_closure_refs(["Stored.LyapMargin"]),
+        )
+        assert ares.ok and ares.stage == "done", ares
+        assert ares.verdict.get("decl_kind") == "definition"
+
+        # Downstream theorem citing the admitted def
+        bid2 = f"blk_{103:016x}"
+        mod2 = mod_name_for_block_id(bid2)
+        out2 = store.olean_path_for(bid2)
+        refs = store.authorized_closure_refs(["Stored.LyapMargin"])
+        tres = pool.verify_theorem(
+            "Stored.LyapMarginAt7",
+            "theorem Stored.LyapMarginAt7 : 0 < Stored.LyapMargin 7 := by decide",
+            mod_name=mod2,
+            out_olean=out2,
+            base_import="Init",
+            direct_stored_mods=[blk1.mod_name],
+            authorized_stored=refs,
+        )
+        assert tres.ok and tres.stage == "done", tres
+        assert "Stored.LyapMargin" in tres.verdict["deps"]
+        store.admit(
+            BlockAdmission(
+                family_id="chat",
+                slot=2,
+                const_name="Stored.LyapMarginAt7",
+                statement=tres.pretty_type,
+                block_id=bid2,
+                mod_name=mod2,
+                olean_path=out2,
+                olean_sha256=tres.olean_sha256,
+                verdict=tres.verdict,
+                recipe={"decl_kind": "theorem"},
+                direct_dep_names=tuple(tres.verdict["deps"]),
+            )
+        )
+
+        # Withdrawing def cascades cleanly to dependent theorem
+        rep = store.withdraw("Stored.LyapMargin", family_id="chat")
+        assert sorted(rep.retired_const_names) == ["Stored.LyapMargin", "Stored.LyapMarginAt7"]
+
+    # Firewall rejects partial def, unsafe def, private def, and sorry inside def
+    for bad_name, bad_code in (
+        ("Stored.BadPartial", "partial def Stored.BadPartial (n : Nat) : Nat := Stored.BadPartial n"),
+        ("Stored.BadUnsafe", "unsafe def Stored.BadUnsafe (n : Nat) : Nat := n"),
+        ("Stored.BadPrivate", "private def Stored.BadPrivate (n : Nat) : Nat := n"),
+        ("Stored.BadSorryDef", "def Stored.BadSorryDef : Nat := sorry"),
+    ):
+        rej = pool.verify_theorem(bad_name, bad_code, base_import="Init", emit=False)
+        assert not rej.ok and rej.stage == "firewall", f"{bad_name}: {rej}"

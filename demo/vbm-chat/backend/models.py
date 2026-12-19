@@ -133,6 +133,7 @@ class ClaimRecord(BaseModel):
     block_id: str | None = None
     mod_name: str | None = None
     trust_level: TrustLevel = TrustLevel.UNVERIFIED
+    decl_kind: Literal["theorem", "definition"] = "theorem"
     lean_code: str = ""
     pretty_type: str = ""
     olean_sha256: str = ""
@@ -162,6 +163,7 @@ class BlockNode(BaseModel):
     lean_code: str = ""
     pretty_type: str = ""
     status: str = "active"
+    decl_kind: Literal["theorem", "definition"] = "theorem"
     olean_sha256: str = ""
     axioms: list[str] = Field(default_factory=list)
     direct_dep_ids: list[str] = Field(default_factory=list)
@@ -410,6 +412,7 @@ class StarterPrompt(BaseModel):
 class AutopilotStatus(StrEnum):
     IDLE = "idle"
     RUNNING = "running"
+    PAUSED = "paused"
     SOLVED = "solved"
     BUDGET_EXHAUSTED = "budget_exhausted"
     STOPPED = "stopped"
@@ -444,6 +447,10 @@ class LeverAction(StrEnum):
     WITHDRAW = "withdraw"
     RELAY = "relay"
     STEER = "steer"
+    SYNTHESIZE = "synthesize"
+    T4_PASSED = "t4_passed"
+    T4_FALSIFIED = "t4_falsified"
+    PROMOTE = "promote"
     SOLVED = "solved"
 
 
@@ -706,3 +713,149 @@ class ShareSnapshotResponse(BaseModel):
     turns: list[dict[str, Any]] = Field(default_factory=list)
     dag: dict[str, Any] | None = None
     totals: dict[str, Any] | None = None
+
+
+# ------------------------------------------------------------------ Phase 1-3: Durable Jobs, T4 Screening, Promotions
+class T4VariableDomain(BaseModel):
+    name: str = Field(..., min_length=1, max_length=32)
+    low: float = -10.0
+    high: float = 10.0
+    integer: bool = False
+
+
+class T4ScreenRequest(BaseModel):
+    title: str = Field("Candidate conjecture", max_length=160)
+    variables: list[T4VariableDomain] = Field(..., min_length=1, max_length=8)
+    precondition_expr: str = Field("True", max_length=500)
+    candidate_expr: str = Field("", max_length=500)
+    property_expr: str = Field(..., min_length=1, max_length=600)
+    num_samples: int = Field(4000, ge=50, le=20000)
+    seed: int = 42
+
+
+class T4ScreenResult(BaseModel):
+    passed: bool
+    trust_level: Literal["T4_NUMERIC", "T4_FALSIFIED", "UNVERIFIED"] = "UNVERIFIED"
+    samples_tested: int = 0
+    precondition_hits: int = 0
+    elapsed_ms: float = 0.0
+    counterexample: dict[str, Any] | None = None
+    min_margin: float | None = None
+    summary: str = ""
+    error: str | None = None
+
+
+class AutopilotJobCreateRequest(BaseModel):
+    challenge_id: str = Field("henon-radius", min_length=1, max_length=64)
+    custom_problem: str = Field("", max_length=4000)
+    mode: AutopilotMode = AutopilotMode.LIVE
+    verification_mode: AutopilotVerifyMode = AutopilotVerifyMode.VERIFY
+    team_count: int = Field(2, ge=1, le=10)
+    max_rounds: int = Field(24, ge=1, le=10_000)
+    max_work_tokens: int = Field(250_000, ge=1000, le=50_000_000)
+    max_hours: float = Field(24.0, ge=0.01, le=720.0)
+    models: list[ModelId] = Field(
+        default_factory=lambda: [ModelId.FABLE, ModelId.NEON, ModelId.ASTRA]
+    )
+    reviewer_model: ModelId = ModelId.FABLE
+    enable_refresh: bool = True
+    enable_outside_review: bool = True
+    enable_escalation: bool = True
+    enable_t4_synthesis: bool = True
+    auto_publish_gigalean: bool = False
+    include_solo_baseline: bool = True
+    verified_only: bool = False
+    model_overrides: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("models")
+    @classmethod
+    def _check_job_models(cls, value: list[ModelId]) -> list[ModelId]:
+        deduped = list(dict.fromkeys(value))
+        if not deduped:
+            raise ValueError("models must contain at least one model")
+        return deduped
+
+    @field_validator("model_overrides")
+    @classmethod
+    def _check_job_overrides(cls, value: dict[str, str]) -> dict[str, str]:
+        allowed = {"neon", "fable", "astra"}
+        cleaned: dict[str, str] = {}
+        for k, v in value.items():
+            if k not in allowed:
+                raise ValueError(f"invalid model_overrides key: {k}")
+            s = str(v or "").strip()
+            if not s:
+                continue
+            if not MODEL_OVERRIDE_RE.fullmatch(s):
+                raise ValueError(f"invalid model_override identifier for {k}")
+            cleaned[k] = s
+        return cleaned
+
+
+class AutopilotJobResumeRequest(BaseModel):
+    extra_rounds: int = Field(24, ge=1, le=5000)
+    extra_work_tokens: int = Field(250_000, ge=1000, le=50_000_000)
+    extra_hours: float = Field(24.0, ge=0.01, le=720.0)
+    steering_note: str = Field("", max_length=2000)
+    force_refresh: bool = False
+    force_outside_review: bool = False
+    add_subgoal_title: str = Field("", max_length=160)
+    add_subgoal_statement: str = Field("", max_length=600)
+    verification_mode: AutopilotVerifyMode | None = None
+    auto_publish_gigalean: bool | None = None
+    models: list[ModelId] | None = None
+    reviewer_model: ModelId | None = None
+    model_overrides: dict[str, str] = Field(default_factory=dict)
+
+
+class AutopilotJobSteerRequest(BaseModel):
+    steering_note: str = Field("", max_length=2000)
+    add_subgoal_title: str = Field("", max_length=160)
+    add_subgoal_statement: str = Field("", max_length=600)
+    force_refresh: bool = False
+    force_outside_review: bool = False
+
+
+class PromotionRecord(BaseModel):
+    id: int = 0
+    run_id: str
+    const_name: str
+    statement_sha256: str = ""
+    status: str
+    submission_id: str = ""
+    vbm_block_id: str = ""
+    reason: str = ""
+    created_at: float = 0.0
+
+
+class AutopilotJobSummary(BaseModel):
+    run_id: str
+    challenge_id: str
+    title: str
+    problem: str = ""
+    mode: AutopilotMode
+    verification_mode: AutopilotVerifyMode = AutopilotVerifyMode.VERIFY
+    status: AutopilotStatus
+    created_at: float
+    updated_at: float
+    elapsed_ms: float = 0.0
+    max_hours: float = 24.0
+    max_rounds: int = 24
+    max_work_tokens: int = 250_000
+    enable_t4_synthesis: bool = True
+    auto_publish_gigalean: bool = False
+    total_effective_work_w: int = 0
+    total_verified_blocks: int = 0
+    t4_passed_count: int = 0
+    t4_falsified_count: int = 0
+    promoted_count: int = 0
+    best_metric: float | None = None
+    winner_label: str | None = None
+    last_seq: int = 0
+    teams: list[AutopilotTeamSummary] = Field(default_factory=list)
+
+
+class AutopilotJobDetail(AutopilotJobSummary):
+    events: list[AutopilotEventLog] = Field(default_factory=list)
+    work_points: list[AutopilotWorkPoint] = Field(default_factory=list)
+    promotions: list[PromotionRecord] = Field(default_factory=list)

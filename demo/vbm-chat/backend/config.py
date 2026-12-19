@@ -86,6 +86,7 @@ class Settings:
     session_ttl_hours: float
     use_global_cache: bool
     cors_origins: tuple[str, ...]
+    gigalean_key: str | None = None
 
     @property
     def sessions_dir(self) -> Path:
@@ -153,4 +154,5 @@ class Settings:
             session_ttl_hours=_env_float("VBM_CHAT_SESSION_TTL_HOURS", 24.0),
             use_global_cache=_env_bool("VBM_CHAT_USE_GLOBAL_CACHE", True),
             cors_origins=cors_origins,
+            gigalean_key=os.environ.get("VBM_GIGALEAN_KEY") or None,
         )

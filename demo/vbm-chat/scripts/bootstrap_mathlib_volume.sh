@@ -45,6 +45,7 @@ lake env printenv LEAN_PATH > .lean_path
 echo "[bootstrap_mathlib] Cleaning download caches and .git metadata..."
 rm -rf "${XDG_CACHE_HOME}" "${TMPDIR}" "${HOME}" "${CHAT_DST}/.lake/packages"/*/.git
 
+sha256sum /app/demo/vbm-chat/lean/VbmChat/Verifier.lean | awk '{print $1}' > "${CHAT_DST}/.verifier_sha"
 date -u +%Y-%m-%dT%H:%M:%SZ > "${CHAT_DST}/.ready"
 echo "[bootstrap_mathlib] Done! Ready marker written to ${CHAT_DST}/.ready"
 df -h /data

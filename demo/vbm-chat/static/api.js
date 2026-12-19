@@ -313,3 +313,78 @@ export function createShareSnapshot(payload) {
 export function fetchShareSnapshot(shareId) {
   return fetchJson(`/api/shares/${encodeURIComponent(shareId)}`);
 }
+
+export function listAutopilotJobs(limit = 30) {
+  return fetchJson(`/api/autopilot/jobs?limit=${encodeURIComponent(limit)}`);
+}
+
+export function createAutopilotJob(payload, apiKeys = {}) {
+  return fetchJson("/api/autopilot/jobs", {
+    method: "POST",
+    headers: buildHeaders(apiKeys || {}, true),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getAutopilotJob(runId) {
+  return fetchJson(`/api/autopilot/jobs/${encodeURIComponent(runId)}`);
+}
+
+export async function streamAutopilotJobEvents(runId, afterSeq = 0, onEvent, signal) {
+  const response = await fetch(
+    `/api/autopilot/jobs/${encodeURIComponent(runId)}/events?after_seq=${encodeURIComponent(afterSeq)}`,
+    {
+      method: "GET",
+      headers: { Accept: "text/event-stream" },
+      signal,
+    }
+  );
+  await consumeSse(response, onEvent);
+}
+
+export function pauseAutopilotJob(runId) {
+  return fetchJson(`/api/autopilot/jobs/${encodeURIComponent(runId)}/pause`, {
+    method: "POST",
+  });
+}
+
+export function resumeAutopilotJob(runId, payload = {}, apiKeys = {}) {
+  return fetchJson(`/api/autopilot/jobs/${encodeURIComponent(runId)}/resume`, {
+    method: "POST",
+    headers: buildHeaders(apiKeys || {}, true),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function steerAutopilotJob(runId, payload) {
+  return fetchJson(`/api/autopilot/jobs/${encodeURIComponent(runId)}/steer`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function stopAutopilotJob(runId) {
+  return fetchJson(`/api/autopilot/jobs/${encodeURIComponent(runId)}/stop`, {
+    method: "POST",
+  });
+}
+
+export function listJobPromotions(runId) {
+  return fetchJson(`/api/autopilot/jobs/${encodeURIComponent(runId)}/promotions`);
+}
+
+export function promoteJob(runId, apiKeys = {}) {
+  return fetchJson(`/api/autopilot/jobs/${encodeURIComponent(runId)}/promote`, {
+    method: "POST",
+    headers: buildHeaders(apiKeys || {}, false),
+  });
+}
+
+export function screenT4Conjecture(payload) {
+  return fetchJson("/api/t4/screen", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}

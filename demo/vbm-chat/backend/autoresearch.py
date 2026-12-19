@@ -44,6 +44,8 @@ from .models import (
     ModelId,
     StallFloor,
     SubgoalStatus,
+    T4ScreenRequest,
+    T4VariableDomain,
     VerifyOutcome,
 )
 from .orchestrator import (
@@ -51,11 +53,13 @@ from .orchestrator import (
     MAX_CODE_CHARS,
     VerifierProtocol,
     _clip,
+    _has_single_decl,
     _has_single_theorem,
     keyword_query,
     rename_declared,
 )
 from .prompts import _LEAN_RULES
+from .t4_screener import screen_conjecture_t4
 from .store_manager import (
     GlobalCacheConflict,
     SessionStoreManager,
@@ -1136,15 +1140,21 @@ class AutopilotEngine:
         proved_by_model: str,
         base_import: str,
         emit_on_success: bool = True,
+        allow_def: bool = False,
         on_verify_start: Callable[[str, int], Awaitable[None]] | None = None,
     ) -> tuple[VerifyOutcome, BlockNode | None, list[str]]:
         assert self.verifier is not None
         code = strip_comments(raw_code).strip()
-        if not _has_single_theorem(code):
+        ok_decl = _has_single_decl(code) if allow_def else _has_single_theorem(code)
+        if not ok_decl:
             return (
                 VerifyOutcome(
                     ok=False, stage="syntax", ident=desired_ident,
-                    error="Lean source must contain exactly one theorem declaration.",
+                    error=(
+                        "Lean source must contain exactly one theorem, def, or abbrev declaration."
+                        if allow_def
+                        else "Lean source must contain exactly one theorem declaration."
+                    ),
                 ),
                 None,
                 [],
@@ -1160,7 +1170,7 @@ class AutopilotEngine:
             )
         base_ident = desired_ident or declared_ident(code) or title or "Lemma"
         ident = await asyncio.to_thread(self.stores.next_unique_ident, ts.session_id, base_ident)
-        code = rename_declared(code, ident)
+        code = rename_declared(code, ident, allow_def=allow_def)
         statement = extract_statement(code)
 
         # Salt emission target with session_id so independent teams never collide in OleanCache.
@@ -2703,11 +2713,12 @@ class AutopilotEngine:
                     ts.last_stall_floor = StallFloor.NONE
 
                     metric_val: float | None = None
-                    if challenge.goal_kind == "bound_tighten" and extractor is not None:
+                    is_def = node is not None and getattr(node, "decl_kind", "theorem") == "definition"
+                    if not is_def and challenge.goal_kind == "bound_tighten" and extractor is not None:
                         metric_val = extractor(outcome.pretty_type)
                         if _is_better_metric(challenge.metric_direction, metric_val, ts.best_metric):
                             ts.best_metric = metric_val
-                    if active_sg is not None:
+                    if not is_def and active_sg is not None:
                         active_sg.attempts += 1
                         if challenge.goal_kind == "proof_dag" or (
                             metric_val is not None
@@ -3069,4 +3080,245 @@ class AutopilotEngine:
             f"DEAD ENDS (avoid repeating):\n{dead_txt}\n\n"
             f"RECENT WORKING NOTES:\n{scratch_txt}\n\n"
             'Reply with ONE JSON object: {"title": "...", "ident": "Stored.<Name>", "lean_code": "...", "notes": "..."}'
+        )
+
+    async def _run_t4_synthesis_step(
+        self,
+        ts: _TeamState,
+        challenge: AutopilotChallenge,
+        req: AutopilotStartRequest,
+        api_keys: ApiKeys,
+        mathlib: bool,
+        base_import: str,
+        hits: Sequence[GigaLeanHit],
+        emit_event: Any,
+        emit_work_point: Any,
+        emit_team: Any,
+        emit_activity: Any,
+    ) -> None:
+        """Phase 2: Propose new definitions / Lyapunov functionals, screen at T4, formalize survivors."""
+        await emit_activity(
+            ts,
+            phase="synthesizing",
+            model="T4 Screener",
+            detail="Screening candidate definitions & invariants numerically before Lean elaboration…",
+        )
+        proposals: list[dict[str, Any]] = []
+        if req.mode == AutopilotMode.KERNEL_DEMO:
+            if challenge.id == "henon-radius":
+                proposals = [
+                    {
+                        "title": "Flawed linear escape candidate",
+                        "ident": "Stored.Synth_HenonLinearBad",
+                        "lean_def": "",
+                        "conjecture_stmt": "|x*x + c - b*y| > |x| for |x| > 5",
+                        "t4_spec": {
+                            "title": "Henon linear R=5",
+                            "variables": [
+                                {"name": "x", "low": 6, "high": 10, "integer": True},
+                                {"name": "y", "low": 4, "high": 6, "integer": True},
+                                {"name": "b", "low": 3, "high": 4, "integer": True},
+                                {"name": "c", "low": -12, "high": -6, "integer": True},
+                            ],
+                            "precondition_expr": "abs(x) > 5 and abs(y) <= abs(x)",
+                            "candidate_expr": "abs(x*x + c - b*y) - abs(x)",
+                            "property_expr": "V > 0",
+                            "num_samples": 1200,
+                            "seed": 7,
+                        },
+                    },
+                    {
+                        "title": "Henon quadratic escape margin",
+                        "ident": "Stored.Synth_HenonMargin",
+                        "lean_def": "def Stored.Synth_HenonMargin (n : Nat) : Int := (n : Int) * (n : Int) - 5 * (n : Int) - 12",
+                        "conjecture_stmt": "∀ n : Nat, 7 ≤ n → 0 < Stored.Synth_HenonMargin n",
+                        "t4_spec": {
+                            "title": "Henon quadratic margin n >= 7",
+                            "variables": [{"name": "n", "low": 7, "high": 60, "integer": True}],
+                            "precondition_expr": "n >= 7",
+                            "candidate_expr": "n * n - 5 * n - 12",
+                            "property_expr": "V > 0",
+                            "num_samples": 600,
+                            "seed": 11,
+                        },
+                    },
+                ]
+            elif challenge.id == "lyapunov-horizon":
+                proposals = [
+                    {
+                        "title": "Flawed horizon T=6 candidate",
+                        "ident": "Stored.Synth_LyapBad6",
+                        "lean_def": "",
+                        "conjecture_stmt": "V(0) <= 64 and 2*V(k+1) <= V(k) implies V(6) = 0",
+                        "t4_spec": {
+                            "title": "Lyapunov T=6",
+                            "variables": [{"name": "v0", "low": 0, "high": 64, "integer": True}],
+                            "precondition_expr": "v0 == 64",
+                            "candidate_expr": "v0 // 64",
+                            "property_expr": "V == 0",
+                            "num_samples": 200,
+                            "seed": 3,
+                        },
+                    },
+                    {
+                        "title": "Geometric decay Lyapunov bound",
+                        "ident": "Stored.Synth_LyapDecay",
+                        "lean_def": "def Stored.Synth_LyapDecay (v0 : Nat) : Nat := v0 / 128",
+                        "conjecture_stmt": "∀ v0 : Nat, v0 ≤ 64 → Stored.Synth_LyapDecay v0 = 0",
+                        "t4_spec": {
+                            "title": "Lyapunov T=7 decay",
+                            "variables": [{"name": "v0", "low": 0, "high": 64, "integer": True}],
+                            "precondition_expr": "v0 >= 0 and v0 <= 64",
+                            "candidate_expr": "v0 // 128",
+                            "property_expr": "V == 0",
+                            "num_samples": 300,
+                            "seed": 5,
+                        },
+                    },
+                ]
+            else:
+                return
+        else:
+            synth_model = req.reviewer_model
+            synth_label = _MODEL_DISPLAY.get(synth_model, synth_model.value)
+            override = req.model_overrides.get(synth_model.value)
+            prompt = (
+                f"PROBLEM: {challenge.problem}\n"
+                f"ENV: {'Mathlib 4' if mathlib else 'Lean 4.36 Core (Init)'}\n"
+                f"DEAD ENDS: {'; '.join(ts.dead_ends[-6:]) or '(none)'}\n"
+                f"GIGALEAN HITS: {', '.join(h.name for h in hits[:6]) or '(none)'}\n\n"
+                "Propose up to 2 NEW definitions / candidate Lyapunov or entropy functionals with a pure Python T4 "
+                "numerical pre-screen spec. Return ONE JSON object:\n"
+                '{"proposals": [{"title": "...", "ident": "Stored.Synth_...", "lean_def": "def Stored.Synth_... := ...", '
+                '"conjecture_stmt": "...", "t4_spec": {"title": "...", "variables": [{"name": "x", "low": -10, "high": 10, "integer": true}], '
+                '"precondition_expr": "True", "candidate_expr": "...", "property_expr": "V >= 0", "num_samples": 2000}}]}'
+            )
+            try:
+                data, usage = await self._complete_json_with_progress(
+                    synth_model,
+                    "You synthesize new Lean 4 definitions and candidate invariants/Lyapunov functionals screened at T4.",
+                    prompt,
+                    api_keys=api_keys,
+                    model_override=override,
+                    max_tokens=1600,
+                )
+                ts.effective_work_w += usage.output_tokens
+                ts.input_tokens += usage.input_tokens
+                raw_props = data.get("proposals")
+                if isinstance(raw_props, list):
+                    proposals = [p for p in raw_props[:2] if isinstance(p, dict)]
+            except Exception:
+                return
+            await emit_event(
+                ts,
+                action=LeverAction.SYNTHESIZE,
+                model=synth_label,
+                title=f"Synthesized {len(proposals)} candidate definition(s)",
+                detail="Screening numerically at T4 before invoking Lean 4 kernel.",
+            )
+
+        for prop in proposals:
+            raw_t4 = prop.get("t4_spec")
+            if not isinstance(raw_t4, dict):
+                continue
+            try:
+                t4_req = T4ScreenRequest(
+                    title=str(raw_t4.get("title") or prop.get("title") or "Candidate"),
+                    variables=[T4VariableDomain.model_validate(v) for v in (raw_t4.get("variables") or [])],
+                    precondition_expr=str(raw_t4.get("precondition_expr") or "True"),
+                    candidate_expr=str(raw_t4.get("candidate_expr") or ""),
+                    property_expr=str(raw_t4.get("property_expr") or ""),
+                    num_samples=min(6000, max(50, int(raw_t4.get("num_samples", 1500)))),
+                    seed=int(raw_t4.get("seed", 42)),
+                )
+            except Exception:
+                continue
+            res = await asyncio.to_thread(screen_conjecture_t4, t4_req)
+            title = _clip(str(prop.get("title") or t4_req.title), 140)
+            if not res.passed and res.trust_level == "T4_FALSIFIED":
+                ts.dead_ends.append(f"T4 falsified '{title}': {res.summary}")
+                await emit_event(
+                    ts,
+                    action=LeverAction.T4_FALSIFIED,
+                    model="T4 Screener",
+                    title=f"T4 falsified: {title}",
+                    detail=res.summary,
+                    trust_level="T4_FALSIFIED",
+                    kernel_ms=res.elapsed_ms,
+                )
+                continue
+            if res.passed:
+                await emit_event(
+                    ts,
+                    action=LeverAction.T4_PASSED,
+                    model="T4 Screener",
+                    title=f"T4 survived: {title}",
+                    detail=res.summary,
+                    trust_level="T4_NUMERIC",
+                    kernel_ms=res.elapsed_ms,
+                )
+                lean_def = str(prop.get("lean_def") or "").strip()
+                if (
+                    lean_def
+                    and ts.verification_mode == AutopilotVerifyMode.VERIFY
+                    and self.verifier is not None
+                    and self.lean_state.ready
+                ):
+                    outcome, node, _ = await self._verify_and_admit(
+                        ts,
+                        desired_ident=str(prop.get("ident") or "Stored.Synth_Def"),
+                        title=title,
+                        summary=f"T4-screened definition ({res.precondition_hits} probes)",
+                        raw_code=lean_def,
+                        proved_by_model="T4→T0 Synthesizer",
+                        base_import=base_import,
+                        emit_on_success=True,
+                        allow_def=True,
+                    )
+                    if outcome.ok and node is not None:
+                        await asyncio.to_thread(self._sync_store_counts, self.stores, ts)
+                        await emit_event(
+                            ts,
+                            action=LeverAction.SYNTHESIZE,
+                            model="Lean 4.36",
+                            title=f"Admitted definition {node.const_name}",
+                            detail="Safe total definition compiled to .olean (does not score target until used in a theorem).",
+                            const_name=node.const_name,
+                            lean_code=node.lean_code,
+                            trust_level="T0_KERNEL",
+                            kernel_ms=outcome.kernel_ms,
+                        )
+                        conj = str(prop.get("conjecture_stmt") or "").strip()
+                        if conj and len(ts.frontier) < 8:
+                            cid = f"synth_{sum(1 for s in ts.frontier if s.id.startswith('synth_')) + 1}"
+                            ts.frontier.append(
+                                AutopilotSubgoal(
+                                    id=cid,
+                                    title=_clip(f"Prove {title}", 120),
+                                    statement=_clip(conj, 500),
+                                    target_ident=f"{node.const_name}_Spec",
+                                )
+                            )
+                        await emit_team(ts)
+        await emit_work_point(ts, LeverAction.SYNTHESIZE)
+
+    async def _auto_promote_run(
+        self,
+        run: _RunState,
+        job_store: Any,
+        *,
+        gigalean_key: str | None = None,
+        emit_event: Any = None,
+        dry_run: bool = False,
+    ) -> list[Any]:
+        from .promotion import promote_job_blocks
+
+        return await promote_job_blocks(
+            run,
+            stores=self.stores,
+            gigalean=self.gigalean,
+            job_store=job_store,
+            gigalean_key=gigalean_key,
+            emit_event=emit_event,
+            dry_run=dry_run,
         )

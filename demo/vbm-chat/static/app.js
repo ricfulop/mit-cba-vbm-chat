@@ -21,10 +21,10 @@ import {
   streamSandboxRun,
   verifyClaim,
   withdrawBlock,
-} from "./api.js?v=20261219d";
-import { initAutopilot, openAutopilotDrawer, refreshAutopilotModeHint, renderAutopilotChallenges } from "./autopilot.js?v=20261219d";
-import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219d";
-import { renderPaperTab } from "./paper.js?v=20261219d";
+} from "./api.js?v=20261219e";
+import { initAutopilot, openAutopilotDrawer, refreshAutopilotModeHint, renderAutopilotChallenges } from "./autopilot.js?v=20261219e";
+import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219e";
+import { renderPaperTab } from "./paper.js?v=20261219e";
 import {
   escapeHtml,
   formatCompactNumber,
@@ -35,13 +35,13 @@ import {
   safeUrl,
   tierBadgeClass,
   trustMeta,
-} from "./render.js?v=20261219d";
+} from "./render.js?v=20261219e";
 import {
   checkBridgeHealth,
   normalizeBridgeUrl,
   runLocalBridgeChatTurn,
   streamSandboxLeftViaBridge,
-} from "./local_bridge.js?v=20261219d";
+} from "./local_bridge.js?v=20261219e";
 import {
   MODE_HINTS,
   MODEL_LABELS,
@@ -63,7 +63,7 @@ import {
   saveSessionTurns,
   saveTheme,
   state,
-} from "./state.js?v=20261219d";
+} from "./state.js?v=20261219e";
 
 const $ = (id) => document.getElementById(id);
 
@@ -138,12 +138,20 @@ const dom = {
   apModelNeon: $("ap-model-neon"),
   apModelAstra: $("ap-model-astra"),
   apReviewerModel: $("ap-reviewer-model"),
+  apJobHours: $("ap-job-hours"),
   apStartBtn: $("ap-start-btn"),
+  apBgStartBtn: $("ap-bg-start-btn"),
   apStopBtn: $("ap-stop-btn"),
   apToggleRefresh: $("ap-toggle-refresh"),
   apToggleReview: $("ap-toggle-review"),
   apToggleEscalate: $("ap-toggle-escalate"),
   apToggleSolo: $("ap-toggle-solo"),
+  apToggleT4: $("ap-toggle-t4"),
+  apToggleAutopromote: $("ap-toggle-autopromote"),
+  apJobsPanel: $("ap-jobs-panel"),
+  apJobsCount: $("ap-jobs-count"),
+  apJobsRefreshBtn: $("ap-jobs-refresh-btn"),
+  apJobsList: $("ap-jobs-list"),
   apModeHint: $("ap-mode-hint"),
   apActivityBar: $("ap-activity-bar"),
   apActivityPills: $("ap-activity-pills"),

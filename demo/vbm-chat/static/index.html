@@ -17,7 +17,7 @@
   <script defer src="/static/vendor/katex/contrib/copy-tex.min.js"></script>
 
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230b0d10'/%3E%3Cpath d='M4 6l8 13 8-13' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M8.5 6L12 11.5 15.5 6' fill='none' stroke='%2310b981' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=20261219d">
+  <link rel="stylesheet" href="/static/styles.css?v=20261219e">
 </head>
 <body>
   <div class="app-shell">
@@ -389,8 +389,20 @@
             </select>
           </div>
 
+          <div class="control-group">
+            <label class="control-label" for="ap-job-hours">Horizon</label>
+            <select id="ap-job-hours" class="select-input ap-select-sm" title="Maximum wall-clock duration for durable background jobs">
+              <option value="1">1h</option>
+              <option value="6">6h</option>
+              <option value="24" selected>24h</option>
+              <option value="168">7d</option>
+              <option value="720">30d</option>
+            </select>
+          </div>
+
           <div class="ap-run-actions">
             <button id="ap-start-btn" class="primary-btn" type="button">Start Self-Driving</button>
+            <button id="ap-bg-start-btn" class="ghost-btn" type="button" title="Run detached in SQLite-backed background worker across browser disconnects and restarts">Background Job</button>
             <button id="ap-stop-btn" class="stop-btn hidden" type="button">Stop</button>
           </div>
         </div>
@@ -402,10 +414,22 @@
             <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-toggle-review" checked><span>◎ Outside Review</span></label>
             <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-toggle-escalate" checked><span>↑ Escalation</span></label>
             <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-toggle-solo" checked><span>Solo Baseline</span></label>
+            <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-toggle-t4" checked><span>⚗ T4 Synthesis</span></label>
+            <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-toggle-autopromote"><span>↑ Auto-Promote T0 → GigaLean</span></label>
           </div>
           <span id="ap-mode-hint" class="mode-hint">Runs real Lean 4.36 kernel, .olean admission, stalls &amp; withdrawals with zero API keys</span>
         </div>
       </section>
+
+      <details id="ap-jobs-panel" class="ap-jobs-panel">
+        <summary class="ap-jobs-summary">
+          <span class="ap-jobs-title">Durable Research Jobs <span id="ap-jobs-count" class="badge badge--neutral">0</span></span>
+          <button type="button" id="ap-jobs-refresh-btn" class="ghost-btn btn-sm">Refresh</button>
+        </summary>
+        <div id="ap-jobs-list" class="ap-jobs-list">
+          <div class="dag-empty">No durable background jobs yet.</div>
+        </div>
+      </details>
 
       <section id="ap-activity-bar" class="ap-activity-bar hidden" aria-live="polite">
         <div class="ap-activity-head">
@@ -1004,6 +1028,6 @@ cd demo/vbm-chat &amp;&amp; VBM_CHAT_ALLOW_LOCAL_CLI=1 VBM_CHAT_LEAN_WORKERS=4 u
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=20261219d"></script>
+  <script type="module" src="/static/app.js?v=20261219e"></script>
 </body>
 </html>

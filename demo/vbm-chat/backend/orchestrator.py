@@ -50,10 +50,10 @@ from .store_manager import (
 Event = tuple[str, dict[str, Any]]
 _DONE = object()
 MAX_CODE_CHARS = 16_000
-_DECL_RE = re.compile(r"\b(theorem|lemma)\s+[A-Za-z_][\w'.]*")
+_DECL_RE = re.compile(r"\b((?:noncomputable\s+)?(?:theorem|lemma|def|abbrev))\s+[A-Za-z_][\w'.]*")
 _FENCE_RE = re.compile(r"```(?:lean4?|Lean4?)?[ \t]*\n(.*?)```", re.DOTALL)
 _STORED_RE = re.compile(r"Stored(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
-_LEAN_START_RE = re.compile(r"^\s*(theorem|lemma|open|universe|variable)\b")
+_LEAN_START_RE = re.compile(r"^\s*((?:noncomputable\s+)?(?:theorem|lemma|def|abbrev)|open|universe|variable)\b")
 
 
 class VerifierProtocol(Protocol):
@@ -126,13 +126,29 @@ def detect_raw_lean(message: str) -> str | None:
     return None
 
 
-def rename_declared(code: str, ident: str) -> str:
-    """Comment-stripped ``code`` with its single theorem renamed to ``ident``."""
+def rename_declared(code: str, ident: str, *, allow_def: bool = False) -> str:
+    """Comment-stripped ``code`` with its single declaration renamed to ``ident``.
+
+    Preserves ``noncomputable def`` / ``def`` / ``abbrev`` when ``allow_def=True``.
+    """
     clean = strip_comments(code).strip()
-    return _DECL_RE.sub(f"theorem {ident}", clean, count=1)
+
+    def _repl(m: re.Match[str]) -> str:
+        kw = m.group(1)
+        if allow_def and kw in ("def", "abbrev", "noncomputable def"):
+            return f"{kw} {ident}"
+        if not allow_def and kw in ("def", "abbrev", "noncomputable def"):
+            return f"{kw} {ident}"
+        return f"theorem {ident}"
+
+    return _DECL_RE.sub(_repl, clean, count=1)
 
 
 def _has_single_theorem(code: str) -> bool:
+    return len(_DECL_RE.findall(strip_comments(code))) == 1
+
+
+def _has_single_decl(code: str) -> bool:
     return len(_DECL_RE.findall(strip_comments(code))) == 1
 
 
@@ -467,10 +483,11 @@ class ChatOrchestrator:
     def _claim_from_block(blk: BlockNode, claim_id: str, trust: TrustLevel, source: str) -> ClaimRecord:
         return ClaimRecord(
             claim_id=claim_id, title=blk.title or blk.const_name, const_name=blk.const_name,
-            block_id=blk.block_id, mod_name=blk.mod_name, trust_level=trust, lean_code=blk.lean_code,
-            pretty_type=blk.pretty_type, olean_sha256=blk.olean_sha256, axioms=blk.axioms,
-            direct_deps=blk.direct_dep_names, direct_dep_ids=blk.direct_dep_ids, kernel_ms=blk.kernel_ms,
-            cache_source=source, proved_by_model=blk.proved_by_model, reused_blocks=list(blk.direct_dep_names),  # type: ignore[arg-type]
+            block_id=blk.block_id, mod_name=blk.mod_name, trust_level=trust, decl_kind=blk.decl_kind,
+            lean_code=blk.lean_code, pretty_type=blk.pretty_type, olean_sha256=blk.olean_sha256,
+            axioms=blk.axioms, direct_deps=blk.direct_dep_names, direct_dep_ids=blk.direct_dep_ids,
+            kernel_ms=blk.kernel_ms, cache_source=source, proved_by_model=blk.proved_by_model,
+            reused_blocks=list(blk.direct_dep_names),  # type: ignore[arg-type]
         )
 
     async def _formalize(
@@ -580,7 +597,7 @@ class ChatOrchestrator:
     async def _prepare_code(self, session_id: str, claim: ClaimRecord, code: str) -> tuple[str, str]:
         desired = declared_ident(code) or claim.const_name or claim.title
         ident = await asyncio.to_thread(self.stores.next_unique_ident, session_id, desired)
-        return ident, rename_declared(code, ident)
+        return ident, rename_declared(code, ident, allow_def=True)
 
     async def _scan_code(self, session_id: str, claim: ClaimRecord, use_global: bool, turn: _Turn | None) -> ClaimRecord:
         code = claim.lean_code
@@ -696,7 +713,7 @@ class ChatOrchestrator:
             if not isinstance(fixed, str) or not fixed.strip() or not _has_single_theorem(fixed) \
                     or len(fixed) > MAX_CODE_CHARS:
                 break
-            code = rename_declared(fixed, ident)
+            code = rename_declared(fixed, ident, allow_def=True)
             claim = claim.model_copy(update={"lean_code": code})
         return claim.model_copy(update={
             "attempts": attempt, "diagnostic": f"[{stage}] {_clip(diagnostic, 1200)}",
@@ -789,7 +806,7 @@ class ChatOrchestrator:
         async with self._session_locks[req.session_id]:
             code = req.lean_code
             stripped = strip_comments(code)
-            has_proof_body = (":=" in stripped) and ("theorem " in stripped or "lemma " in stripped)
+            has_proof_body = (":=" in stripped) and _has_single_decl(stripped)
             if not has_proof_body:
                 prompt = f"Formalize exactly this claim as ONE Lean 4 theorem:\n{req.title}\n{req.summary}\n{code}"
                 try:
@@ -807,7 +824,7 @@ class ChatOrchestrator:
                 elif not claim.diagnostic:
                     claim = claim.model_copy(update={"diagnostic": "Could not formalize this claim as a Lean 4 theorem."})
             post_stripped = strip_comments(claim.lean_code)
-            if (":=" in post_stripped) and ("theorem " in post_stripped or "lemma " in post_stripped):
+            if (":=" in post_stripped) and _has_single_decl(post_stripped):
                 claim = await self._verify_code(
                     req.session_id, claim, req.model, req.model_override, api_keys,
                     allow_repair=req.allow_repair, use_global=req.use_global_cache, turn=None,

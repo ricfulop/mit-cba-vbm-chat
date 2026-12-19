@@ -30,7 +30,15 @@ from .models import (
     AutopilotChallenge,
     AutopilotContinueRequest,
     AutopilotExplainRequest,
+    AutopilotJobCreateRequest,
+    AutopilotJobDetail,
+    AutopilotJobResumeRequest,
+    AutopilotJobSteerRequest,
+    AutopilotJobSummary,
     AutopilotStartRequest,
+    PromotionRecord,
+    T4ScreenRequest,
+    T4ScreenResult,
     ChatRequest,
     DagSnapshot,
     GigaLeanPublishRequest,
@@ -55,7 +63,10 @@ from .models import (
     WithdrawResponse,
 )
 from .autoresearch import AutopilotEngine, build_topological_lean_bundle, list_challenges
+from .job_runner import JobRunner
+from .job_store import JobStore
 from .orchestrator import ChatOrchestrator, LeanState, VerifierProtocol
+from .t4_screener import screen_conjecture_t4
 from .paper_sandbox import list_scenarios, probe_retired_block, run_what_if_surgery, stream_sandbox_turn
 from .prompts import STARTER_PROMPTS
 from .store_manager import SessionStoreManager
@@ -88,7 +99,8 @@ class _SelectiveGZipMiddleware:
         self._gzip = GZipMiddleware(app, minimum_size=minimum_size)
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope.get("type") == "http" and scope.get("path") not in _SSE_PATHS:
+        path = scope.get("path", "")
+        if scope.get("type") == "http" and path not in _SSE_PATHS and not path.endswith("/events"):
             await self._gzip(scope, receive, send)
             return
         await self.app(scope, receive, send)
@@ -210,8 +222,10 @@ def create_app(
     gigalean = gigalean or GigaLeanBridge(settings)
     llm = llm or LlmRouter(settings)
     stores = stores or SessionStoreManager(settings)
+    job_store = JobStore(settings.data_dir / "autoresearch_jobs.db")
     orchestrator = ChatOrchestrator(settings, verifier, gigalean, llm, stores, lean_state=lean_state)
     autopilot = AutopilotEngine(settings, verifier, gigalean, llm, stores, lean_state=lean_state)
+    job_runner = JobRunner(autopilot, job_store)
     limiter = SlidingWindowLimiter(settings.rate_limit_rpm)
 
     async def _start_verifier() -> None:
@@ -248,6 +262,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        await asyncio.to_thread(job_store.mark_interrupted_jobs_paused)
         starter = asyncio.create_task(_start_verifier())
         purger = asyncio.create_task(_purge_loop())
         stats_warmer = asyncio.create_task(_warm_stats())
@@ -256,6 +271,7 @@ def create_app(
         try:
             yield
         finally:
+            await job_runner.shutdown_jobs()
             stats_warmer.cancel()
             purger.cancel()
             starter.cancel()
@@ -267,6 +283,8 @@ def create_app(
                 await gigalean.close()
             with suppress(Exception):
                 await llm.close()
+            with suppress(Exception):
+                job_store.close()
 
     app = FastAPI(title="VBM + GigaLean Chat", version="0.1.0", lifespan=lifespan)
     app.add_middleware(_CacheHeadersMiddleware)
@@ -287,6 +305,8 @@ def create_app(
     app.state.settings = settings
     app.state.orchestrator = orchestrator
     app.state.autopilot = autopilot
+    app.state.job_store = job_store
+    app.state.job_runner = job_runner
     app.state.stores = stores
     app.state.lean_state = lean_state
 
@@ -579,6 +599,97 @@ def create_app(
         _check_session(req.session_id)
         keys = _api_keys(request)
         return _sse_response(lambda: autopilot.stream_explain(req, keys), "autopilot explain")
+
+    # ------------------------------------------------------------------ Durable Background Jobs (Phase 1)
+    @app.get("/api/autopilot/jobs", response_model=list[AutopilotJobSummary])
+    async def list_autopilot_jobs(limit: int = Query(50, ge=1, le=200)) -> list[AutopilotJobSummary]:
+        return await job_runner.list_jobs(limit=limit)
+
+    @app.post("/api/autopilot/jobs", response_model=AutopilotJobSummary)
+    async def create_autopilot_job(req: AutopilotJobCreateRequest, request: Request) -> AutopilotJobSummary:
+        _rate_limit(request)
+        keys = _api_keys(request)
+        gl_key = request.headers.get("x-gigalean-key") or settings.gigalean_key
+        try:
+            return await job_runner.start_job(req, keys, gigalean_key=gl_key)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.get("/api/autopilot/jobs/{run_id}", response_model=AutopilotJobDetail)
+    async def get_autopilot_job(run_id: str) -> AutopilotJobDetail:
+        detail = await job_runner.get_job(run_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail=f"Unknown job: {run_id}")
+        return detail
+
+    @app.get("/api/autopilot/jobs/{run_id}/events")
+    async def stream_autopilot_job_events(
+        run_id: str,
+        after_seq: int = Query(0, ge=0),
+    ) -> StreamingResponse:
+        return _sse_response(
+            lambda: job_runner.subscribe_job(run_id, after_seq=after_seq),
+            "autopilot job events",
+        )
+
+    @app.post("/api/autopilot/jobs/{run_id}/pause", response_model=AutopilotJobSummary)
+    async def pause_autopilot_job(run_id: str) -> AutopilotJobSummary:
+        try:
+            return await job_runner.pause_job(run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/autopilot/jobs/{run_id}/resume", response_model=AutopilotJobSummary)
+    async def resume_autopilot_job(
+        run_id: str, req: AutopilotJobResumeRequest, request: Request
+    ) -> AutopilotJobSummary:
+        _rate_limit(request)
+        keys = _api_keys(request)
+        gl_key = request.headers.get("x-gigalean-key") or settings.gigalean_key
+        try:
+            return await job_runner.resume_job(run_id, req, keys, gigalean_key=gl_key)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/autopilot/jobs/{run_id}/steer", response_model=AutopilotJobSummary)
+    async def steer_autopilot_job(run_id: str, req: AutopilotJobSteerRequest) -> AutopilotJobSummary:
+        try:
+            return await job_runner.steer_job(run_id, req)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/autopilot/jobs/{run_id}/stop", response_model=AutopilotJobSummary)
+    async def stop_autopilot_job(run_id: str) -> AutopilotJobSummary:
+        try:
+            return await job_runner.stop_job(run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/autopilot/jobs/{run_id}/promotions", response_model=list[PromotionRecord])
+    async def list_autopilot_job_promotions(run_id: str) -> list[PromotionRecord]:
+        try:
+            return await job_runner.list_promotions(run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/autopilot/jobs/{run_id}/promote", response_model=list[PromotionRecord])
+    async def promote_autopilot_job(run_id: str, request: Request) -> list[PromotionRecord]:
+        _rate_limit(request)
+        gl_key = request.headers.get("x-gigalean-key") or settings.gigalean_key
+        try:
+            return await job_runner.promote_job(run_id, gigalean_key=gl_key)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # ------------------------------------------------------------------ T4 Numerical Screener (Phase 2)
+    @app.post("/api/t4/screen", response_model=T4ScreenResult)
+    async def t4_screen(req: T4ScreenRequest, request: Request) -> T4ScreenResult:
+        _rate_limit(request)
+        return await asyncio.to_thread(screen_conjecture_t4, req)
 
     @app.post("/api/sessions/{session_id}/publish-gigalean", response_model=GigaLeanPublishResponse)
     async def publish_gigalean(

@@ -5,6 +5,7 @@ if [[ "$(id -u)" -eq 0 ]]; then
   mkdir -p /data
   chown vbm:vbm /data
   chown -R vbm:vbm /data/sessions /data/global 2>/dev/null || true
+  chown vbm:vbm /data/autoresearch_jobs.db* 2>/dev/null || true
   exec runuser -u vbm -- /usr/bin/env \
     ELAN_HOME="${ELAN_HOME:-/opt/elan}" \
     PATH="${PATH}" \
@@ -23,6 +24,7 @@ if [[ "$(id -u)" -eq 0 ]]; then
     VBM_CHAT_SEARCH_CACHE_TTL_S="${VBM_CHAT_SEARCH_CACHE_TTL_S:-300}" \
     VBM_CHAT_TRUST_PROXY_HEADERS="${VBM_CHAT_TRUST_PROXY_HEADERS:-1}" \
     VBM_CHAT_USE_GLOBAL_CACHE="${VBM_CHAT_USE_GLOBAL_CACHE:-1}" \
+    VBM_GIGALEAN_KEY="${VBM_GIGALEAN_KEY:-}" \
     GEMINI_API_KEY="${GEMINI_API_KEY:-}" \
     ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" \
     OPENAI_API_KEY="${OPENAI_API_KEY:-}" \
@@ -30,10 +32,15 @@ if [[ "$(id -u)" -eq 0 ]]; then
 fi
 
 MATHLIB_LEAN_DIR="/data/mathlib_root/demo/vbm-chat/lean"
-if [[ -f "${MATHLIB_LEAN_DIR}/.ready" && -f "${MATHLIB_LEAN_DIR}/.lean_path" && -x "${MATHLIB_LEAN_DIR}/.lake/build/bin/vbm-chat-verifier" ]]; then
+IMAGE_VERIFIER="/app/demo/vbm-chat/lean/.lake/build/bin/vbm-chat-verifier"
+if [[ -f "${MATHLIB_LEAN_DIR}/.ready" && -f "${MATHLIB_LEAN_DIR}/.lean_path" ]]; then
   echo "[fly_entrypoint] Activating Mathlib 4 from /data/mathlib_root"
   export VBM_CHAT_LEAN_DIR="${MATHLIB_LEAN_DIR}"
-  export VBM_CHAT_LEAN_BIN="${MATHLIB_LEAN_DIR}/.lake/build/bin/vbm-chat-verifier"
+  if [[ -x "${IMAGE_VERIFIER}" ]]; then
+    export VBM_CHAT_LEAN_BIN="${IMAGE_VERIFIER}"
+  else
+    export VBM_CHAT_LEAN_BIN="${MATHLIB_LEAN_DIR}/.lake/build/bin/vbm-chat-verifier"
+  fi
   export VBM_CHAT_BASE_MODS="Mathlib"
 else
   echo "[fly_entrypoint] Mathlib volume not ready; booting with VBM_CHAT_BASE_MODS=${VBM_CHAT_BASE_MODS:-Init}"

@@ -3,19 +3,26 @@
  */
 
 import {
+  createAutopilotJob,
   fetchDag,
+  listAutopilotJobs,
+  pauseAutopilotJob,
+  promoteJob,
+  resumeAutopilotJob,
+  stopAutopilotJob,
   streamAutopilot,
   streamAutopilotContinue,
   streamAutopilotExplain,
+  streamAutopilotJobEvents,
   verifyClaim,
-} from "./api.js?v=20261219d";
+} from "./api.js?v=20261219e";
 import {
   escapeHtml,
   formatCompactNumber,
   formatMs,
   renderInlineRichSafe,
   renderRichContent,
-} from "./render.js?v=20261219d";
+} from "./render.js?v=20261219e";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const TEAM_COLORS = [
@@ -36,6 +43,10 @@ const LEVER_META = {
   withdraw: { glyph: "⊘", label: "VBM Withdraw", cls: "ap-badge--amber", trust: "WITHDRAWN" },
   relay: { glyph: "⇄", label: "Cross-Model Relay", cls: "ap-badge--sky" },
   steer: { glyph: "🧭", label: "User Steer", cls: "ap-badge--sky" },
+  synthesize: { glyph: "⚗", label: "Synthesize", cls: "ap-badge--violet" },
+  t4_passed: { glyph: "✓", label: "T4 Passed", cls: "ap-badge--cyan", trust: "T4_NUMERIC" },
+  t4_falsified: { glyph: "⊘", label: "T4 Falsified", cls: "ap-badge--red", trust: "T4_FALSIFIED" },
+  promote: { glyph: "↑", label: "Promoted", cls: "ap-badge--emerald", trust: "T0_KERNEL" },
   solved: { glyph: "★", label: "Solved", cls: "ap-badge--emerald" },
 };
 
@@ -45,6 +56,7 @@ const PHASE_LABEL = {
   llm_generating: "Generating Lean 4",
   lean_verifying: "Kernel checking",
   fast_scanning: "Fast scanning",
+  synthesizing: "T4 screening",
   outside_reviewing: "Outside review",
   idle: "Idle",
 };
@@ -340,6 +352,7 @@ export function refreshAutopilotModeHint() {
 function syncRunButtons() {
   if (!ap.dom) return;
   ap.dom.apStartBtn.classList.toggle("hidden", ap.running);
+  if (ap.dom.apBgStartBtn) ap.dom.apBgStartBtn.disabled = ap.running;
   ap.dom.apStopBtn.classList.toggle("hidden", !ap.running);
   ap.dom.autopilotDot?.classList.toggle("is-running", ap.running);
   if (ap.dom.apContinueBtn) ap.dom.apContinueBtn.disabled = ap.running;
@@ -441,6 +454,7 @@ export function openAutopilotDrawer(challengeId = "") {
   syncModeUI();
   renderAutopilotChallenges();
   renderLivePanels();
+  refreshJobsList();
 }
 
 function renderKpis() {
@@ -730,6 +744,9 @@ function renderFeed() {
         ? `<details class="ap-ev-code"><summary>Lean 4 code${ev.const_name ? ` (${escapeHtml(ev.const_name)})` : ""}</summary><pre class="code-pre"><code>${escapeHtml(ev.lean_code)}</code></pre></details>`
         : "";
       const metricTag = ev.metric_value != null ? `<span class="ap-badge ap-badge--emerald mono">L=${ev.metric_value}</span>` : "";
+      const defTag = ev.action === "synthesize" && ev.const_name
+        ? `<span class="ap-def-pill mono">def</span>`
+        : "";
       const kmTag = ev.kernel_ms != null && ev.kernel_ms > 0 ? `<span class="mono ap-ev-ms">${escapeHtml(formatMs(ev.kernel_ms))}</span>` : "";
       return `
         <div class="ap-ev-item">
@@ -738,6 +755,7 @@ function renderFeed() {
             <strong class="ap-ev-team">${escapeHtml(ev.team_label)}</strong>
             <span class="mono ap-ev-round">R${ev.round} · W=${formatCompactNumber(ev.effective_work_w || 0)}</span>
             ${ev.model ? `<span class="ap-model-pill">${escapeHtml(ev.model.replace("Gemini 4 ", "").replace("Claude ", "").replace("GPT-6.3-", ""))}</span>` : ""}
+            ${defTag}
             ${metricTag}
             ${kmTag}
             ${upgradeBtn}
@@ -799,6 +817,195 @@ function handleStreamEvent(eventName, data) {
   scheduleRender();
 }
 
+function buildRunPayload() {
+  const challengeId = ap.selectedChallengeId;
+  const customProblem = (ap.dom.apProblemInput?.value || "").trim();
+  const teamCount = readCountControl(ap.dom.apTeamCount, ap.dom.apTeamCustom, 1, 10, 2);
+  const maxRounds = readCountControl(ap.dom.apMaxRounds, ap.dom.apRoundsCustom, 1, 50, 6);
+  return {
+    challenge_id: challengeId,
+    custom_problem: challengeId === "custom" ? customProblem : "",
+    mode: ap.mode,
+    verification_mode: ap.verificationMode,
+    team_count: teamCount,
+    max_rounds: maxRounds,
+    max_work_tokens: Math.max(32000, teamCount * 16000),
+    models: getSelectedModels(),
+    reviewer_model: ap.dom.apReviewerModel?.value || "fable",
+    enable_refresh: Boolean(ap.dom.apToggleRefresh?.checked),
+    enable_outside_review: Boolean(ap.dom.apToggleReview?.checked),
+    enable_escalation: Boolean(ap.dom.apToggleEscalate?.checked),
+    include_solo_baseline: Boolean(ap.dom.apToggleSolo?.checked),
+    verified_only: Boolean(ap.state.verifiedOnly),
+    model_overrides: { ...ap.state.modelOverrides },
+  };
+}
+
+async function refreshJobsList() {
+  const listEl = ap.dom?.apJobsList;
+  const countEl = ap.dom?.apJobsCount;
+  if (!listEl) return;
+  try {
+    const jobs = await listAutopilotJobs(25);
+    if (countEl) countEl.textContent = String(jobs.length);
+    if (!jobs.length) {
+      listEl.innerHTML = '<div class="dag-empty">No durable background jobs yet.</div>';
+      return;
+    }
+    listEl.innerHTML = jobs
+      .map((j) => {
+        const status = String(j.status || "paused");
+        const statusCls = `ap-job-status ap-job-status--${escapeHtml(status)}`;
+        const maxTeamRounds = Math.max(0, ...(j.teams || []).map((t) => t.rounds || 0));
+        const t4Total = (j.t4_passed_count || 0) + (j.t4_falsified_count || 0);
+        const canPause = status === "running";
+        const canResume = status === "paused" || status === "budget_exhausted" || status === "stopped";
+        const canStop = status === "running" || status === "paused";
+        const shortId = escapeHtml(String(j.run_id || "").slice(0, 12));
+        return `
+          <div class="ap-job-row" data-job-id="${escapeHtml(j.run_id)}">
+            <div class="ap-job-main">
+              <div class="ap-job-head">
+                <strong class="ap-job-title">${escapeHtml(j.title || j.challenge_id)}</strong>
+                <span class="${statusCls}">${escapeHtml(status)}</span>
+                <span class="ap-badge ap-badge--neutral mono">${escapeHtml(j.verification_mode || "verify")}</span>
+                <span class="mono ap-ev-ms">${shortId}</span>
+              </div>
+              <div class="ap-job-meta mono">
+                <span>R${maxTeamRounds}/${j.max_rounds || 0}</span>
+                <span>T0: ${j.total_verified_blocks || 0}</span>
+                <span>T4: ${t4Total} (${j.t4_passed_count || 0}✓/${j.t4_falsified_count || 0}⊘)</span>
+                <span>Promoted: ${j.promoted_count || 0}</span>
+                <span>W: ${formatCompactNumber(j.total_effective_work_w || 0)}</span>
+                <span>Horizon: ${j.max_hours || 24}h</span>
+              </div>
+            </div>
+            <div class="ap-job-actions">
+              <button type="button" class="ghost-btn btn-sm" data-job-action="attach" data-job-id="${escapeHtml(j.run_id)}">Attach</button>
+              ${canPause ? `<button type="button" class="ghost-btn btn-sm" data-job-action="pause" data-job-id="${escapeHtml(j.run_id)}">Pause</button>` : ""}
+              ${canResume ? `<button type="button" class="ghost-btn btn-sm" data-job-action="resume" data-job-id="${escapeHtml(j.run_id)}">Resume</button>` : ""}
+              <button type="button" class="ghost-btn btn-sm" data-job-action="promote" data-job-id="${escapeHtml(j.run_id)}">Promote T0</button>
+              ${canStop ? `<button type="button" class="ghost-btn btn-sm" data-job-action="stop" data-job-id="${escapeHtml(j.run_id)}">Stop</button>` : ""}
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  } catch (err) {
+    listEl.innerHTML = `<div class="dag-empty">Could not load jobs: ${escapeHtml(err.message || "error")}</div>`;
+  }
+}
+
+async function attachJob(runId) {
+  if (!runId) return;
+  if (ap.abortController) {
+    ap.abortController.abort();
+    ap.abortController = null;
+  }
+  ap.running = true;
+  ap.error = null;
+  ap.summary = null;
+  ap.runId = runId;
+  ap.challenge = null;
+  ap.teams.clear();
+  ap.points = [];
+  ap.events = [];
+  ap.activities.clear();
+  ap.explainerText = "";
+  ap.dom.apExplainerCard?.classList.add("hidden");
+  ap.abortController = new AbortController();
+  startActivityTimer();
+  renderLivePanels();
+
+  try {
+    await streamAutopilotJobEvents(runId, 0, handleStreamEvent, ap.abortController.signal);
+  } catch (err) {
+    if (err.name === "AbortError") {
+      ap.error = "Detached";
+    } else {
+      ap.error = err.message || "Job event stream failed";
+      ap.callbacks.showToast(ap.error, "error");
+    }
+  } finally {
+    ap.running = false;
+    ap.abortController = null;
+    stopActivityTimer();
+    renderLivePanels();
+    refreshJobsList();
+  }
+}
+
+async function startBackgroundJob() {
+  if (ap.running) return;
+  const challengeId = ap.selectedChallengeId;
+  const customProblem = (ap.dom.apProblemInput?.value || "").trim();
+  if (challengeId === "custom" && ap.mode === "kernel_demo") {
+    ap.callbacks.showToast("Custom problems require Live LLM Agents mode", "warn");
+    return;
+  }
+  if (challengeId === "custom" && !customProblem) {
+    ap.callbacks.showToast("Enter a math or physics problem first", "warn");
+    ap.dom.apProblemInput?.focus();
+    return;
+  }
+  const base = buildRunPayload();
+  const payload = {
+    ...base,
+    max_hours: Number(ap.dom.apJobHours?.value || 24),
+    enable_t4_synthesis: Boolean(ap.dom.apToggleT4?.checked),
+    auto_publish_gigalean: Boolean(ap.dom.apToggleAutopromote?.checked),
+  };
+  try {
+    if (ap.dom.apBgStartBtn) ap.dom.apBgStartBtn.disabled = true;
+    const job = await createAutopilotJob(payload, ap.state.apiKeys);
+    if (ap.dom.apJobsPanel) ap.dom.apJobsPanel.open = true;
+    ap.callbacks.showToast(`Started durable job ${String(job.run_id || "").slice(0, 12)}`, "success");
+    await refreshJobsList();
+    attachJob(job.run_id);
+  } catch (err) {
+    ap.callbacks.showToast(err.message || "Could not start background job", "error");
+  } finally {
+    if (ap.dom.apBgStartBtn) ap.dom.apBgStartBtn.disabled = ap.running;
+  }
+}
+
+async function handleJobAction(action, runId, btn) {
+  if (!runId) return;
+  try {
+    if (action === "attach") {
+      await attachJob(runId);
+      return;
+    }
+    if (btn) btn.disabled = true;
+    if (action === "pause") {
+      await pauseAutopilotJob(runId);
+      ap.callbacks.showToast("Pause requested", "success");
+      await refreshJobsList();
+    } else if (action === "resume") {
+      await resumeAutopilotJob(runId, {}, ap.state.apiKeys);
+      ap.callbacks.showToast("Job resumed", "success");
+      await refreshJobsList();
+      attachJob(runId);
+    } else if (action === "promote") {
+      const recs = await promoteJob(runId, ap.state.apiKeys);
+      const count = Array.isArray(recs) ? recs.length : 0;
+      ap.callbacks.showToast(
+        count ? `Processed ${count} promotion candidate(s)` : "No new qualifying T0 blocks to promote",
+        count ? "success" : "warn"
+      );
+      await refreshJobsList();
+    } else if (action === "stop") {
+      await stopAutopilotJob(runId);
+      ap.callbacks.showToast("Job stopped", "warn");
+      await refreshJobsList();
+    }
+  } catch (err) {
+    ap.callbacks.showToast(err.message || `Job ${action} failed`, "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function startRun() {
   if (ap.running) return;
   const challengeId = ap.selectedChallengeId;
@@ -828,26 +1035,7 @@ async function startRun() {
   startActivityTimer();
   renderLivePanels();
 
-  const teamCount = readCountControl(ap.dom.apTeamCount, ap.dom.apTeamCustom, 1, 10, 2);
-  const maxRounds = readCountControl(ap.dom.apMaxRounds, ap.dom.apRoundsCustom, 1, 50, 6);
-
-  const payload = {
-    challenge_id: challengeId,
-    custom_problem: challengeId === "custom" ? customProblem : "",
-    mode: ap.mode,
-    verification_mode: ap.verificationMode,
-    team_count: teamCount,
-    max_rounds: maxRounds,
-    max_work_tokens: Math.max(32000, teamCount * 16000),
-    models: getSelectedModels(),
-    reviewer_model: ap.dom.apReviewerModel?.value || "fable",
-    enable_refresh: Boolean(ap.dom.apToggleRefresh?.checked),
-    enable_outside_review: Boolean(ap.dom.apToggleReview?.checked),
-    enable_escalation: Boolean(ap.dom.apToggleEscalate?.checked),
-    include_solo_baseline: Boolean(ap.dom.apToggleSolo?.checked),
-    verified_only: Boolean(ap.state.verifiedOnly),
-    model_overrides: { ...ap.state.modelOverrides },
-  };
+  const payload = buildRunPayload();
 
   try {
     await streamAutopilot(payload, ap.state.apiKeys, handleStreamEvent, ap.abortController.signal);
@@ -1052,6 +1240,17 @@ export function initAutopilot({ dom, state, callbacks }) {
   wireCustomSelect(dom.apExtraRounds, dom.apExtraRoundsCustom);
 
   dom.apStartBtn?.addEventListener("click", () => startRun());
+  dom.apBgStartBtn?.addEventListener("click", () => startBackgroundJob());
+  dom.apJobsRefreshBtn?.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    refreshJobsList();
+  });
+  dom.apJobsList?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest?.("[data-job-action]");
+    if (!btn) return;
+    handleJobAction(btn.dataset.jobAction, btn.dataset.jobId, btn);
+  });
   dom.apStopBtn?.addEventListener("click", () => {
     if (ap.abortController) ap.abortController.abort();
   });
