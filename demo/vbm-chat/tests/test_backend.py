@@ -1302,8 +1302,23 @@ def test_paper_results_and_sandbox_endpoints(env):
         "scheduling-deadlock-free",
         "state-machine-liveness",
         "sorting-list-invariants",
+        "phys-lorentz-invariance",
+        "phys-carnot-thermo",
+        "phys-landauer-cba",
+        "phys-noether-symplectic",
+        "phys-quantum-uncertainty",
+        "phys-bell-chsh",
+        "phys-lawson-fusion",
+        "phys-schwarzschild-gr",
+        "phys-maxwell-poynting",
+        "phys-orbital-kepler",
+        "phys-fluids-bernoulli",
+        "phys-optics-snell",
+        "phys-statmech-boltzmann",
+        "phys-particle-conservation",
+        "phys-condensed-supercond",
     }
-    assert all(s["category"] in {"code", "blind-spots", "killer-apps", "scale", "paper"} for s in sc_list)
+    assert all(s["category"] in {"physics", "code", "blind-spots", "killer-apps", "scale", "paper"} for s in sc_list)
 
     # Run withdrawal-diamond sandbox via SSE (with FakeVerifier)
     resp = c.post(

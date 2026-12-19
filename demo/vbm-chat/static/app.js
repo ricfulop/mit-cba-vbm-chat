@@ -21,10 +21,10 @@ import {
   streamSandboxRun,
   verifyClaim,
   withdrawBlock,
-} from "./api.js?v=20261219c";
-import { initAutopilot, openAutopilotDrawer, refreshAutopilotModeHint, renderAutopilotChallenges } from "./autopilot.js?v=20261219c";
-import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219c";
-import { renderPaperTab } from "./paper.js?v=20261219c";
+} from "./api.js?v=20261219d";
+import { initAutopilot, openAutopilotDrawer, refreshAutopilotModeHint, renderAutopilotChallenges } from "./autopilot.js?v=20261219d";
+import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219d";
+import { renderPaperTab } from "./paper.js?v=20261219d";
 import {
   escapeHtml,
   formatCompactNumber,
@@ -35,13 +35,13 @@ import {
   safeUrl,
   tierBadgeClass,
   trustMeta,
-} from "./render.js?v=20261219c";
+} from "./render.js?v=20261219d";
 import {
   checkBridgeHealth,
   normalizeBridgeUrl,
   runLocalBridgeChatTurn,
   streamSandboxLeftViaBridge,
-} from "./local_bridge.js?v=20261219c";
+} from "./local_bridge.js?v=20261219d";
 import {
   MODE_HINTS,
   MODEL_LABELS,
@@ -63,7 +63,7 @@ import {
   saveSessionTurns,
   saveTheme,
   state,
-} from "./state.js?v=20261219c";
+} from "./state.js?v=20261219d";
 
 const $ = (id) => document.getElementById(id);
 
@@ -1037,6 +1037,7 @@ function autoResizeTextarea() {
 
 const SANDBOX_CATEGORIES = [
   { id: "all", label: "All" },
+  { id: "physics", label: "Physics" },
   { id: "code", label: "Pre-Verified Code" },
   { id: "blind-spots", label: "LLM Blind Spots" },
   { id: "killer-apps", label: "Killer Apps" },
@@ -1045,6 +1046,7 @@ const SANDBOX_CATEGORIES = [
 ];
 
 function categoryBadgeClass(category) {
+  if (category === "physics") return "badge--violet";
   if (category === "code") return "badge--sky";
   if (category === "blind-spots") return "badge--amber";
   if (category === "scale") return "badge--cyan";

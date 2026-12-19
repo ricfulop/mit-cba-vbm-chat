@@ -254,6 +254,21 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
         "scheduling-deadlock-free",
         "state-machine-liveness",
         "sorting-list-invariants",
+        "phys-lorentz-invariance",
+        "phys-carnot-thermo",
+        "phys-landauer-cba",
+        "phys-noether-symplectic",
+        "phys-quantum-uncertainty",
+        "phys-bell-chsh",
+        "phys-lawson-fusion",
+        "phys-schwarzschild-gr",
+        "phys-maxwell-poynting",
+        "phys-orbital-kepler",
+        "phys-fluids-bernoulli",
+        "phys-optics-snell",
+        "phys-statmech-boltzmann",
+        "phys-particle-conservation",
+        "phys-condensed-supercond",
     }
 
     # Verify every theorem and expected rejection across all 22 scenarios through the real Lean 4.36 daemon

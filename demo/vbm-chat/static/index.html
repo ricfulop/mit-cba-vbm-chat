@@ -17,7 +17,7 @@
   <script defer src="/static/vendor/katex/contrib/copy-tex.min.js"></script>
 
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230b0d10'/%3E%3Cpath d='M4 6l8 13 8-13' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M8.5 6L12 11.5 15.5 6' fill='none' stroke='%2310b981' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=20261219c">
+  <link rel="stylesheet" href="/static/styles.css?v=20261219d">
 </head>
 <body>
   <div class="app-shell">
@@ -171,7 +171,7 @@
                 Verify
               </button>
             </div>
-            <button type="button" id="trust-help-btn" class="trust-help-btn trust-clickable" data-trust-explainer="OVERVIEW" title="What do T0–T5 verification levels mean?">? T0–T5</button>
+            <button type="button" id="trust-help-btn" class="trust-help-btn trust-clickable" data-trust-explainer="OVERVIEW" title="What do T0–T5 verification levels mean?">What is T0-T5?</button>
             <span id="mode-hint" class="mode-hint">GigaLean live corpus &amp; VBM cache, no kernel wait</span>
           </div>
 
@@ -199,11 +199,10 @@
       <section id="empty-state" class="empty-state">
         <div class="empty-header">
           <h1 class="empty-headline">Verified Block Models for Cumulative Machine Intelligence</h1>
-          <p class="empty-sub">Companion demo for the MIT Center for Bits and Atoms paper. Run Lean 4.36 proof chains and live cascade withdrawals with zero API keys, or compare stateless Neon, Fable 5.2, and Astra 6.3 against persistent kernel memory with your LLM subscription (login on CLI) or API key.</p>
+          <p class="empty-sub">Companion demo for the MIT Center for Bits and Atoms VBM paper. Run Lean 4.36 proof chains and live cascade withdrawals and compare vs frontier LLMs.</p>
           <div class="paper-metrics-strip">
             <span><strong>24% → 79%</strong> success (fixed weights)</span>
             <span><strong>5.6×</strong> proofs / solver hr</span>
-            <span><strong>71 / 120</strong> full 3-link cross-model paths</span>
             <span><strong>6.7 ms</strong> median withdrawal</span>
             <button type="button" id="empty-paper-btn" class="strip-link-btn">View Figs. 1–5 →</button>
             <button type="button" id="empty-autopilot-btn" class="strip-link-btn strip-link-btn--emerald">Self-Driving Mode →</button>
@@ -213,7 +212,7 @@
 
         <div class="empty-section-block">
           <div class="empty-section-head">
-            <div class="empty-section-label">Try Live Without API Keys (Lean 4.36 Kernel)</div>
+            <div class="empty-section-label">Demos</div>
             <label class="checkbox-control race-toggle" title="Stream a live stateless LLM on the left pane to race against VBM + Lean 4.36 on the right">
               <input type="checkbox" id="sandbox-race-toggle">
               <span>Race live LLM on left pane</span>
@@ -226,7 +225,7 @@
         </div>
 
         <div class="empty-section-block">
-          <div class="empty-section-label">Or Ask a Question with Neon / Fable 5.2 / Astra 6.3 (CLI Subscription or API Key)</div>
+          <div class="empty-section-label">CLI LLM Subscription or API Key Needed</div>
           <div id="starters-grid" class="starters-grid" aria-label="Starter prompts">
             <div class="starter-skeleton">Loading curated prompts…</div>
           </div>
@@ -1005,6 +1004,6 @@ cd demo/vbm-chat &amp;&amp; VBM_CHAT_ALLOW_LOCAL_CLI=1 VBM_CHAT_LEAN_WORKERS=4 u
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=20261219c"></script>
+  <script type="module" src="/static/app.js?v=20261219d"></script>
 </body>
 </html>

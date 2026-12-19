@@ -711,6 +711,12 @@ code {
   border-color: var(--accent-red-border);
 }
 
+.badge--violet {
+  background: rgba(167, 139, 250, 0.14);
+  color: var(--accent-violet);
+  border-color: rgba(167, 139, 250, 0.34);
+}
+
 /* Conversation Turns */
 .turn {
   display: flex;

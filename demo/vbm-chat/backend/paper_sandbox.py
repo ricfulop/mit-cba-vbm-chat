@@ -18,6 +18,7 @@ import uuid
 
 from .extra_sandboxes import build_extra_scenarios
 from .gigalean import GigaLeanBridgeError
+from .physics_sandboxes import build_physics_scenarios
 from .llm import LlmError, LlmUsage, ProviderNotConfiguredError
 from .models import (
     ClaimRecord,
@@ -1199,10 +1200,10 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     ),
 )
 
-_CATEGORY_ORDER = {"code": 0, "blind-spots": 1, "killer-apps": 2, "scale": 3, "paper": 4}
+_CATEGORY_ORDER = {"physics": 0, "code": 1, "blind-spots": 2, "killer-apps": 3, "scale": 4, "paper": 5}
 _SCENARIOS = tuple(
     sorted(
-        (*_SCENARIOS, *build_extra_scenarios(_StepSpec, _ScenarioSpec)),
+        (*_SCENARIOS, *build_physics_scenarios(_StepSpec, _ScenarioSpec), *build_extra_scenarios(_StepSpec, _ScenarioSpec)),
         key=lambda s: _CATEGORY_ORDER.get(s.category, 99),
     )
 )
