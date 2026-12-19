@@ -231,16 +231,35 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
     from backend.store_manager import SessionStoreManager
 
     scenarios = list_scenarios()
-    assert {s.id for s in scenarios} == {"henon-chain", "withdrawal-diamond", "withdrawal-contract"}
+    assert {s.id for s in scenarios} == {
+        "henon-chain",
+        "withdrawal-diamond",
+        "withdrawal-contract",
+        "plausible-lie",
+        "poisoned-firewall",
+        "amm-tower",
+        "frontier-2026",
+        "quorum-safety",
+    }
 
-    # Verify every theorem in all 3 scenarios through the REAL Lean 4.36.0 daemon & IncrementalVbmStore
+    # Verify every theorem and expected rejection across all 8 scenarios through the real Lean 4.36 daemon
     for sc_idx, sc_summary in enumerate(scenarios, 1):
         spec = get_scenario(sc_summary.id)
         assert spec is not None
         sdir = tmp_path / spec.id
         with IncrementalVbmStore(sdir / "store.db", sdir) as store:
             blocks: dict[str, StoredBlock] = {}
+            admitted_count = 0
             for idx, st in enumerate(spec.steps, 1):
+                if st.expect_reject is not None:
+                    rej = pool.verify_theorem(
+                        st.const_name,
+                        st.lean_code,
+                        base_import="Init",
+                        emit=False,
+                    )
+                    assert not rej.ok and rej.stage == st.expect_reject, f"{st.const_name}: expected reject@{st.expect_reject}, got {rej}"
+                    continue
                 dep_blocks = [blocks[d] for d in st.depends_on]
                 slot = sc_idx * 100 + idx
                 block_id = f"blk_{slot:016x}"
@@ -274,7 +293,8 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
                     )
                 )
                 blocks[st.const_name] = blk
-            assert store.verify_all_receipts(verify_olean_on_disk=True) == len(spec.steps)
+                admitted_count += 1
+            assert store.verify_all_receipts(verify_olean_on_disk=True) == admitted_count
 
             # Check diamond withdrawal cascade explicitly
             if spec.id == "withdrawal-diamond":
@@ -288,6 +308,25 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
                 assert report.surviving_active_count == 1
                 assert [b.const_name for b in store.list_active(family_id="chat")] == [
                     "Stored.WithdrawDemo_IndependentD"
+                ]
+
+            # Check 10-block AMM mid-tower withdrawal retires 6 and keeps 4 survivors
+            if spec.id == "amm-tower":
+                report = store.withdraw("Stored.Amm_QuoteFloorSafe", family_id="chat")
+                assert sorted(report.retired_const_names) == [
+                    "Stored.Amm_FeeAdjustedQuote",
+                    "Stored.Amm_NoDrainSingle",
+                    "Stored.Amm_NoDrainTwoHop",
+                    "Stored.Amm_ProtocolSafety",
+                    "Stored.Amm_QuoteFloorSafe",
+                    "Stored.Amm_TwoHopInvariant",
+                ]
+                assert report.surviving_active_count == 4
+                assert sorted(b.const_name for b in store.list_active(family_id="chat")) == [
+                    "Stored.Amm_FeeNetLe",
+                    "Stored.Amm_LpShareConservation",
+                    "Stored.Amm_MulMono",
+                    "Stored.Amm_ReservesPos",
                 ]
 
     # Test real probe_retired_block against SessionStoreManager + real Lean daemon

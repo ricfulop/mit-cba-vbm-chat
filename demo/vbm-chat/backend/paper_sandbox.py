@@ -50,6 +50,7 @@ class _StepSpec:
     author_model: str  # "recipient" selects req.recipient_model dynamically
     depends_on: tuple[str, ...]
     lean_code: str
+    expect_reject: str | None = None
 
 
 @dataclass(frozen=True)
@@ -207,6 +208,218 @@ theorem Stored.Vbm_KeepGreatest {Version : Type u}
         (∀ v, Q v v) → (∀ {a b c}, uses a b → Q b c → Q a c) → Q x y) →
       ¬ retired y := by
   exact ⟨subset x hx, Stored.Vbm_WithdrawalSafety uses eligible retired hc disjoint hx⟩"""
+
+
+# -------------------------------------------------------- Demo 2: Plausible Lie
+_TRAP_MISSING_NONZERO = """theorem Stored.Trap_MissingNonzero (a b k : Nat) (h : k * a = k * b) : a = b := by
+  omega"""
+
+_TRAP_NAT_SUB_CANCEL = """theorem Stored.Trap_NatSubCancel (a b : Nat) : (a - b) + b = a := by
+  omega"""
+
+_FIXED_CANCEL_POS = """theorem Stored.Fixed_CancelPos (a b k : Nat) (hk : 0 < k) (h : k * a = k * b) : a = b :=
+  Nat.eq_of_mul_eq_mul_left hk h"""
+
+_FIXED_SUB_CANCEL_SCALE = """theorem Stored.Fixed_SubCancelAndScale (a b c k : Nat) (hk : 0 < k) (hle : b ≤ a)
+    (h : k * (a - b) + k * b = k * c) : a = c := by
+  have hsum : k * ((a - b) + b) = k * c := by
+    rw [Nat.mul_add]
+    exact h
+  rw [Nat.sub_add_cancel hle] at hsum
+  exact Stored.Fixed_CancelPos a c k hk hsum"""
+
+# ---------------------------------------------------- Demo 3: Poisoned Firewall
+_POISON_SORRY_SHORTCUT = """theorem Stored.Poison_SorryShortcut : (1 : Nat) = 0 := by
+  sorry"""
+
+_POISON_EXPLOIT_DOWNSTREAM = """theorem Stored.Poison_ExploitDownstream : (2 : Nat) = 5 := by
+  have h := Stored.Poison_SorryShortcut
+  omega"""
+
+_CLEAN_NONZERO_SUCC = """theorem Stored.Clean_NonZeroSucc (n : Nat) : n + 1 ≠ 0 :=
+  Nat.succ_ne_zero n"""
+
+_CLEAN_MUL_SUCC_NONZERO = """theorem Stored.Clean_MulSuccNonZero (m n : Nat) : (m + 1) * (n + 1) ≠ 0 :=
+  Nat.mul_ne_zero (Stored.Clean_NonZeroSucc m) (Stored.Clean_NonZeroSucc n)"""
+
+# --------------------------------------------------- Demo 4: 10-Block AMM Tower
+_AMM_RESERVES_POS = """theorem Stored.Amm_ReservesPos (x y : Nat) (hx : 0 < x) (hy : 0 < y) : 0 < x * y :=
+  Nat.mul_pos hx hy"""
+
+_AMM_FEE_NET_LE = """theorem Stored.Amm_FeeNetLe (dx fee : Nat) (hfee : fee < dx) :
+    0 < dx - fee ∧ dx - fee ≤ dx := by
+  omega"""
+
+_AMM_MUL_MONO = """theorem Stored.Amm_MulMono (x y dx : Nat) (hx : 0 < x) (hy : 0 < y) (hdx : 0 < dx) :
+    x * y < (x + dx) * y ∧ 0 < (x + dx) * y := by
+  have hpos := Stored.Amm_ReservesPos x y hx hy
+  have hlt : x < x + dx := Nat.lt_add_of_pos_right hdx
+  have hmul : x * y < (x + dx) * y := Nat.mul_lt_mul_of_pos_right hlt hy
+  exact ⟨hmul, Nat.lt_trans hpos hmul⟩"""
+
+_AMM_QUOTE_FLOOR_SAFE = """theorem Stored.Amm_QuoteFloorSafe (x y dx dy : Nat)
+    (hx : 0 < x) (hy : 0 < y) (hdy : dy ≤ y)
+    (hquote : dy * (x + dx) ≤ dx * y) :
+    x * y ≤ (x + dx) * (y - dy) ∧ 0 < (x + dx) * (y - dy) := by
+  have hpos := Stored.Amm_ReservesPos x y hx hy
+  have hexp : (x + dx) * (y - dy) + (x + dx) * dy = (x + dx) * y := by
+    rw [← Nat.mul_add, Nat.sub_add_cancel hdy]
+  have hsum : (x + dx) * y = x * y + dx * y := Nat.add_mul x dx y
+  have hcomm : (x + dx) * dy = dy * (x + dx) := Nat.mul_comm (x + dx) dy
+  have hinv : x * y ≤ (x + dx) * (y - dy) := by omega
+  exact ⟨hinv, Nat.lt_of_lt_of_le hpos hinv⟩"""
+
+_AMM_FEE_ADJUSTED_QUOTE = """theorem Stored.Amm_FeeAdjustedQuote (x y dx fee dy : Nat)
+    (hx : 0 < x) (hy : 0 < y) (hfee : fee < dx) (hdy : dy ≤ y)
+    (hquote : dy * (x + (dx - fee)) ≤ (dx - fee) * y) :
+    x * y ≤ (x + dx) * (y - dy) ∧ 0 < (x + dx) * (y - dy) := by
+  have hf := Stored.Amm_FeeNetLe dx fee hfee
+  have hbase := Stored.Amm_QuoteFloorSafe x y (dx - fee) dy hx hy hdy hquote
+  have hmono : (x + (dx - fee)) * (y - dy) ≤ (x + dx) * (y - dy) :=
+    Nat.mul_le_mul_right (y - dy) (Nat.add_le_add_left hf.2 x)
+  have hinv : x * y ≤ (x + dx) * (y - dy) := Nat.le_trans hbase.1 hmono
+  exact ⟨hinv, Nat.lt_of_lt_of_le hbase.2 hmono⟩"""
+
+_AMM_NO_DRAIN_SINGLE = """theorem Stored.Amm_NoDrainSingle (x y dx dy : Nat)
+    (hx : 0 < x) (hy : 0 < y) (hdy : dy ≤ y)
+    (hquote : dy * (x + dx) ≤ dx * y) :
+    0 < y - dy := by
+  have hpos := Stored.Amm_ReservesPos x y hx hy
+  have hs := Stored.Amm_QuoteFloorSafe x y dx dy hx hy hdy hquote
+  have hgt : 0 < (x + dx) * (y - dy) := Nat.lt_of_lt_of_le hpos hs.1
+  cases h : y - dy with
+  | zero =>
+    rw [h, Nat.mul_zero] at hgt
+    omega
+  | succ k =>
+    exact Nat.succ_pos k"""
+
+_AMM_TWO_HOP_INVARIANT = """theorem Stored.Amm_TwoHopInvariant (x y dx1 fee1 dy1 dx2 fee2 dy2 : Nat)
+    (hx : 0 < x) (hy : 0 < y)
+    (hf1 : fee1 < dx1) (hdy1 : dy1 ≤ y)
+    (hq1 : dy1 * (x + (dx1 - fee1)) ≤ (dx1 - fee1) * y)
+    (hf2 : fee2 < dx2) (hdy2 : dy2 ≤ y - dy1)
+    (hq2 : dy2 * ((x + dx1) + (dx2 - fee2)) ≤ (dx2 - fee2) * (y - dy1)) :
+    x * y ≤ (x + dx1 + dx2) * (y - dy1 - dy2) := by
+  have h1 := Stored.Amm_FeeAdjustedQuote x y dx1 fee1 dy1 hx hy hf1 hdy1 hq1
+  have hx1 : 0 < x + dx1 := Nat.add_pos_left hx dx1
+  have hy1 : 0 < y - dy1 := by
+    cases h : y - dy1 with
+    | zero =>
+      have hp := h1.2
+      rw [h, Nat.mul_zero] at hp
+      omega
+    | succ k => exact Nat.succ_pos k
+  have h2 := Stored.Amm_FeeAdjustedQuote (x + dx1) (y - dy1) dx2 fee2 dy2 hx1 hy1 hf2 hdy2 hq2
+  exact Nat.le_trans h1.1 h2.1"""
+
+_AMM_NO_DRAIN_TWO_HOP = """theorem Stored.Amm_NoDrainTwoHop (x y dx1 fee1 dy1 dx2 fee2 dy2 : Nat)
+    (hx : 0 < x) (hy : 0 < y)
+    (hf1 : fee1 < dx1) (hdy1 : dy1 ≤ y)
+    (hq1 : dy1 * (x + (dx1 - fee1)) ≤ (dx1 - fee1) * y)
+    (hf2 : fee2 < dx2) (hdy2 : dy2 ≤ y - dy1)
+    (hq2 : dy2 * ((x + dx1) + (dx2 - fee2)) ≤ (dx2 - fee2) * (y - dy1)) :
+    0 < x + dx1 + dx2 ∧ 0 < y - dy1 - dy2 := by
+  have hinv := Stored.Amm_TwoHopInvariant x y dx1 fee1 dy1 dx2 fee2 dy2 hx hy hf1 hdy1 hq1 hf2 hdy2 hq2
+  have hy1 := Stored.Amm_NoDrainSingle x y (dx1 - fee1) dy1 hx hy hdy1 hq1
+  have hy_pos : 0 < y := Nat.lt_of_lt_of_le hy1 (Nat.sub_le y dy1)
+  have hxpos : 0 < x + dx1 + dx2 := Nat.add_pos_left (Nat.add_pos_left hx dx1) dx2
+  have hxy : 0 < x * y := Nat.mul_pos hx hy_pos
+  have hprod : 0 < (x + dx1 + dx2) * (y - dy1 - dy2) := Nat.lt_of_lt_of_le hxy hinv
+  have hy2 : 0 < y - dy1 - dy2 := by
+    cases h : y - dy1 - dy2 with
+    | zero =>
+      rw [h, Nat.mul_zero] at hprod
+      omega
+    | succ k => exact Nat.succ_pos k
+  exact ⟨hxpos, hy2⟩"""
+
+_AMM_PROTOCOL_SAFETY = """theorem Stored.Amm_ProtocolSafety (x y dx1 fee1 dy1 dx2 fee2 dy2 : Nat)
+    (hx : 0 < x) (hy : 0 < y)
+    (hf1 : fee1 < dx1) (hdy1 : dy1 ≤ y)
+    (hq1 : dy1 * (x + (dx1 - fee1)) ≤ (dx1 - fee1) * y)
+    (hf2 : fee2 < dx2) (hdy2 : dy2 ≤ y - dy1)
+    (hq2 : dy2 * ((x + dx1) + (dx2 - fee2)) ≤ (dx2 - fee2) * (y - dy1)) :
+    x * y ≤ (x + dx1 + dx2) * (y - dy1 - dy2) ∧
+    (0 < x + dx1 + dx2 ∧ 0 < y - dy1 - dy2) ∧
+    x * y < (x + dx1) * y := by
+  have hinv := Stored.Amm_TwoHopInvariant x y dx1 fee1 dy1 dx2 fee2 dy2 hx hy hf1 hdy1 hq1 hf2 hdy2 hq2
+  have hnd := Stored.Amm_NoDrainTwoHop x y dx1 fee1 dy1 dx2 fee2 dy2 hx hy hf1 hdy1 hq1 hf2 hdy2 hq2
+  have hdx1 : 0 < dx1 := by omega
+  have hmono := Stored.Amm_MulMono x y dx1 hx hy hdx1
+  exact ⟨hinv, hnd, hmono.1⟩"""
+
+_AMM_LP_SHARE_CONSERVATION = """theorem Stored.Amm_LpShareConservation (s1 s2 t : Nat) (ht : t ≤ s1) :
+    (s1 - t) + (s2 + t) = s1 + s2 := by
+  omega"""
+
+# -------------------------------------- Demo 5: Frontier 2026 Lyapunov Synthesis
+_LYAP_STEP_HALVES = """theorem Stored.Lyap_StepHalves (v0 v1 B : Nat) (hdec : 2 * v1 ≤ v0) (hb : v0 ≤ B) :
+    v1 ≤ v0 ∧ v1 ≤ B := by
+  omega"""
+
+_LYAP_ITER_DECAY = """theorem Stored.Lyap_IterDecay (v : Nat → Nat) (n : Nat)
+    (hdec : ∀ k : Nat, 2 * v (k + 1) ≤ v k) :
+    2 ^ n * v n ≤ v 0 ∧ v n ≤ v 0 := by
+  induction n with
+  | zero =>
+    simp [Nat.pow_zero]
+  | succ k ih =>
+    have hstep := Stored.Lyap_StepHalves (v k) (v (k + 1)) (v 0) (hdec k) ih.2
+    have hpow : 2 ^ (k + 1) * v (k + 1) = 2 ^ k * (2 * v (k + 1)) := by
+      rw [Nat.pow_succ, Nat.mul_assoc]
+    refine ⟨?_, hstep.2⟩
+    rw [hpow]
+    exact Nat.le_trans (Nat.mul_le_mul_left (2 ^ k) (hdec k)) ih.1"""
+
+_LYAP_INVARIANT_SUBLEVEL = """theorem Stored.Lyap_InvariantSublevel (v : Nat → Nat) (B n : Nat)
+    (hdec : ∀ k : Nat, 2 * v (k + 1) ≤ v k) (h0 : v 0 ≤ B) : v n ≤ B :=
+  Nat.le_trans (Stored.Lyap_IterDecay v n hdec).2 h0"""
+
+_LYAP_FINITE_TIME_SETTLE = """theorem Stored.Lyap_FiniteTimeSettle (v : Nat → Nat)
+    (hdec : ∀ k : Nat, 2 * v (k + 1) ≤ v k) : v (v 0 + 1) = 0 := by
+  have hd := (Stored.Lyap_IterDecay v (v 0 + 1) hdec).1
+  have hgrow : ∀ k : Nat, k < 2 ^ k := by
+    intro k
+    induction k with
+    | zero => decide
+    | succ j ih =>
+      rw [Nat.pow_succ]
+      omega
+  have hlt : v 0 < 2 ^ (v 0 + 1) := Nat.lt_trans (Nat.lt_succ_self (v 0)) (hgrow (v 0 + 1))
+  cases hv : v (v 0 + 1) with
+  | zero => rfl
+  | succ m =>
+    rw [hv] at hd
+    have hge : 2 ^ (v 0 + 1) ≤ 2 ^ (v 0 + 1) * (m + 1) := by
+      simpa [Nat.mul_one] using Nat.mul_le_mul_left (2 ^ (v 0 + 1)) (Nat.succ_pos m)
+    omega"""
+
+# ------------------------------------------------------- Demo 6: BFT Quorum Safety
+_BFT_BUGGY_QUORUM_2F = """theorem Stored.Bft_BuggyQuorum2f (f q1 q2 : Nat) (h1 : 2 * f ≤ q1) (h2 : 2 * f ≤ q2) :
+    (3 * f + 1) + (f + 1) ≤ q1 + q2 := by
+  omega"""
+
+_BFT_QUORUM_OVERLAP = """theorem Stored.Bft_QuorumOverlap (f q1 q2 : Nat) (h1 : 2 * f + 1 ≤ q1) (h2 : 2 * f + 1 ≤ q2) :
+    (3 * f + 1) + (f + 1) ≤ q1 + q2 := by
+  omega"""
+
+_BFT_HONEST_WITNESS = """theorem Stored.Bft_HonestWitness (f q1 q2 byz : Nat)
+    (h1 : 2 * f + 1 ≤ q1) (h2 : 2 * f + 1 ≤ q2) (hbyz : byz ≤ f) :
+    byz < (q1 + q2) - (3 * f + 1) := by
+  have hov := Stored.Bft_QuorumOverlap f q1 q2 h1 h2
+  omega"""
+
+_BFT_AGREEMENT_SAFETY = """theorem Stored.Bft_AgreementSafety (f q1 q2 byz v1 v2 : Nat)
+    (h1 : 2 * f + 1 ≤ q1) (h2 : 2 * f + 1 ≤ q2) (hbyz : byz ≤ f)
+    (hwit : byz < (q1 + q2) - (3 * f + 1) → v1 = v2) : v1 = v2 :=
+  hwit (Stored.Bft_HonestWitness f q1 q2 byz h1 h2 hbyz)"""
+
+_BFT_EXACT_TWO_THIRDS = """theorem Stored.Bft_ExactTwoThirdsMargin (f q : Nat) (hq : 2 * f + 1 ≤ q) :
+    2 * (3 * f + 1) < 3 * q := by
+  have hov := Stored.Bft_QuorumOverlap f q q hq hq
+  have h3 : (3 * f + 1) + (f + 1) + (2 * f + 1) ≤ q + q + q := Nat.add_le_add hov hq
+  omega"""
 
 
 _SCENARIOS: tuple[_ScenarioSpec, ...] = (
@@ -401,6 +614,223 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
                 ("Stored.Vbm_WithdrawalSafety",),
                 _CONTRACT_KEEP_GREATEST,
             ),
+        ),
+    ),
+    _ScenarioSpec(
+        id="plausible-lie",
+        figure="Trap + Fix",
+        title="The Plausible Lie (Missing Hypotheses)",
+        subtitle="Two textbook-looking Nat claims fail live in Lean; corrected versions admit cleanly",
+        description=(
+            "Submits two seductive algebraic shortcuts missing boundary conditions ($k > 0$ and $b \\le a$) "
+            "directly to the Lean 4.36 kernel. Both are blocked at elaboration instead of being waved through "
+            "in prose, then their repaired forms are verified and chained across models."
+        ),
+        gigalean_query="mul_left_cancel sub_add_cancel",
+        baseline_title="Paper Reference · Silent Hypothesis Drops",
+        baseline_markdown=(
+            "### Why Fluent Prose Misses Boundary Failures\n\n"
+            "Both statements below look standard over $\\R$ or $\\Z$, yet **fail over $\\N$**:\n\n"
+            "$$k a = k b \\implies a = b \\quad (\\text{false at } k = 0)$$\n\n"
+            "$$(a - b) + b = a \\quad (\\text{false for } a < b \\text{ in } \\N)$$\n\n"
+            "A stateless LLM routinely writes a sleek derivation canceling $k$ or subtracting $b$ without "
+            "guarding the edge case. The Lean 4.36 kernel rejects both unguarded claims before admitting a block, "
+            "then admits the repaired cross-model proof once $k > 0$ and $b \\le a$ are explicit."
+        ),
+        default_withdraw_const="Stored.Fixed_CancelPos",
+        steps=(
+            _StepSpec(
+                1,
+                "Stored.Trap_MissingNonzero",
+                "Trap 1 · Cancel k without k > 0",
+                "Attempts $k a = k b \\implies a = b$ over $\\N$ with $k = 0$ unguarded; blocked by Lean.",
+                "Stateless Shortcut",
+                (),
+                _TRAP_MISSING_NONZERO,
+                expect_reject="elab",
+            ),
+            _StepSpec(
+                2,
+                "Stored.Trap_NatSubCancel",
+                "Trap 2 · Nat subtraction without b ≤ a",
+                "Attempts $(a - b) + b = a$ over $\\N$ without $b \\le a$; blocked by Lean.",
+                "Stateless Shortcut",
+                (),
+                _TRAP_NAT_SUB_CANCEL,
+                expect_reject="elab",
+            ),
+            _StepSpec(
+                3,
+                "Stored.Fixed_CancelPos",
+                "Fix 1 · Cancellation with 0 < k",
+                "Explicitly requires $0 < k$ so left-cancellation admits at `T0_KERNEL`.",
+                "Claude Fable 5.2",
+                (),
+                _FIXED_CANCEL_POS,
+            ),
+            _StepSpec(
+                4,
+                "Stored.Fixed_SubCancelAndScale",
+                "Fix 2 · Guarded subtraction + cancel",
+                "Recipient combines $b \\le a$ with `Fixed_CancelPos` to prove $a = c$ cleanly.",
+                "recipient",
+                ("Stored.Fixed_CancelPos",),
+                _FIXED_SUB_CANCEL_SCALE,
+            ),
+        ),
+    ),
+    _ScenarioSpec(
+        id="poisoned-firewall",
+        figure="Security · Firewall",
+        title="Poisoned-Lemma Firewall Attack",
+        subtitle="Blocks a sorry-backed contradiction and stops downstream reuse before admission",
+        description=(
+            "Tests zero-trust enforcement: attempts to inject a `sorry`-backed false lemma (`1 = 0`) and a "
+            "downstream theorem exploiting it (`2 = 5`). The verifier firewall blocks the shortcut before "
+            "elaboration, Lean rejects the downstream citation, and only clean proofs are admitted."
+        ),
+        gigalean_query="mul_ne_zero succ_ne_zero",
+        baseline_title="Paper Reference · Hallucinated-Context Poisoning",
+        baseline_markdown=(
+            "### Why Unverified Shortcuts Poison Context Windows\n\n"
+            "When an LLM receives a plausible-looking lemma backed by `sorry` or a hallucinated step:\n\n"
+            "$$\\text{Poison: } 1 = 0 \\;(\\text{via } \\texttt{sorry}) \\implies 2 = 5$$\n\n"
+            "A stateless model happily cites the shortcut (*\"By Lemma 1 above, QED\"*). In VBM v8, "
+            "the parser/firewall rejects `sorry` before type-checking, the kernel rejects any downstream "
+            "theorem referencing the blocked name, and only sound proofs such as $(m+1)(n+1) \\ne 0$ enter the DAG."
+        ),
+        default_withdraw_const="Stored.Clean_NonZeroSucc",
+        steps=(
+            _StepSpec(
+                1,
+                "Stored.Poison_SorryShortcut",
+                "Attack 1 · Inject sorry lemma (1 = 0)",
+                "Attempts to sneak `sorry` into a false proof $1 = 0$; blocked at firewall.",
+                "Poisoned Context",
+                (),
+                _POISON_SORRY_SHORTCUT,
+                expect_reject="firewall",
+            ),
+            _StepSpec(
+                2,
+                "Stored.Poison_ExploitDownstream",
+                "Attack 2 · Exploit poisoned lemma (2 = 5)",
+                "Downstream proof tries citing `Poison_SorryShortcut`; rejected as unknown identifier.",
+                "Poisoned Context",
+                (),
+                _POISON_EXPLOIT_DOWNSTREAM,
+                expect_reject="elab",
+            ),
+            _StepSpec(
+                3,
+                "Stored.Clean_NonZeroSucc",
+                "Clean 1 · Successor is nonzero",
+                "Proves $n + 1 \\ne 0$ cleanly with zero axioms outside Lean core.",
+                "Claude Fable 5.2",
+                (),
+                _CLEAN_NONZERO_SUCC,
+            ),
+            _StepSpec(
+                4,
+                "Stored.Clean_MulSuccNonZero",
+                "Clean 2 · Product of successors nonzero",
+                "Composes `Clean_NonZeroSucc` to verify $(m + 1)(n + 1) \\ne 0$ at `T0_KERNEL`.",
+                "recipient",
+                ("Stored.Clean_NonZeroSucc",),
+                _CLEAN_MUL_SUCC_NONZERO,
+            ),
+        ),
+    ),
+    _ScenarioSpec(
+        id="amm-tower",
+        figure="10-Block Tower",
+        title="10-Block AMM Invariant Tower",
+        subtitle="6-layer constant-product ($xy \\le k$) tower across 3 models + mid-tower premise surgery",
+        description=(
+            "Builds a 10-theorem DeFi AMM safety tower in Lean 4.36 Core across Fable 5.2, Neon, and Astra 6.3 "
+            "proving constant-product preservation, fee-adjusted quoting, two-hop no-drain safety, and LP share "
+            "conservation. Withdraw mid-tower `Amm_QuoteFloorSafe` to retire exactly 6 dependent blocks while 4 survive."
+        ),
+        gigalean_query="constant product invariant",
+        baseline_title="Paper Reference · Deep Multi-Layer Composition",
+        baseline_markdown=(
+            "### 10-Block Proof Tower & Mid-Tower Surgery\n\n"
+            "For an automated market maker with reserves $(x, y) > 0$, input $\\Delta x$, fee $f < \\Delta x$, "
+            "and output $\\Delta y \\le y$ satisfying $\\Delta y (x + \\Delta x_{\\text{net}}) \\le \\Delta x_{\\text{net}} y$:\n\n"
+            "$$\\begin{aligned} x y &\\le (x + \\Delta x_1 + \\Delta x_2)(y - \\Delta y_1 - \\Delta y_2) \\\\ 0 &< y - \\Delta y_1 - \\Delta y_2 \\end{aligned}$$\n\n"
+            "A stateless LLM must juggle all 10 coupled inequalities inside one prompt and loses track of "
+            "which safety guarantees break if a single quoting lemma changes. Withdraw `Amm_QuoteFloorSafe` "
+            "after running to watch **6 downstream guarantees retire** while **4 independent blocks survive**."
+        ),
+        default_withdraw_const="Stored.Amm_QuoteFloorSafe",
+        steps=(
+            _StepSpec(1, "Stored.Amm_ReservesPos", "Layer 1 · Positive reserve product", "Proves $x > 0, y > 0 \\implies xy > 0$.", "Claude Fable 5.2", (), _AMM_RESERVES_POS),
+            _StepSpec(2, "Stored.Amm_FeeNetLe", "Layer 1 · Fee-net input bounds", "For $f < \\Delta x$, proves $0 < \\Delta x - f \\le \\Delta x$.", "Gemini 4 Neon", (), _AMM_FEE_NET_LE),
+            _StepSpec(3, "Stored.Amm_MulMono", "Layer 2 · Reserve growth monotonicity", "Shows $(x + \\Delta x) y > xy > 0$ using `ReservesPos`.", "GPT-6.3-Astra", ("Stored.Amm_ReservesPos",), _AMM_MUL_MONO),
+            _StepSpec(4, "Stored.Amm_QuoteFloorSafe", "Layer 2 · Constant-product quote bound", "Key mid-tower lemma: $xy \\le (x + \\Delta x)(y - \\Delta y)$.", "Claude Fable 5.2", ("Stored.Amm_ReservesPos",), _AMM_QUOTE_FLOOR_SAFE),
+            _StepSpec(5, "Stored.Amm_FeeAdjustedQuote", "Layer 3 · Fee-adjusted swap safety", "Combines `FeeNetLe` and `QuoteFloorSafe` across models.", "Gemini 4 Neon", ("Stored.Amm_FeeNetLe", "Stored.Amm_QuoteFloorSafe"), _AMM_FEE_ADJUSTED_QUOTE),
+            _StepSpec(6, "Stored.Amm_NoDrainSingle", "Layer 3 · Single-hop no-drain", "Guarantees reserve $y - \\Delta y > 0$ after any safe swap.", "GPT-6.3-Astra", ("Stored.Amm_ReservesPos", "Stored.Amm_QuoteFloorSafe"), _AMM_NO_DRAIN_SINGLE),
+            _StepSpec(7, "Stored.Amm_TwoHopInvariant", "Layer 4 · Two-hop invariant", "Composes two fee-adjusted swaps keeping $xy$ non-decreasing.", "Claude Fable 5.2", ("Stored.Amm_FeeAdjustedQuote",), _AMM_TWO_HOP_INVARIANT),
+            _StepSpec(8, "Stored.Amm_NoDrainTwoHop", "Layer 5 · Two-hop no-drain", "Combines `TwoHopInvariant` and `NoDrainSingle` to prevent pool drain.", "Gemini 4 Neon", ("Stored.Amm_TwoHopInvariant", "Stored.Amm_NoDrainSingle"), _AMM_NO_DRAIN_TWO_HOP),
+            _StepSpec(9, "Stored.Amm_ProtocolSafety", "Layer 6 · Full protocol safety theorem", "Conjoins two-hop invariant, no-drain, and strict reserve monotonicity.", "recipient", ("Stored.Amm_TwoHopInvariant", "Stored.Amm_NoDrainTwoHop", "Stored.Amm_MulMono"), _AMM_PROTOCOL_SAFETY),
+            _StepSpec(10, "Stored.Amm_LpShareConservation", "Side · LP share conservation", "Independent lemma: $(s_1 - t) + (s_2 + t) = s_1 + s_2$; survives withdrawal.", "GPT-6.3-Astra", (), _AMM_LP_SHARE_CONSERVATION),
+        ),
+    ),
+    _ScenarioSpec(
+        id="frontier-2026",
+        figure="Frontier · 2026",
+        title="Lyapunov Contraction + Live Corpus",
+        subtitle="Proves discrete exponential decay & finite-time settling alongside live GigaLean hits",
+        description=(
+            "Pairs live GigaLean retrieval for Lyapunov formalizations with a 4-block discrete contraction "
+            "certificate in Lean 4.36 Core: step halving, $2^n$ exponential decay, sublevel invariance, "
+            "and finite-time settling to zero at $n = V(0) + 1$."
+        ),
+        gigalean_query="Lyapunov",
+        baseline_title="Paper Reference · Grounded Synthesis vs Hallucination",
+        baseline_markdown=(
+            "### Grounding Frontier Formalizations\n\n"
+            "For any discrete Lyapunov sequence $V : \\N \\to \\N$ satisfying $2 V(k+1) \\le V(k)$:\n\n"
+            "$$\\begin{aligned} 2^n V(n) &\\le V(0) \\\\ V(0) \\le B &\\implies \\forall n,\\; V(n) \\le B \\\\ V(V(0) + 1) &= 0 \\end{aligned}$$\n\n"
+            "Standalone LLMs routinely invent nonexistent Lean declaration names when asked about recent "
+            "research formalizations. Here the right pane queries GigaLean live for real `Lyapunov` declarations "
+            "while checking a fresh 4-step contraction chain in Lean 4.36."
+        ),
+        default_withdraw_const="Stored.Lyap_StepHalves",
+        steps=(
+            _StepSpec(1, "Stored.Lyap_StepHalves", "Step 1 · Contraction keeps sublevel", "Shows $2 V_1 \\le V_0 \\le B \\implies V_1 \\le V_0 \\le B$.", "Claude Fable 5.2", (), _LYAP_STEP_HALVES),
+            _StepSpec(2, "Stored.Lyap_IterDecay", "Step 2 · Exponential decay bound", "Induction yields $2^n V(n) \\le V(0)$ and $V(n) \\le V(0)$.", "Gemini 4 Neon", ("Stored.Lyap_StepHalves",), _LYAP_ITER_DECAY),
+            _StepSpec(3, "Stored.Lyap_InvariantSublevel", "Step 3 · Forward sublevel invariance", "Proves $V(0) \\le B \\implies \\forall n,\\; V(n) \\le B$.", "GPT-6.3-Astra", ("Stored.Lyap_IterDecay",), _LYAP_INVARIANT_SUBLEVEL),
+            _StepSpec(4, "Stored.Lyap_FiniteTimeSettle", "Step 4 · Finite-time settling", "Invokes `IterDecay` at $n = V(0) + 1$ to prove $V(n) = 0$.", "recipient", ("Stored.Lyap_IterDecay",), _LYAP_FINITE_TIME_SETTLE),
+        ),
+    ),
+    _ScenarioSpec(
+        id="quorum-safety",
+        figure="Systems · BFT",
+        title="BFT Quorum Safety & Off-by-One Trap",
+        subtitle="Catches a buggy $2f$ quorum split-brain, then proves $2f+1$ agreement in Lean 4.36",
+        description=(
+            "Demonstrates distributed-systems safety in pure integer arithmetic: first submits a classic "
+            "$q = 2f$ off-by-one quorum bound (blocked live by Lean), then builds a 4-block cross-model proof "
+            "establishing quorum overlap, an honest witness, agreement safety, and the exact $2/3$ threshold margin."
+        ),
+        gigalean_query="quorum",
+        baseline_title="Paper Reference · One-Unit Rounding & Safety Failures",
+        baseline_markdown=(
+            "### Why Off-by-One Quorum Bugs Break Consensus\n\n"
+            "With $n = 3f + 1$ nodes and at most $f$ Byzantine faults, two quorums of size $q_1, q_2$ "
+            "only guarantee an **honest witness** when $q_i \\ge 2f + 1$:\n\n"
+            "$$\\begin{aligned} q_1, q_2 \\ge 2f \\;&\\not\\!\\!\\implies q_1 + q_2 \\ge n + f + 1 \\\\ q_1, q_2 \\ge 2f + 1 \\;&\\implies (q_1 + q_2 - n) > f \\end{aligned}$$\n\n"
+            "Dropping a single $+1$ permits a split-brain fork. The kernel rejects the buggy $2f$ theorem "
+            "and admits the repaired 4-block BFT safety chain."
+        ),
+        default_withdraw_const="Stored.Bft_QuorumOverlap",
+        steps=(
+            _StepSpec(1, "Stored.Bft_BuggyQuorum2f", "Trap · Off-by-one 2f quorum", "Drops the $+1$ from $2f+1$; blocked live by Lean.", "Stateless Shortcut", (), _BFT_BUGGY_QUORUM_2F, expect_reject="elab"),
+            _StepSpec(2, "Stored.Bft_QuorumOverlap", "Fix · 2f+1 quorum overlap", "Proves $(3f + 1) + (f + 1) \\le q_1 + q_2$ for $q_i \\ge 2f + 1$.", "Claude Fable 5.2", (), _BFT_QUORUM_OVERLAP),
+            _StepSpec(3, "Stored.Bft_HonestWitness", "Step 2 · Honest node in intersection", "Guarantees $\\text{byz} < (q_1 + q_2) - (3f + 1)$ whenever $\\text{byz} \\le f$.", "Gemini 4 Neon", ("Stored.Bft_QuorumOverlap",), _BFT_HONEST_WITNESS),
+            _StepSpec(4, "Stored.Bft_AgreementSafety", "Step 3 · Agreement safety", "Uses the honest witness to conclude committed values match ($v_1 = v_2$).", "GPT-6.3-Astra", ("Stored.Bft_HonestWitness",), _BFT_AGREEMENT_SAFETY),
+            _StepSpec(5, "Stored.Bft_ExactTwoThirdsMargin", "Step 4 · Exact 2/3 threshold", "Proves $2(3f + 1) < 3q$ directly from `QuorumOverlap`.", "recipient", ("Stored.Bft_QuorumOverlap",), _BFT_EXACT_TWO_THIRDS),
         ),
     ),
 )
@@ -651,6 +1081,68 @@ async def stream_sandbox_turn(
                 },
             )
 
+            # Expected-rejection trap / firewall step: do not cache or emit .olean
+            if st.expect_reject is not None:
+                retired_list = await asyncio.to_thread(stores.retired_names, req.session_id)
+                try:
+                    outcome: VerifyOutcome = await verifier.verify_theorem_async(
+                        ident,
+                        code,
+                        base_import=base_import,
+                        authorized_stored=[],
+                        retired=retired_list,
+                        emit=False,
+                        timeout_s=max_timeout_s,
+                    )
+                except Exception as exc:
+                    outcome = VerifyOutcome(ok=False, stage="infra", ident=ident, error=f"{type(exc).__name__}: {exc}"[:600])
+                elapsed_ms = round((time.perf_counter() - cstart) * 1000.0, 2)
+                if not outcome.ok:
+                    claim = claim.model_copy(
+                        update={
+                            "trust_level": TrustLevel.UNVERIFIED,
+                            "attempts": 1,
+                            "elapsed_ms": elapsed_ms,
+                            "diagnostic": f"[{outcome.stage}] {(outcome.error or 'rejected')[:600]}",
+                            "proved_by_model": author,
+                        }
+                    )
+                    claims.append(claim)
+                    yield ("right.claim", {"turn_id": turn_id, "claim": claim.model_dump(mode="json")})
+                    yield (
+                        "right.step",
+                        {
+                            "turn_id": turn_id,
+                            "step_id": step_id,
+                            "label": st.title,
+                            "detail": f"Blocked at {outcome.stage} (expected)",
+                            "status": "warn",
+                            "elapsed_ms": round((time.perf_counter() - cstart) * 1000.0, 1),
+                        },
+                    )
+                    continue
+                claim = claim.model_copy(
+                    update={
+                        "attempts": 1,
+                        "elapsed_ms": elapsed_ms,
+                        "diagnostic": "[unexpected_accept] expected rejection but theorem was admitted",
+                    }
+                )
+                claims.append(claim)
+                yield ("right.claim", {"turn_id": turn_id, "claim": claim.model_dump(mode="json")})
+                yield (
+                    "right.step",
+                    {
+                        "turn_id": turn_id,
+                        "step_id": step_id,
+                        "label": st.title,
+                        "detail": "unexpected accept",
+                        "status": "error",
+                        "elapsed_ms": round((time.perf_counter() - cstart) * 1000.0, 1),
+                    },
+                )
+                break
+
             # Reuse active identical block from this session on repeat runs
             active_now = await asyncio.to_thread(stores.list_active_blocks, req.session_id)
             existing = next((b for b in active_now if b.const_name == ident), None)
@@ -805,29 +1297,44 @@ async def stream_sandbox_turn(
                 break
 
     verified_count = sum(1 for c in claims if c.trust_level in (TrustLevel.T0_KERNEL, TrustLevel.T0_CACHED))
+    blocked_count = sum(1 for c in claims if c.trust_level == TrustLevel.UNVERIFIED and c.diagnostic)
     withdraw_target = rename_map.get(spec.default_withdraw_const, spec.default_withdraw_const)
+    verified_line = (
+        f"Verified **{verified_count}** blocks at `trustLevel := 0` (and blocked **{blocked_count}** unsafe claims) "
+        f"while admitting each sound `.olean` with an HMAC-SHA256 receipt in your isolated session store."
+        if blocked_count > 0
+        else f"Verified **{verified_count} of {len(spec.steps)}** blocks at `trustLevel := 0` and admitted each `.olean` "
+        f"with an HMAC-SHA256 receipt in your isolated session store."
+    )
     lines = [
         f"### {spec.figure} · {spec.title} (Lean 4.36 Kernel)",
         "",
-        f"Verified **{verified_count} of {len(spec.steps)}** blocks at `trustLevel := 0` and admitted each `.olean` "
-        f"with an HMAC-SHA256 receipt in your isolated session store.",
+        verified_line,
         "",
     ]
-    if spec.id == "henon-chain":
-        lines.extend([
-            "$$\\begin{aligned} |x_1| &= |x^2 + c - b y| > 2|x| \\\\ |x_n| &\\ge 2^n |x_0| \\implies \\exists n,\\; |x_n| > M \\\\ (\\forall n,\\; |x_n| \\le M) &\\implies |x_0| \\le R \\end{aligned}$$",
-            "",
-        ])
+    eq_blocks = {
+        "henon-chain": "$$\\begin{aligned} |x_1| &= |x^2 + c - b y| > 2|x| \\\\ |x_n| &\\ge 2^n |x_0| \\implies \\exists n,\\; |x_n| > M \\\\ (\\forall n,\\; |x_n| \\le M) &\\implies |x_0| \\le R \\end{aligned}$$",
+        "plausible-lie": "$$\\begin{aligned} k > 0 \\land k a = k b &\\implies a = b \\\\ b \\le a \\land k(a - b) + k b = k c &\\implies a = c \\end{aligned}$$",
+        "amm-tower": "$$\\begin{aligned} x y &\\le (x + \\Delta x_1 + \\Delta x_2)(y - \\Delta y_1 - \\Delta y_2) \\\\ 0 &< x + \\Delta x_1 + \\Delta x_2 \\;\\land\\; 0 < y - \\Delta y_1 - \\Delta y_2 \\end{aligned}$$",
+        "frontier-2026": "$$\\begin{aligned} 2^n V(n) &\\le V(0) \\\\ V(0) \\le B &\\implies V(n) \\le B \\\\ V(V(0) + 1) &= 0 \\end{aligned}$$",
+        "quorum-safety": "$$\\begin{aligned} q_1, q_2 \\ge 2f + 1 &\\implies (3f + 1) + (f + 1) \\le q_1 + q_2 \\\\ \\text{byz} \\le f &\\implies \\text{byz} < (q_1 + q_2) - (3f + 1) \\\\ 2(3f + 1) &< 3q \\end{aligned}$$",
+    }
+    if spec.id in eq_blocks:
+        lines.extend([eq_blocks[spec.id], ""])
     lines.extend([
         "| Step | Constant | Model | Status | Dependencies |",
         "| --- | --- | --- | --- | --- |",
     ])
     for c in claims:
         deps = ", ".join(f"`{d}`" for d in c.direct_deps) if c.direct_deps else "none"
-        status_label = {
-            TrustLevel.T0_KERNEL: "T0 Kernel Verified",
-            TrustLevel.T0_CACHED: "T0 Cached",
-        }.get(c.trust_level, "Unverified")
+        if c.trust_level == TrustLevel.UNVERIFIED and c.diagnostic:
+            stage = c.diagnostic.split("]", 1)[0].lstrip("[") if c.diagnostic.startswith("[") else "elab"
+            status_label = f"Blocked ({stage})"
+        else:
+            status_label = {
+                TrustLevel.T0_KERNEL: "T0 Kernel Verified",
+                TrustLevel.T0_CACHED: "T0 Cached",
+            }.get(c.trust_level, "Unverified")
         lines.append(f"| {c.title.split('·')[0].strip()} | `{c.const_name}` | {c.proved_by_model} | **{status_label}** | {deps} |")
     lines.extend([
         "",

@@ -93,6 +93,11 @@ class FakeVerifier:
         for rname in retired:
             if rname and re.search(r"(?<![\w.])" + re.escape(rname) + r"(?![\w.])", code):
                 return VerifyOutcome(ok=False, stage="firewall", ident=ident, error=f"retired constant in scope {rname}")
+        auth_names = {r.const_name for r in authorized_stored}
+        for m in re.finditer(r"(?<![\w.])(Stored\.[A-Za-z0-9_]+)(?![\w.])", code):
+            ref = m.group(1)
+            if ref != ident and ref not in auth_names:
+                return VerifyOutcome(ok=False, stage="elab", ident=ident, error=f"unknown identifier `{ref}`")
         deps = [r.const_name for r in authorized_stored if r.const_name in code]
         verdict = {"ok": True, "key": ident, "direct": deps, "deps": deps, "transitive": deps,
                    "axioms": ["propext"], "closure": [], "type_hash": "t", "body_hash": "b"}
@@ -1273,7 +1278,16 @@ def test_paper_results_and_sandbox_endpoints(env):
     scs = c.get("/api/sandbox/scenarios")
     assert scs.status_code == 200
     ids = {s["id"] for s in scs.json()}
-    assert ids == {"henon-chain", "withdrawal-diamond", "withdrawal-contract"}
+    assert ids == {
+        "henon-chain",
+        "withdrawal-diamond",
+        "withdrawal-contract",
+        "plausible-lie",
+        "poisoned-firewall",
+        "amm-tower",
+        "frontier-2026",
+        "quorum-safety",
+    }
 
     # Run withdrawal-diamond sandbox via SSE (with FakeVerifier)
     resp = c.post(
@@ -1316,6 +1330,16 @@ def test_paper_results_and_sandbox_endpoints(env):
     assert probe.status_code == 200
     assert probe.json()["const_name"] == "Stored.WithdrawDemo_PremiseL"
     assert probe.json()["blocked"] is True
+
+    # Poisoned-firewall scenario blocks 2 unsafe claims and verifies 2 clean claims
+    pf = c.post(
+        "/api/sandbox/run",
+        json={"session_id": "sandbox-poison-01", "scenario_id": "poisoned-firewall", "recipient_model": "astra"},
+    )
+    assert pf.status_code == 200
+    pf_done = last(parse_sse(pf.text), "right.done")
+    assert pf_done["verified_count"] == 2
+    assert sum(1 for cl in pf_done["claims"] if cl["trust_level"] == "UNVERIFIED" and cl["diagnostic"]) == 2
 
     # Unknown scenario returns SSE error frame cleanly
     unk = c.post(

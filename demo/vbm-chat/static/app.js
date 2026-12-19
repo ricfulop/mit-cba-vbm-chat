@@ -479,8 +479,8 @@ function renderSandboxScenarios() {
     card.innerHTML = `
       <div class="starter-meta">
         <span class="badge badge--emerald">${escapeHtml(sc.figure)}</span>
-        <span class="badge badge--cyan">Live Lean 4.36</span>
-        <span class="starter-category">${sc.steps.length} blocks · No API key</span>
+        <span class="badge badge--cyan">${sc.steps.length} steps</span>
+        <span class="starter-category">Live Lean 4.36 · No API key</span>
       </div>
       <div class="sandbox-title">${escapeHtml(sc.title)}</div>
       <div class="sandbox-sub">${escapeHtml(sc.subtitle)}</div>
