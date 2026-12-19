@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>VBM v8 × GigaLean — Verified Block Models Companion Demo</title>
-  <meta name="description" content="Companion demo for Verified Block Models for Cumulative Machine Intelligence (MIT CBA): side-by-side LLM vs. Lean 4.36.0 kernel memory, zero-key interactive paper sandboxes, and GigaLean 131M+ declarations.">
+  <meta name="description" content="Companion demo for Verified Block Models for Cumulative Machine Intelligence (MIT CBA): side-by-side LLM vs. Lean 4.36 kernel memory, zero-key interactive paper sandboxes, and GigaLean 131M+ lemmas.">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -43,7 +43,7 @@
       </div>
 
       <div class="topbar-right">
-        <button id="paper-toggle-btn" class="icon-btn icon-btn--labeled" type="button" title="Explore figures and verified data from the Science paper">
+        <button id="paper-toggle-btn" class="icon-btn icon-btn--labeled" type="button" title="Explore figures and verified data from the MIT CBA paper">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M4 19.5V4.5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v15"/>
             <path d="M8 15v-3M12 15V8M16 15v-5"/>
@@ -174,7 +174,7 @@
       <section id="empty-state" class="empty-state">
         <div class="empty-header">
           <h1 class="empty-headline">Verified Block Models for Cumulative Machine Intelligence</h1>
-          <p class="empty-sub">Companion demo for the MIT Center for Bits and Atoms <em>Science</em> paper. Run real Lean 4.36.0 proof chains and live cascade withdrawals with zero API keys, or compare stateless Neon, Fable 5.2, and Astra 6.3 against persistent kernel memory.</p>
+          <p class="empty-sub">Companion demo for the MIT Center for Bits and Atoms paper. Run Lean 4.36 proof chains and live cascade withdrawals with zero API keys, or compare stateless Neon, Fable 5.2, and Astra 6.3 against persistent kernel memory with your LLM subscription (login on CLI) or API key.</p>
           <div class="paper-metrics-strip">
             <span><strong>24% → 79%</strong> success (fixed weights)</span>
             <span><strong>5.6×</strong> proofs / solver hr</span>
@@ -185,14 +185,14 @@
         </div>
 
         <div class="empty-section-block">
-          <div class="empty-section-label">Try Live Without API Keys (Real Lean 4.36.0 Kernel)</div>
+          <div class="empty-section-label">Try Live Without API Keys (Lean 4.36 Kernel)</div>
           <div id="sandbox-grid" class="sandbox-grid" aria-label="Interactive paper sandboxes">
             <div class="starter-skeleton">Loading paper sandboxes…</div>
           </div>
         </div>
 
         <div class="empty-section-block">
-          <div class="empty-section-label">Or Ask a Question with Neon / Fable 5.2 / Astra 6.3 (BYOK or Server Keys)</div>
+          <div class="empty-section-label">Or Ask a Question with Neon / Fable 5.2 / Astra 6.3 (CLI Subscription or API Key)</div>
           <div id="starters-grid" class="starters-grid" aria-label="Starter prompts">
             <div class="starter-skeleton">Loading curated prompts…</div>
           </div>
@@ -255,8 +255,8 @@
   <aside id="paper-drawer" class="drawer drawer--wide hidden" role="dialog" aria-modal="true" aria-labelledby="paper-drawer-title">
     <div class="drawer-header">
       <div>
-        <h2 id="paper-drawer-title" class="drawer-title">Science Paper Results (Figs. 1–5)</h2>
-        <p class="drawer-sub">Verified offline datasets from <code>vbm-science-review-v1.0.0.zip</code> · Fulop &amp; Gershenfeld, MIT CBA</p>
+        <h2 id="paper-drawer-title" class="drawer-title">Paper Results (Figs. 1–5)</h2>
+        <p class="drawer-sub">Verified datasets from the MIT Center for Bits and Atoms paper · Fulop &amp; Gershenfeld</p>
       </div>
       <button id="paper-close-btn" class="icon-btn" type="button" aria-label="Close Paper Results drawer">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

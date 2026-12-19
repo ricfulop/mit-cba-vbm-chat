@@ -216,7 +216,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
         title="Hénon Map Cross-Model Chain",
         subtitle="Fable 5.2 proves 3 forward-escape lemmas → recipient invokes result 3 in one step",
         description=(
-            "Runs the real Lean 4.36.0 kernel on a 4-step proof chain modeled on Fig. 1C (paper arXiv:2609.24449). "
+            "Runs the Lean 4.36 kernel on a 4-step proof chain modeled on Fig. 1C (paper arXiv:2609.24449). "
             "Fable 5.2 proves coordinate doubling, the 2ⁿ iteration bound, and forward escape; your selected "
             "recipient model (Neon or Astra 6.3) reuses the verified escape block directly to bound doubly bounded orbits."
         ),
@@ -232,10 +232,10 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
             "2. Induct over $n$ iterations to get $|x_n| \\ge 2^n |x_0|$.\n"
             "3. Show that the orbit escapes past every bound $M$.\n"
             "4. Combine forward escape with the hypothesis $|x_n| \\le M$ to conclude $|x_0| \\le R$.\n\n"
-            "In the *Science* evaluation across 20 four-step sequences (120 transfers), **unaided models solved only "
+            "In the paper's evaluation across 20 four-step sequences (120 transfers), **unaided models solved only "
             "21% (47 / 225)** on the 25-theorem benchmark, and **1 of 225** finished within 60 seconds.\n\n"
             "*Notice: this left pane displays the paper's measured baseline (no LLM API key needed). "
-            "The right pane runs the real Lean 4.36.0 kernel live.*"
+            "The right pane runs the Lean 4.36 kernel live.*"
         ),
         default_withdraw_const="Stored.Henon_StepDoubles",
         steps=(
@@ -284,7 +284,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
         subtitle="L → A, L → B, A & B → C, plus independent proof D — withdraw L live",
         description=(
             "Constructs the exact five-node dependency topology from Fig. 5A in the live session's "
-            "IncrementalVbmStore with real Lean 4.36.0 .olean artifacts and HMAC-SHA256 receipts. "
+            "IncrementalVbmStore with Lean 4.36 .olean artifacts and HMAC-SHA256 receipts. "
             "Withdraw Premise L afterward to watch A, B, and C cascade to WITHDRAWN while D survives — "
             "then probe the kernel to confirm L can no longer be cited."
         ),
@@ -295,12 +295,12 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
             "If a system verifies `A`, `B`, and `C` when they are created and later retracts premise `L`, "
             "an admission-only cache continues serving **stale dependent results** `A`, `B`, and `C` "
             "even though their prerequisite is gone.\n\n"
-            "In the *Science* replay across **24,000 requests** (200 Lean families × 6 events × 4 systems):\n"
+            "In the paper's replay across **24,000 requests** (200 Lean families × 6 events × 4 systems):\n"
             "- **800 / 800** dependent requests were automatically blocked after withdrawing `L`.\n"
             "- **200 / 200** independent requests (`D`) stayed active and usable.\n"
             "- **0** stale results were ever served.\n"
             "- Across 45 live proof-library withdrawals, the median update took **6.7 ms** (45/45 failed Lean recheck).\n\n"
-            "*Right pane executes real Lean 4.36.0 verification and .olean admission; click Withdraw after completion.*"
+            "*Right pane executes Lean 4.36 verification and .olean admission; click Withdraw after completion.*"
         ),
         default_withdraw_const="Stored.WithdrawDemo_PremiseL",
         steps=(
@@ -358,7 +358,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
         subtitle="Check the paper's Withdrawal.lean safety & maximality theorems live",
         description=(
             "Kernel-verifies the core authorization contract from results/lifecycle/Withdrawal.lean "
-            "(closed_path → withdrawal → keep_greatest) as three chained Lean 4.36.0 theorems across "
+            "(closed_path → withdrawal → keep_greatest) as three chained Lean 4.36 theorems across "
             "Fable 5.2, Neon, and Astra 6.3, showing that dependency-closed survival is both safe and maximal."
         ),
         gigalean_query="transitive closure withdrawal invariant",
@@ -369,7 +369,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
             "- **`closed_path`**: local closure (`eligible x → uses x y → eligible y`) propagates along every path.\n"
             "- **`withdrawal`**: any closed eligible set disjoint from `retired` avoids `retired` everywhere downstream.\n"
             "- **`keep_greatest`**: the canonical survivor set `Keep old retired` is the largest safe subset of `old`.\n\n"
-            "The right pane encodes the transitive path relation impredicatively in pure Lean 4.36.0 `Init` "
+            "The right pane encodes the transitive path relation impredicatively in pure Lean 4.36 `Init` "
             "and admits each theorem as an HMAC-signed `.olean` block across all three models."
         ),
         default_withdraw_const="Stored.Vbm_ClosedPath",
@@ -564,7 +564,7 @@ async def stream_sandbox_turn(
             {
                 "turn_id": turn_id,
                 "step_id": "lean_check",
-                "label": "Lean 4.36.0 kernel check",
+                "label": "Lean 4.36 kernel check",
                 "detail": msg,
                 "status": "error",
                 "elapsed_ms": 0.0,
@@ -807,7 +807,7 @@ async def stream_sandbox_turn(
     verified_count = sum(1 for c in claims if c.trust_level in (TrustLevel.T0_KERNEL, TrustLevel.T0_CACHED))
     withdraw_target = rename_map.get(spec.default_withdraw_const, spec.default_withdraw_const)
     lines = [
-        f"### {spec.figure} · {spec.title} (Real Lean 4.36.0 Kernel)",
+        f"### {spec.figure} · {spec.title} (Lean 4.36 Kernel)",
         "",
         f"Verified **{verified_count} of {len(spec.steps)}** blocks at `trustLevel := 0` and admitted each `.olean` "
         f"with an HMAC-SHA256 receipt in your isolated session store.",

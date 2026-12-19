@@ -358,7 +358,7 @@ function renderStatsPill() {
   }
 
   dom.corpusDot.className = s.stale ? "status-dot status-dot--amber" : "status-dot status-dot--sky";
-  dom.corpusPillText.textContent = `${formatCompactNumber(s.decl_count)} decls · ${formatCompactNumber(s.formal_files)} files · ${formatNumber(s.repo_count)} repos`;
+  dom.corpusPillText.textContent = `${formatCompactNumber(s.decl_count)} Lemmas, ${formatCompactNumber(s.formal_files)} Formal Proofs`;
 
   const tipParts = [
     `Snapshot: ${s.snapshot_id || "live"}`,
@@ -371,7 +371,7 @@ function renderStatsPill() {
   }
   if (s.trust_level_counts && Object.keys(s.trust_level_counts).length > 0) {
     const summary = Object.entries(s.trust_level_counts)
-      .map(([k, v]) => `${k}: ${formatNumber(v?.repos ?? v?.count ?? 0)}`)
+      .map(([k, v]) => `${k}: ${formatNumber(v?.repositories ?? v?.repos ?? v?.count ?? 0)}`)
       .join(", ");
     tipParts.push(`Trust tiers: ${summary}`);
   }
@@ -468,7 +468,7 @@ function renderSandboxScenarios() {
   const scenarios = state.sandboxScenarios || [];
   if (scenarios.length === 0) {
     dom.sandboxGrid.innerHTML =
-      '<div class="starter-skeleton">Zero-key Lean 4.36.0 sandboxes unavailable.</div>';
+      '<div class="starter-skeleton">Zero-key Lean 4.36 sandboxes unavailable.</div>';
     return;
   }
   dom.sandboxGrid.innerHTML = "";
@@ -1150,7 +1150,7 @@ async function handleProbeRetired(constName, buttonEl, slotEl) {
     buttonEl.textContent = "Probing Lean 4…";
   }
   slotEl.classList.remove("hidden");
-  slotEl.innerHTML = '<span class="streaming-placeholder"><span class="spinner"></span>Asking Lean 4.36.0 kernel to cite withdrawn constant…</span>';
+  slotEl.innerHTML = '<span class="streaming-placeholder"><span class="spinner"></span>Asking Lean 4.36 kernel to cite withdrawn constant…</span>';
   try {
     const res = await probeRetiredBlock(state.sessionId, constName);
     slotEl.innerHTML = `

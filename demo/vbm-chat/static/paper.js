@@ -1,6 +1,6 @@
 /**
- * Interactive SVG visualizations for the Science paper companion drawer (Figs. 1–5).
- * Backed solely by /api/paper-results (generated from vbm-science-review-v1.0.0.zip).
+ * Interactive SVG visualizations for the MIT CBA paper companion drawer (Figs. 1–5).
+ * Backed solely by /api/paper-results.
  */
 
 import { escapeHtml } from "./render.js";
