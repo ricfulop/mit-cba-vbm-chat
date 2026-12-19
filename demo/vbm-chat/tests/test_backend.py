@@ -1509,3 +1509,28 @@ def test_high_perf_compression_cache_headers_and_proxy_rate_limit(tmp_path):
             headers={"X-Forwarded-For": "203.0.113.9, 10.0.0.1"},
         )
         assert r_b1.status_code == 200
+
+
+def test_local_bridge_script_endpoint_and_skip_left(env):
+    c = env.client
+    resp = c.get("/api/local-bridge/script")
+    assert resp.status_code == 200
+    assert "text/x-python" in resp.headers.get("content-type", "")
+    assert "vbm_local_bridge.py" in resp.headers.get("content-disposition", "")
+    compile(resp.text, "vbm_local_bridge.py", "exec")
+
+    sr = c.post(
+        "/api/sandbox/run",
+        json={
+            "session_id": "bridge-skip-01",
+            "scenario_id": "withdrawal-diamond",
+            "recipient_model": "neon",
+            "skip_left": True,
+        },
+    )
+    assert sr.status_code == 200
+    ev = parse_sse(sr.text)
+    ev_names = names(ev)
+    assert "left.delta" not in ev_names and "left.done" not in ev_names
+    assert last(ev, "right.done")["verified_count"] == 5
+    assert ev_names[-1] == "turn.done"

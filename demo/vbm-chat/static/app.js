@@ -34,10 +34,17 @@ import {
   trustMeta,
 } from "./render.js";
 import {
+  checkBridgeHealth,
+  normalizeBridgeUrl,
+  runLocalBridgeChatTurn,
+  streamSandboxLeftViaBridge,
+} from "./local_bridge.js";
+import {
   MODE_HINTS,
   MODEL_LABELS,
   adoptSessionId,
   buildHistory,
+  clearLocalBridgeToken,
   createTurn,
   getActiveDagSessionId,
   getActiveModelOverride,
@@ -47,6 +54,7 @@ import {
   rotateSessionId,
   saveApiKeys,
   saveGlobalCachePref,
+  saveLocalBridge,
   saveModelOverrides,
   saveSessionTurns,
   saveTheme,
@@ -183,6 +191,13 @@ const dom = {
   settingFableOverride: $("setting-fable-override"),
   settingAstraOverride: $("setting-astra-override"),
   settingGlobalCache: $("setting-global-cache"),
+  bridgeCmdCode: $("bridge-cmd-code"),
+  bridgeCopyCmdBtn: $("bridge-copy-cmd-btn"),
+  settingBridgeUrl: $("setting-bridge-url"),
+  settingBridgeToken: $("setting-bridge-token"),
+  settingBridgeEnabled: $("setting-bridge-enabled"),
+  settingBridgeStatus: $("setting-bridge-status"),
+  settingBridgeTestBtn: $("setting-bridge-test-btn"),
   settingsClearKeysBtn: $("settings-clear-keys-btn"),
   serverNeonStatus: $("server-neon-status"),
   serverFableStatus: $("server-fable-status"),
@@ -328,6 +343,85 @@ function openExplorerDrawer(initialQuery = "") {
   dom.explorerQuery.focus();
 }
 
+function bridgeCommandText() {
+  const origin = window.location.origin;
+  return `curl -sSL ${origin}/api/local-bridge/script -o vbm_local_bridge.py && python3 vbm_local_bridge.py --allow-origin ${origin}`;
+}
+
+function isBridgeReadyForModel(modelId) {
+  return Boolean(
+    state.localBridge.enabled &&
+      state.localBridge.connected &&
+      state.localBridge.models?.[modelId]?.ready
+  );
+}
+
+function hasByokForModel(modelId) {
+  if (modelId === "neon") return Boolean(state.apiKeys.gemini);
+  if (modelId === "fable") return Boolean(state.apiKeys.anthropic);
+  if (modelId === "astra") return Boolean(state.apiKeys.openai);
+  return false;
+}
+
+function shouldUseLocalBridge(modelId) {
+  return !hasByokForModel(modelId) && isBridgeReadyForModel(modelId);
+}
+
+function renderBridgeStatus() {
+  if (!dom.settingBridgeStatus) return;
+  const b = state.localBridge;
+  if (b.connected) {
+    const ready = Object.entries(b.models || {})
+      .filter(([, meta]) => meta?.ready)
+      .map(([id]) => MODEL_LABELS[id] || id);
+    dom.settingBridgeStatus.textContent = ready.length
+      ? `Connected · ${ready.join(", ")}`
+      : "Connected · no CLIs detected";
+    dom.settingBridgeStatus.classList.toggle("mini-status--ready", ready.length > 0);
+  } else if (b.error) {
+    dom.settingBridgeStatus.textContent = b.error.slice(0, 60);
+    dom.settingBridgeStatus.classList.remove("mini-status--ready");
+  } else {
+    dom.settingBridgeStatus.textContent = "Disconnected";
+    dom.settingBridgeStatus.classList.remove("mini-status--ready");
+  }
+}
+
+async function testBridgeConnection({ silent = false } = {}) {
+  const rawUrl = silent ? state.localBridge.url : dom.settingBridgeUrl.value.trim();
+  const token = silent ? state.localBridge.token : dom.settingBridgeToken.value.trim();
+  try {
+    const res = await checkBridgeHealth({ url: rawUrl, token });
+    state.localBridge = {
+      ...state.localBridge,
+      url: res.origin,
+      token,
+      enabled: silent ? state.localBridge.enabled : true,
+      connected: true,
+      models: res.models || {},
+      error: "",
+    };
+    if (!silent && dom.settingBridgeEnabled) dom.settingBridgeEnabled.checked = true;
+    if (!silent && dom.settingBridgeUrl) dom.settingBridgeUrl.value = res.origin;
+    saveLocalBridge(state.localBridge);
+    updateModelDots();
+    renderHealthSnapshotInSettings();
+    if (!silent) showToast("Connected to local CLI bridge", "success");
+    return true;
+  } catch (err) {
+    state.localBridge = {
+      ...state.localBridge,
+      connected: false,
+      models: {},
+      error: err.message || "Connection failed",
+    };
+    updateModelDots();
+    renderBridgeStatus();
+    if (!silent) showToast(err.message || "Could not connect to local CLI bridge", "error");
+    return false;
+  }
+}
+
 function openSettingsModal() {
   closeAllOverlays();
   dom.settingGeminiKey.value = state.apiKeys.gemini;
@@ -337,6 +431,10 @@ function openSettingsModal() {
   dom.settingFableOverride.value = state.modelOverrides.fable;
   dom.settingAstraOverride.value = state.modelOverrides.astra;
   dom.settingGlobalCache.checked = state.useGlobalCache;
+  if (dom.bridgeCmdCode) dom.bridgeCmdCode.textContent = bridgeCommandText();
+  if (dom.settingBridgeUrl) dom.settingBridgeUrl.value = state.localBridge.url;
+  if (dom.settingBridgeToken) dom.settingBridgeToken.value = state.localBridge.token;
+  if (dom.settingBridgeEnabled) dom.settingBridgeEnabled.checked = state.localBridge.enabled;
   renderHealthSnapshotInSettings();
   dom.backdrop.classList.remove("hidden");
   dom.settingsModal.classList.remove("hidden");
@@ -348,14 +446,17 @@ function updateModelDots() {
   const neonSrv = getModelServerStatus(state.health, "neon");
   const fableSrv = getModelServerStatus(state.health, "fable");
   const astraSrv = getModelServerStatus(state.health, "astra");
-  dom.modelDotNeon.classList.toggle("is-ready", neonSrv.ready || Boolean(state.apiKeys.gemini));
-  dom.modelDotFable.classList.toggle("is-ready", fableSrv.ready || Boolean(state.apiKeys.anthropic));
-  dom.modelDotAstra.classList.toggle("is-ready", astraSrv.ready || Boolean(state.apiKeys.openai));
+  dom.modelDotNeon.classList.toggle("is-ready", neonSrv.ready || Boolean(state.apiKeys.gemini) || isBridgeReadyForModel("neon"));
+  dom.modelDotFable.classList.toggle("is-ready", fableSrv.ready || Boolean(state.apiKeys.anthropic) || isBridgeReadyForModel("fable"));
+  dom.modelDotAstra.classList.toggle("is-ready", astraSrv.ready || Boolean(state.apiKeys.openai) || isBridgeReadyForModel("astra"));
   if (!raceToggleUserChanged && dom.sandboxRaceToggle) {
     const anyReady =
       neonSrv.ready ||
       fableSrv.ready ||
       astraSrv.ready ||
+      isBridgeReadyForModel("neon") ||
+      isBridgeReadyForModel("fable") ||
+      isBridgeReadyForModel("astra") ||
       Boolean(state.apiKeys.gemini || state.apiKeys.anthropic || state.apiKeys.openai);
     dom.sandboxRaceToggle.checked = anyReady;
   }
@@ -422,26 +523,28 @@ function renderHealthSnapshotInSettings() {
   const fableSrv = getModelServerStatus(h, "fable");
   const astraSrv = getModelServerStatus(h, "astra");
 
-  const describeSrv = (srv, hasByok) => {
+  const describeSrv = (modelId, srv, hasByok) => {
     const parts = [];
     if (srv.api) parts.push("server key active");
     if (srv.cli) parts.push("local CLI active");
+    if (isBridgeReadyForModel(modelId)) parts.push("local CLI bridge");
     if (hasByok) parts.push("BYOK set");
     if (parts.length === 0) return { text: "No key configured", ready: false };
     return { text: parts.join(" · "), ready: true };
   };
 
-  const nDesc = describeSrv(neonSrv, Boolean(state.apiKeys.gemini));
+  const nDesc = describeSrv("neon", neonSrv, Boolean(state.apiKeys.gemini));
   dom.serverNeonStatus.textContent = nDesc.text;
   dom.serverNeonStatus.classList.toggle("mini-status--ready", nDesc.ready);
 
-  const fDesc = describeSrv(fableSrv, Boolean(state.apiKeys.anthropic));
+  const fDesc = describeSrv("fable", fableSrv, Boolean(state.apiKeys.anthropic));
   dom.serverFableStatus.textContent = fDesc.text;
   dom.serverFableStatus.classList.toggle("mini-status--ready", fDesc.ready);
 
-  const aDesc = describeSrv(astraSrv, Boolean(state.apiKeys.openai));
+  const aDesc = describeSrv("astra", astraSrv, Boolean(state.apiKeys.openai));
   dom.serverAstraStatus.textContent = aDesc.text;
   dom.serverAstraStatus.classList.toggle("mini-status--ready", aDesc.ready);
+  renderBridgeStatus();
 
   dom.healthLeanCommit.textContent = h.lean_commit || "—";
   dom.healthBaseMods.textContent = (h.base_mods || []).join(", ") || "—";
@@ -1738,19 +1841,51 @@ async function runSandboxScenario(scenario, recipientModel = "neon") {
   const handleEvent = makeStreamEventHandler(turn, turnEls);
 
   try {
-    await streamSandboxRun(
-      {
-        session_id: state.sessionId,
-        scenario_id: scenario.id,
-        recipient_model: recipientModel,
-        use_global_cache: false,
-        race_llm: Boolean(dom.sandboxRaceToggle?.checked),
-        model_override: getActiveModelOverride(),
-      },
-      state.apiKeys,
-      handleEvent,
-      controller.signal
-    );
+    const useBridgeRace = Boolean(dom.sandboxRaceToggle?.checked) && shouldUseLocalBridge(recipientModel);
+    if (useBridgeRace) {
+      await Promise.all([
+        streamSandboxLeftViaBridge({
+          bridge: state.localBridge,
+          model: recipientModel,
+          scenario,
+          modelOverride: getActiveModelOverride(recipientModel),
+          turnId: tempTurnId,
+          signal: controller.signal,
+          onEvent: handleEvent,
+        }),
+        streamSandboxRun(
+          {
+            session_id: state.sessionId,
+            scenario_id: scenario.id,
+            recipient_model: recipientModel,
+            use_global_cache: false,
+            race_llm: false,
+            skip_left: true,
+            model_override: getActiveModelOverride(recipientModel),
+          },
+          state.apiKeys,
+          (ev, data) => {
+            if (ev !== "turn.done") handleEvent(ev, data);
+          },
+          controller.signal
+        ),
+      ]);
+      handleEvent("turn.done", { turn_id: turn.turnId });
+    } else {
+      await streamSandboxRun(
+        {
+          session_id: state.sessionId,
+          scenario_id: scenario.id,
+          recipient_model: recipientModel,
+          use_global_cache: false,
+          race_llm: Boolean(dom.sandboxRaceToggle?.checked),
+          model_override: getActiveModelOverride(recipientModel),
+        },
+        state.apiKeys,
+        handleEvent,
+        controller.signal
+      );
+    }
   } catch (err) {
     const refs = turnEls.get(turn.turnId);
     if (err.name === "AbortError") {
@@ -1812,7 +1947,26 @@ async function sendMessage(rawMessage, followUp = "") {
   const handleEvent = makeStreamEventHandler(turn, turnEls);
 
   try {
-    await streamChat(payload, state.apiKeys, handleEvent, controller.signal);
+    if (shouldUseLocalBridge(state.model)) {
+      await runLocalBridgeChatTurn({
+        bridge: state.localBridge,
+        sessionId: state.sessionId,
+        message,
+        model: state.model,
+        verifyMode: state.verifyMode,
+        verifiedOnly: state.verifiedOnly,
+        useGlobalCache: state.useGlobalCache,
+        modelOverride: getActiveModelOverride(),
+        historyLeft,
+        historyRight,
+        activeBlocks: state.dag?.nodes || [],
+        mathlibLoaded: Boolean(state.health?.mathlib_loaded),
+        signal: controller.signal,
+        onEvent: handleEvent,
+      });
+    } else {
+      await streamChat(payload, state.apiKeys, handleEvent, controller.signal);
+    }
   } catch (err) {
     const refs = turnEls.get(turn.turnId);
     if (err.name === "AbortError") {
@@ -2114,8 +2268,34 @@ function bindEvents() {
   dom.explorerForm.addEventListener("submit", handleExplorerSearch);
   dom.directVerifyForm.addEventListener("submit", handleDirectVerify);
 
+  dom.bridgeCopyCmdBtn?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(bridgeCommandText());
+      showToast("Copied bridge launch command", "success");
+    } catch {
+      showToast("Copy failed — select the command text manually", "warn");
+    }
+  });
+
+  dom.settingBridgeTestBtn?.addEventListener("click", () => {
+    testBridgeConnection({ silent: false });
+  });
+
   dom.settingsForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
+    let bridgeOrigin = state.localBridge.url;
+    const rawBridgeUrl = dom.settingBridgeUrl?.value.trim() || "http://127.0.0.1:8787";
+    const bridgeToken = dom.settingBridgeToken?.value.trim() || "";
+    const bridgeEnabled = Boolean(dom.settingBridgeEnabled?.checked);
+    try {
+      if (bridgeEnabled || dom.settingBridgeUrl?.value.trim()) {
+        bridgeOrigin = normalizeBridgeUrl(rawBridgeUrl);
+      }
+    } catch (err) {
+      showToast(err.message || "Invalid bridge URL", "error");
+      return;
+    }
+
     state.apiKeys = {
       gemini: dom.settingGeminiKey.value.trim(),
       anthropic: dom.settingAnthropicKey.value.trim(),
@@ -2130,6 +2310,14 @@ function bindEvents() {
     };
     saveModelOverrides(state.modelOverrides);
 
+    state.localBridge = {
+      ...state.localBridge,
+      url: bridgeOrigin,
+      token: bridgeToken,
+      enabled: bridgeEnabled,
+    };
+    saveLocalBridge(state.localBridge);
+
     state.useGlobalCache = dom.settingGlobalCache.checked;
     saveGlobalCachePref(state.useGlobalCache, true);
 
@@ -2143,11 +2331,22 @@ function bindEvents() {
     dom.settingGeminiKey.value = "";
     dom.settingAnthropicKey.value = "";
     dom.settingOpenaiKey.value = "";
+    if (dom.settingBridgeToken) dom.settingBridgeToken.value = "";
+    if (dom.settingBridgeEnabled) dom.settingBridgeEnabled.checked = false;
     state.apiKeys = { gemini: "", anthropic: "", openai: "" };
     saveApiKeys(state.apiKeys);
+    clearLocalBridgeToken();
+    state.localBridge = {
+      ...state.localBridge,
+      token: "",
+      enabled: false,
+      connected: false,
+      models: {},
+      error: "",
+    };
     updateModelDots();
     renderHealthSnapshotInSettings();
-    showToast("Cleared session API keys", "warn");
+    showToast("Cleared session API keys and bridge token", "warn");
   });
 }
 
@@ -2237,6 +2436,10 @@ async function bootstrap() {
 
   if (dagRes.status === "fulfilled") {
     applyDagUpdate(dagRes.value);
+  }
+
+  if (state.localBridge.enabled && state.localBridge.token) {
+    testBridgeConnection({ silent: true });
   }
 }
 

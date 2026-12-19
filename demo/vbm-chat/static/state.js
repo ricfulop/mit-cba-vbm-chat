@@ -13,6 +13,9 @@ const STORAGE_KEYS = {
   ASTRA_OVERRIDE: "vbm_chat_astra_override",
   GLOBAL_CACHE: "vbm_chat_global_cache",
   GLOBAL_CACHE_EXPLICIT: "vbm_chat_global_cache_explicit",
+  BRIDGE_URL: "vbm_chat_bridge_url",
+  BRIDGE_TOKEN: "vbm_chat_bridge_token",
+  BRIDGE_ENABLED: "vbm_chat_bridge_enabled",
   TURNS_PREFIX: "vbm_chat_turns_",
 };
 
@@ -109,6 +112,25 @@ export function saveApiKeys({ gemini, anthropic, openai }) {
   writeSessionStorage(STORAGE_KEYS.OPENAI_KEY, (openai || "").trim());
 }
 
+export function loadLocalBridge() {
+  return {
+    url: readSessionStorage(STORAGE_KEYS.BRIDGE_URL, "http://127.0.0.1:8787").trim() || "http://127.0.0.1:8787",
+    token: readSessionStorage(STORAGE_KEYS.BRIDGE_TOKEN, "").trim(),
+    enabled: readSessionStorage(STORAGE_KEYS.BRIDGE_ENABLED, "0") === "1",
+  };
+}
+
+export function saveLocalBridge({ url, token, enabled }) {
+  writeSessionStorage(STORAGE_KEYS.BRIDGE_URL, (url || "http://127.0.0.1:8787").trim());
+  writeSessionStorage(STORAGE_KEYS.BRIDGE_TOKEN, (token || "").trim());
+  writeSessionStorage(STORAGE_KEYS.BRIDGE_ENABLED, enabled ? "1" : "0");
+}
+
+export function clearLocalBridgeToken() {
+  writeSessionStorage(STORAGE_KEYS.BRIDGE_TOKEN, "");
+  writeSessionStorage(STORAGE_KEYS.BRIDGE_ENABLED, "0");
+}
+
 export function loadModelOverrides() {
   return {
     neon: readSessionStorage(STORAGE_KEYS.NEON_OVERRIDE, "").trim(),
@@ -192,6 +214,12 @@ export const state = {
   useGlobalCache: loadGlobalCachePref(),
   apiKeys: loadApiKeys(),
   modelOverrides: loadModelOverrides(),
+  localBridge: {
+    ...loadLocalBridge(),
+    connected: false,
+    models: {},
+    error: "",
+  },
   health: null,
   stats: null,
   starters: [],

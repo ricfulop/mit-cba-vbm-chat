@@ -1300,6 +1300,8 @@ async def stream_sandbox_turn(
             await queue.put(_DONE)
 
     async def _run_left() -> None:
+        if req.skip_left:
+            return
         lt0 = time.perf_counter()
         if not (req.race_llm and llm is not None):
             await _emit("left.delta", {"turn_id": turn_id, "text": spec.baseline_markdown})

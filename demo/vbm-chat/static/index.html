@@ -559,6 +559,38 @@
         </div>
 
         <div class="settings-section">
+          <h3 class="settings-heading">Local CLI Subscription Bridge (Optional)</h3>
+          <p class="settings-note">On a hosted website, browsers cannot launch local CLIs directly. Run our zero-dependency loopback helper on your machine to route LLM calls through your own <code>agy</code> (Neon), <code>claude</code> (Fable 5.2), or <code>codex</code> (Astra 6.3) CLI subscription while Lean 4.36 and GigaLean run on the server. Token stays strictly in browser <code>sessionStorage</code>.</p>
+
+          <div class="bridge-cmd-row">
+            <code id="bridge-cmd-code" class="bridge-cmd-code mono">curl -sSL /api/local-bridge/script -o vbm_local_bridge.py &amp;&amp; python3 vbm_local_bridge.py --allow-origin http://127.0.0.1:8080</code>
+            <button id="bridge-copy-cmd-btn" class="ghost-btn btn-sm" type="button">Copy</button>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label class="field-label" for="setting-bridge-url">Bridge URL (loopback only)</label>
+              <input id="setting-bridge-url" class="text-input mono" type="text" autocomplete="off" placeholder="http://127.0.0.1:8787">
+            </div>
+            <div class="form-row">
+              <label class="field-label" for="setting-bridge-token">Pairing Token</label>
+              <input id="setting-bridge-token" class="text-input mono" type="password" autocomplete="off" placeholder="vbm_bridge_...">
+            </div>
+          </div>
+
+          <div class="bridge-actions-row">
+            <label class="checkbox-control">
+              <input type="checkbox" id="setting-bridge-enabled">
+              <span>Route LLM calls through local CLI bridge</span>
+            </label>
+            <div class="bridge-status-group">
+              <span id="setting-bridge-status" class="mini-status">Disconnected</span>
+              <button id="setting-bridge-test-btn" class="ghost-btn btn-sm" type="button">Connect &amp; Test</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section">
           <h3 class="settings-heading">Model &amp; Cache Options</h3>
           <div class="form-grid-3">
             <div class="form-row">

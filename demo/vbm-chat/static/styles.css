@@ -2880,3 +2880,48 @@ code {
 .ap-badge--sky { background: var(--accent-sky-bg); color: var(--accent-sky); border-color: var(--accent-sky-border); }
 .ap-badge--red { background: var(--accent-red-bg); color: var(--accent-red); border-color: var(--accent-red-border); }
 .ap-badge--violet { background: rgba(167, 139, 250, 0.14); color: var(--accent-violet); border-color: rgba(167, 139, 250, 0.34); }
+
+/* ---------- Local CLI Subscription Bridge ---------- */
+.bridge-cmd-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+}
+
+.bridge-cmd-code {
+  flex: 1;
+  font-size: 11px;
+  color: var(--text-primary);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.form-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .form-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.bridge-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.bridge-status-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from vbm_v8.protocol import LEAN_COMMIT
@@ -336,6 +336,20 @@ def create_app(
     @app.get("/api/paper-results")
     async def paper_results() -> dict[str, Any]:
         return _load_paper_data()
+
+    @app.get("/api/local-bridge/script")
+    async def local_bridge_script() -> PlainTextResponse:
+        script_path = DEMO_ROOT / "scripts" / "vbm_local_bridge.py"
+        if not script_path.is_file():
+            raise HTTPException(status_code=404, detail="vbm_local_bridge.py not found")
+        return PlainTextResponse(
+            content=script_path.read_text(encoding="utf-8"),
+            media_type="text/x-python; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="vbm_local_bridge.py"',
+                "Cache-Control": "public, max-age=300",
+            },
+        )
 
     @app.get("/api/sandbox/scenarios", response_model=list[SandboxScenario])
     async def sandbox_scenarios() -> list[SandboxScenario]:

@@ -316,6 +316,7 @@ class SandboxRunRequest(BaseModel):
     recipient_model: ModelId = ModelId.NEON
     use_global_cache: bool = False
     race_llm: bool = False
+    skip_left: bool = False
     model_override: str | None = None
 
     @field_validator("session_id")

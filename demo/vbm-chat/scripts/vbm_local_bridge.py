@@ -1,0 +1,601 @@
+#!/usr/bin/env python3
+"""Opt-in local CLI subscription bridge for VBM v8 x GigaLean Chat.
+
+Runs strictly on loopback (127.0.0.1 / localhost / ::1) with zero third-party
+dependencies so visitors on a hosted VBM Chat website can route LLM calls
+through their own logged-in `agy` (Neon), `claude` (Fable 5.2), or `codex`
+(Astra 6.3) CLI subscriptions while Lean 4.36 and GigaLean run on the server.
+
+Usage:
+  python3 vbm_local_bridge.py --allow-origin https://your-demo-host.example
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Mapping, Sequence
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from typing import Any
+
+VERSION = "1"
+ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+CLI_TIMEOUT_S = 180.0
+MAX_BODY_BYTES = 256 * 1024
+MAX_STDOUT_LINE = 4 * 1024 * 1024
+MAX_STDERR_BYTES = 4096
+MODEL_OVERRIDE_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,120}$")
+
+DEFAULT_MODELS: dict[str, dict[str, str]] = {
+    "neon": {"label": "Neon", "model": "gemini-4-neon-medium", "exe": "agy", "env": "VBM_BRIDGE_AGY_BIN"},
+    "fable": {"label": "Fable 5.2", "model": "claude-fable-5-2", "exe": "claude", "env": "VBM_BRIDGE_CLAUDE_BIN"},
+    "astra": {"label": "Astra 6.3", "model": "gpt-6.3-astra", "exe": "codex", "env": "VBM_BRIDGE_CODEX_BIN"},
+}
+CLI_MODEL_ALIASES: dict[tuple[str, str], str] = {
+    ("fable", "claude-fable-5-2"): "fable",
+}
+
+
+def validate_host(host: str) -> str:
+    clean = (host or "").strip().lower()
+    if clean not in ALLOWED_HOSTS:
+        raise ValueError(f"Refusing non-loopback host {host!r}; allowed: 127.0.0.1, localhost, ::1")
+    return clean
+
+
+def normalize_origin(origin: str) -> str:
+    return (origin or "").strip().rstrip("/")
+
+
+def detect_clis() -> dict[str, str | None]:
+    out: dict[str, str | None] = {}
+    for model_id, meta in DEFAULT_MODELS.items():
+        override = os.environ.get(meta["env"], "").strip()
+        if override:
+            out[model_id] = override if os.path.isfile(override) else None
+        else:
+            out[model_id] = shutil.which(meta["exe"])
+    return out
+
+
+def _norm_messages(raw_messages: Any) -> list[tuple[str, str]]:
+    if not isinstance(raw_messages, list):
+        return []
+    out: list[tuple[str, str]] = []
+    for item in raw_messages:
+        if not isinstance(item, Mapping):
+            continue
+        role = "assistant" if str(item.get("role", "user")) == "assistant" else "user"
+        content = str(item.get("content", ""))
+        if content.strip():
+            out.append((role, content))
+    return out
+
+
+def _cli_command(
+    model: str, exe: str, name: str, system_prompt: str, msgs: Sequence[tuple[str, str]]
+) -> tuple[list[str], bytes | None]:
+    convo = "\n\n".join(f"{'Assistant' if r == 'assistant' else 'User'}: {c}" for r, c in msgs)
+    if model == "fable":
+        cli_model = CLI_MODEL_ALIASES.get((model, name), name)
+        args = [
+            exe, "-p", "--model", cli_model,
+            "--system-prompt", system_prompt,
+            "--tools", "",
+            "--no-session-persistence",
+            "--disable-slash-commands",
+            "--strict-mcp-config",
+            "--setting-sources", "",
+            "--output-format", "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+        ]
+        return args, f"{convo}\n\nAssistant:".encode("utf-8")
+    prompt = f"{system_prompt}\n\n{convo}\n\nAssistant:" if system_prompt else f"{convo}\n\nAssistant:"
+    if model == "neon":
+        args = [
+            exe, "--model", name,
+            "--disable-slash-commands",
+            "--output-format", "stream-json",
+            f"--print={prompt}",
+        ]
+        return args, None
+    args = [
+        exe, "exec",
+        "--skip-git-repo-check",
+        "-s", "read-only",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "-c", 'approval_policy="never"',
+        "--json",
+        "-m", name,
+        "-",
+    ]
+    return args, prompt.encode("utf-8")
+
+
+def _parse_cli_event(
+    model: str, line: str, usage: list[int], *, emitted_any: bool
+) -> tuple[str | None, str | None]:
+    s = line.strip()
+    if not s:
+        return None, None
+    try:
+        data = json.loads(s)
+    except ValueError:
+        return None, None
+    if not isinstance(data, Mapping):
+        return None, None
+
+    if model == "neon":
+        ev = data.get("event")
+        if ev == "step_update":
+            su = data.get("step_update")
+            if isinstance(su, Mapping) and su.get("step_type") == "agent_response":
+                text = su.get("text_delta")
+                if isinstance(text, str) and text:
+                    return text, None
+        elif ev == "result":
+            res = data.get("result")
+            if isinstance(res, Mapping):
+                u = res.get("usage")
+                if isinstance(u, Mapping):
+                    tin = u.get("input_tokens")
+                    tout = u.get("output_tokens")
+                    if isinstance(tin, int) and not isinstance(tin, bool):
+                        usage[0] = tin
+                    if isinstance(tout, int) and not isinstance(tout, bool):
+                        usage[1] = tout
+                status = res.get("status")
+                if status not in (None, "SUCCESS"):
+                    return None, str(res.get("error") or res.get("message") or f"agy status {status}")
+                if not emitted_any:
+                    text = res.get("response")
+                    if isinstance(text, str) and text:
+                        return text, None
+        return None, None
+
+    if model == "fable":
+        t = data.get("type")
+        if t == "stream_event":
+            ev = data.get("event")
+            if isinstance(ev, Mapping) and ev.get("type") == "content_block_delta":
+                delta = ev.get("delta")
+                if isinstance(delta, Mapping) and delta.get("type") == "text_delta":
+                    text = delta.get("text")
+                    if isinstance(text, str) and text:
+                        return text, None
+        elif t == "result":
+            u = data.get("usage")
+            if isinstance(u, Mapping):
+                usage[0] = (
+                    int(u.get("input_tokens") or 0)
+                    + int(u.get("cache_creation_input_tokens") or 0)
+                    + int(u.get("cache_read_input_tokens") or 0)
+                )
+                usage[1] = int(u.get("output_tokens") or 0)
+            if data.get("is_error"):
+                return None, str(data.get("result") or data.get("error") or "Claude CLI returned an error")
+            if not emitted_any:
+                text = data.get("result")
+                if isinstance(text, str) and text:
+                    return text, None
+        return None, None
+
+    t = data.get("type")
+    if t == "item.completed":
+        item = data.get("item")
+        if isinstance(item, Mapping) and item.get("type") == "agent_message" and item.get("phase") != "commentary":
+            text = item.get("text")
+            if isinstance(text, str) and text:
+                return text, None
+    elif t == "turn.completed":
+        u = data.get("usage")
+        if isinstance(u, Mapping):
+            usage[0] = int(u.get("input_tokens") or 0)
+            usage[1] = int(u.get("output_tokens") or 0)
+    elif t in ("error", "turn.failed"):
+        err_obj = data.get("error")
+        err = data.get("message") or (err_obj.get("message") if isinstance(err_obj, Mapping) else None)
+        return None, str(err or "Codex CLI failed")
+    return None, None
+
+
+def _kill_proc(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _drain_stderr(stream: Any, box: list[bytes]) -> None:
+    if stream is None:
+        return
+    buf = bytearray()
+    try:
+        while True:
+            chunk = stream.read(1024)
+            if not chunk:
+                break
+            rem = MAX_STDERR_BYTES - len(buf)
+            if rem > 0:
+                buf.extend(chunk[:rem])
+    except Exception:
+        pass
+    box.append(bytes(buf))
+
+
+def _run_cli(
+    model: str,
+    exe: str,
+    model_name: str,
+    system_prompt: str,
+    msgs: Sequence[tuple[str, str]],
+    on_delta: Any,
+    timeout_s: float = CLI_TIMEOUT_S,
+) -> dict[str, Any]:
+    args, stdin_bytes = _cli_command(model, exe, model_name, system_prompt, msgs)
+    t0 = time.perf_counter()
+    usage = [0, 0]
+    parts: list[str] = []
+    cli_error: str | None = None
+    timed_out = threading.Event()
+    stderr_box: list[bytes] = []
+
+    proc = subprocess.Popen(
+        args,
+        stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+    def _on_timeout() -> None:
+        timed_out.set()
+        _kill_proc(proc)
+
+    timer = threading.Timer(timeout_s, _on_timeout)
+    timer.daemon = True
+    timer.start()
+    err_thread = threading.Thread(target=_drain_stderr, args=(proc.stderr, stderr_box), daemon=True)
+    err_thread.start()
+
+    try:
+        if stdin_bytes is not None and proc.stdin is not None:
+            try:
+                proc.stdin.write(stdin_bytes)
+                proc.stdin.close()
+            except OSError:
+                pass
+        if proc.stdout is not None:
+            while True:
+                raw_line = proc.stdout.readline(MAX_STDOUT_LINE + 1)
+                if not raw_line:
+                    break
+                if len(raw_line) > MAX_STDOUT_LINE:
+                    raise RuntimeError("CLI stdout line exceeded 4 MiB limit")
+                delta, err = _parse_cli_event(
+                    model, raw_line.decode("utf-8", errors="replace"), usage, emitted_any=bool(parts)
+                )
+                if err:
+                    cli_error = err
+                if delta:
+                    parts.append(delta)
+                    on_delta(delta)
+        rc = proc.wait(timeout=5.0)
+    except Exception:
+        _kill_proc(proc)
+        raise
+    finally:
+        timer.cancel()
+        err_thread.join(timeout=2.0)
+
+    if timed_out.is_set():
+        raise RuntimeError(f"CLI timed out after {int(timeout_s)}s")
+    if cli_error:
+        raise RuntimeError(cli_error[:300])
+    if rc != 0 and not parts:
+        stderr_txt = (stderr_box[0].decode("utf-8", errors="replace").strip() if stderr_box else "")
+        raise RuntimeError((stderr_txt or f"CLI exited with status {rc}")[:300])
+    return {
+        "text": "".join(parts),
+        "input_tokens": usage[0],
+        "output_tokens": usage[1],
+        "model_name": model_name,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+    }
+
+
+class BridgeServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_cls: type[BaseHTTPRequestHandler],
+        *,
+        token: str,
+        allowed_origins: frozenset[str],
+        clis: dict[str, str | None],
+        timeout_s: float = CLI_TIMEOUT_S,
+    ) -> None:
+        if ":" in server_address[0]:
+            self.address_family = socket.AF_INET6
+        self.token = token
+        self.allowed_origins = allowed_origins
+        self.clis = clis
+        self.timeout_s = timeout_s
+        super().__init__(server_address, handler_cls)
+
+
+class BridgeHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server: BridgeServer  # type: ignore[assignment]
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        # Never log tokens or prompt contents.
+        return
+
+    def _cors_origin(self) -> tuple[bool, str | None]:
+        raw = self.headers.get("Origin")
+        if not raw:
+            return True, None
+        norm = normalize_origin(raw)
+        if norm in self.server.allowed_origins:
+            return True, norm
+        return False, None
+
+    def _write_cors_headers(self, origin: str | None) -> None:
+        if not origin:
+            return
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-VBM-Bridge-Token")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.send_header("Access-Control-Max-Age", "600")
+
+    def _send_json(self, status: int, body: dict[str, Any], origin: str | None = None) -> None:
+        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self._write_cors_headers(origin)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _check_origin_and_token(self) -> tuple[bool, str | None]:
+        allowed, origin = self._cors_origin()
+        if not allowed:
+            self._send_json(403, {"ok": False, "error": "origin not allowed"}, origin=None)
+            return False, None
+        supplied = (self.headers.get("X-VBM-Bridge-Token") or "").strip()
+        if not supplied or not hmac.compare_digest(supplied, self.server.token):
+            self._send_json(401, {"ok": False, "error": "invalid or missing X-VBM-Bridge-Token"}, origin=origin)
+            return False, None
+        return True, origin
+
+    def _read_json_body(self) -> dict[str, Any]:
+        raw_len = self.headers.get("Content-Length") or "0"
+        length = int(raw_len)
+        if length <= 0 or length > MAX_BODY_BYTES:
+            raise ValueError(f"Request body must be 1..{MAX_BODY_BYTES} bytes")
+        data = json.loads(self.rfile.read(length).decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("JSON body must be an object")
+        return data
+
+    def _parse_completion_request(self, body: dict[str, Any]) -> tuple[str, str, str, str, list[tuple[str, str]]]:
+        model = str(body.get("model") or "").strip().lower()
+        if model not in DEFAULT_MODELS:
+            raise ValueError(f"Unsupported model {model!r}; expected one of neon, fable, astra")
+        exe = self.server.clis.get(model)
+        if not exe:
+            raise ValueError(f"CLI for {model!r} ({DEFAULT_MODELS[model]['exe']}) is not installed on this machine")
+        override = body.get("model_override")
+        model_name = DEFAULT_MODELS[model]["model"]
+        if override is not None and str(override).strip():
+            cand = str(override).strip()
+            if not MODEL_OVERRIDE_RE.fullmatch(cand):
+                raise ValueError("Invalid model_override identifier")
+            model_name = cand
+        system_prompt = str(body.get("system_prompt") or "")
+        msgs = _norm_messages(body.get("messages"))
+        if not msgs:
+            raise ValueError("messages must contain at least one non-empty message")
+        return model, exe, model_name, system_prompt, msgs
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        allowed, origin = self._cors_origin()
+        if not allowed:
+            self._send_json(403, {"ok": False, "error": "origin not allowed"}, origin=None)
+            return
+        self.send_response(204)
+        self._write_cors_headers(origin)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        if path != "/health":
+            self._send_json(404, {"ok": False, "error": "not found"})
+            return
+        ok, origin = self._check_origin_and_token()
+        if not ok:
+            return
+        models = {
+            mid: {
+                "ready": bool(self.server.clis.get(mid)),
+                "model": meta["model"],
+                "label": meta["label"],
+            }
+            for mid, meta in DEFAULT_MODELS.items()
+        }
+        self._send_json(200, {"ok": True, "version": VERSION, "models": models}, origin=origin)
+
+    def _send_sse_chunk(self, event: str, data: dict[str, Any]) -> None:
+        raw = f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, separators=(',', ':'))}\n\n".encode("utf-8")
+        frame = f"{len(raw):x}\r\n".encode("ascii") + raw + b"\r\n"
+        self.wfile.write(frame)
+        self.wfile.flush()
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        if path not in ("/v1/stream", "/v1/complete"):
+            self._send_json(404, {"ok": False, "error": "not found"})
+            return
+        ok, origin = self._check_origin_and_token()
+        if not ok:
+            return
+        try:
+            body = self._read_json_body()
+            model, exe, model_name, system_prompt, msgs = self._parse_completion_request(body)
+        except Exception as exc:
+            self._send_json(400, {"ok": False, "error": str(exc)[:300]}, origin=origin)
+            return
+
+        if path == "/v1/complete":
+            try:
+                res = _run_cli(model, exe, model_name, system_prompt, msgs, lambda _d: None, timeout_s=self.server.timeout_s)
+            except Exception as exc:
+                self._send_json(502, {"ok": False, "error": str(exc)[:300]}, origin=origin)
+                return
+            self._send_json(200, {"ok": True, **res}, origin=origin)
+            return
+
+        self.close_connection = True
+        self.send_response(200)
+        self._write_cors_headers(origin)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        try:
+            res = _run_cli(
+                model,
+                exe,
+                model_name,
+                system_prompt,
+                msgs,
+                lambda d: self._send_sse_chunk("delta", {"delta": d}),
+                timeout_s=self.server.timeout_s,
+            )
+            self._send_sse_chunk("done", res)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception as exc:
+            try:
+                self._send_sse_chunk("error", {"message": str(exc)[:300]})
+            except OSError:
+                return
+        try:
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except OSError:
+            pass
+
+
+def create_server(
+    host: str = "127.0.0.1",
+    port: int = 8787,
+    *,
+    allowed_origins: Sequence[str] = ("http://127.0.0.1:8080", "http://localhost:8080"),
+    token: str | None = None,
+    clis: dict[str, str | None] | None = None,
+    timeout_s: float = CLI_TIMEOUT_S,
+) -> BridgeServer:
+    safe_host = validate_host(host)
+    origins = frozenset(normalize_origin(o) for o in allowed_origins if normalize_origin(o))
+    if not origins:
+        raise ValueError("At least one --allow-origin is required")
+    secret = (token or "").strip() or f"vbm_bridge_{secrets.token_urlsafe(24)}"
+    detected = detect_clis() if clis is None else clis
+    return BridgeServer(
+        (safe_host, port),
+        BridgeHandler,
+        token=secret,
+        allowed_origins=origins,
+        clis=detected,
+        timeout_s=timeout_s,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Opt-in local CLI subscription bridge for VBM v8 x GigaLean Chat")
+    parser.add_argument("--host", default="127.0.0.1", help="Loopback bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8787, help="Port to bind (default: 8787)")
+    parser.add_argument(
+        "--allow-origin",
+        action="append",
+        default=[],
+        help="Allowed browser origin (repeatable or comma-separated). Defaults to localhost:8080.",
+    )
+    parser.add_argument(
+        "--token",
+        default=os.environ.get("VBM_BRIDGE_TOKEN", ""),
+        help="Optional pairing token (auto-generated on launch when omitted).",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        safe_host = validate_host(args.host)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    raw_origins: list[str] = []
+    for item in args.allow_origin:
+        raw_origins.extend(part.strip() for part in item.split(",") if part.strip())
+    if not raw_origins:
+        raw_origins = ["http://127.0.0.1:8080", "http://localhost:8080"]
+
+    server = create_server(safe_host, args.port, allowed_origins=raw_origins, token=args.token or None)
+    host_disp = f"[{safe_host}]" if ":" in safe_host else safe_host
+    bound_port = server.server_address[1]
+    ready_models = [f"{mid} ({DEFAULT_MODELS[mid]['exe']})" for mid, exe in server.clis.items() if exe]
+
+    print("VBM Local CLI Bridge running (loopback only)")
+    print(f"  Bridge URL:      http://{host_disp}:{bound_port}")
+    print(f"  Allowed Origins: {', '.join(sorted(server.allowed_origins))}")
+    print(f"  Detected CLIs:   {', '.join(ready_models) if ready_models else '(none found in PATH)'}")
+    print(f"  Bridge Token:    {server.token}")
+    print("\nPaste the Bridge URL and Bridge Token into Settings -> Local CLI Subscription Bridge.")
+    print("Press Ctrl+C to stop.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping VBM Local CLI Bridge.")
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
