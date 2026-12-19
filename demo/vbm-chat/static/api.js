@@ -85,6 +85,44 @@ export async function streamAutopilot(payload, apiKeys, onEvent, signal) {
   await consumeSse(response, onEvent);
 }
 
+export async function streamAutopilotContinue(payload, apiKeys, onEvent, signal) {
+  const headers = buildHeaders(apiKeys || {}, true);
+  headers.Accept = "text/event-stream";
+
+  const response = await fetch("/api/autopilot/continue", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+    signal,
+  });
+  await consumeSse(response, onEvent);
+}
+
+export async function streamAutopilotExplain(payload, apiKeys, onEvent, signal) {
+  const headers = buildHeaders(apiKeys || {}, true);
+  headers.Accept = "text/event-stream";
+
+  const response = await fetch("/api/autopilot/explain", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+    signal,
+  });
+  await consumeSse(response, onEvent);
+}
+
+export function publishSessionToGigaLean(sessionId, payload, gigaleanKey = "") {
+  const headers = { "Content-Type": "application/json" };
+  if (gigaleanKey && gigaleanKey.trim()) {
+    headers["X-GigaLean-Key"] = gigaleanKey.trim();
+  }
+  return fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/publish-gigalean`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ session_id: sessionId, ...payload }),
+  });
+}
+
 export function probeRetiredBlock(sessionId, constName) {
   return fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/probe-retired`, {
     method: "POST",

@@ -1,5 +1,5 @@
 /**
- * Main UI controller for VBM v8 x GigaLean split-screen math & physics chat.
+ * Main UI controller for VBM x GigaLean split-screen math & physics chat.
  */
 
 import {
@@ -12,6 +12,7 @@ import {
   fetchStarters,
   fetchStats,
   probeRetiredBlock,
+  publishSessionToGigaLean,
   runWhatIfSurgery,
   searchGigaLean,
   streamChat,
@@ -48,6 +49,7 @@ import {
   createTurn,
   getActiveDagSessionId,
   getActiveModelOverride,
+  getModeHint,
   getModelServerStatus,
   hasExplicitGlobalCachePref,
   loadSessionTurns,
@@ -127,7 +129,9 @@ const dom = {
   apChallengeGrid: $("ap-challenge-grid"),
   apProblemInput: $("ap-problem-input"),
   apTeamCount: $("ap-team-count"),
+  apTeamCustom: $("ap-team-custom"),
   apMaxRounds: $("ap-max-rounds"),
+  apRoundsCustom: $("ap-rounds-custom"),
   apModelFable: $("ap-model-fable"),
   apModelNeon: $("ap-model-neon"),
   apModelAstra: $("ap-model-astra"),
@@ -139,6 +143,10 @@ const dom = {
   apToggleEscalate: $("ap-toggle-escalate"),
   apToggleSolo: $("ap-toggle-solo"),
   apModeHint: $("ap-mode-hint"),
+  apActivityBar: $("ap-activity-bar"),
+  apActivityPills: $("ap-activity-pills"),
+  apWireToggle: $("ap-wire-toggle"),
+  apWirePreview: $("ap-wire-preview"),
   apKpiW: $("ap-kpi-w"),
   apKpiWSub: $("ap-kpi-w-sub"),
   apKpiBest: $("ap-kpi-best"),
@@ -147,9 +155,60 @@ const dom = {
   apKpiReview: $("ap-kpi-review"),
   apKpiWithdraw: $("ap-kpi-withdraw"),
   apKpiRelay: $("ap-kpi-relay"),
+  apSolutionBar: $("ap-solution-bar"),
+  apSolutionLabel: $("ap-solution-label"),
+  apExplainBtn: $("ap-explain-btn"),
+  apExportMdBtn: $("ap-export-md-btn"),
+  apExportLeanBtn: $("ap-export-lean-btn"),
+  apExportJsonBtn: $("ap-export-json-btn"),
+  apPublishBtn: $("ap-publish-btn"),
+  apExplainerCard: $("ap-explainer-card"),
+  apExplainerTitle: $("ap-explainer-title"),
+  apExplainerMeta: $("ap-explainer-meta"),
+  apExplainerCopyBtn: $("ap-explainer-copy-btn"),
+  apExplainerDownloadBtn: $("ap-explainer-download-btn"),
+  apExplainerCloseBtn: $("ap-explainer-close-btn"),
+  apExplainerBody: $("ap-explainer-body"),
+  apContinuePanel: $("ap-continue-panel"),
+  apContinueBanner: $("ap-continue-banner"),
+  apSteerInput: $("ap-steer-input"),
+  apExtraRounds: $("ap-extra-rounds"),
+  apExtraRoundsCustom: $("ap-extra-rounds-custom"),
+  apExtraBudget: $("ap-extra-budget"),
+  apContinueRefresh: $("ap-continue-refresh"),
+  apContinueReview: $("ap-continue-review"),
+  apContinueBtn: $("ap-continue-btn"),
+  apAddSgTitle: $("ap-add-sg-title"),
+  apAddSgStmt: $("ap-add-sg-stmt"),
   apChartWrap: $("ap-chart-wrap"),
   apTeamsGrid: $("ap-teams-grid"),
   apFeed: $("ap-feed"),
+  exportChatBtn: $("export-chat-btn"),
+  trustHelpBtn: $("trust-help-btn"),
+  trustModal: $("trust-modal"),
+  trustCloseBtn: $("trust-close-btn"),
+  trustLadder: $("trust-ladder"),
+  publishModal: $("publish-modal"),
+  publishCloseBtn: $("publish-close-btn"),
+  publishForm: $("publish-form"),
+  pubSessionMeta: $("pub-session-meta"),
+  pubTitle: $("pub-title"),
+  pubAuthor: $("pub-author"),
+  pubAffiliation: $("pub-affiliation"),
+  pubDomain: $("pub-domain"),
+  pubNotes: $("pub-notes"),
+  pubRegisterVbm: $("pub-register-vbm"),
+  pubGigaleanKey: $("pub-gigalean-key"),
+  pubPreviewCode: $("pub-preview-code"),
+  pubResult: $("pub-result"),
+  pubSubmitBtn: $("pub-submit-btn"),
+  exportModal: $("export-modal"),
+  exportCloseBtn: $("export-close-btn"),
+  expSummary: $("exp-summary"),
+  expMdBtn: $("exp-md-btn"),
+  expLeanBtn: $("exp-lean-btn"),
+  expJsonBtn: $("exp-json-btn"),
+  expPublishBtn: $("exp-publish-btn"),
   paperDrawer: $("paper-drawer"),
   paperCloseBtn: $("paper-close-btn"),
   paperDrawerBody: $("paper-drawer-body"),
@@ -244,13 +303,238 @@ function applyTheme(theme) {
 
 /* ---------- Drawers & Modal ---------- */
 
+let publishTargetSessionId = "";
+
+function closeTopStackedModal() {
+  for (const el of [dom.publishModal, dom.trustModal, dom.exportModal]) {
+    if (el && !el.classList.contains("hidden")) {
+      el.classList.add("hidden");
+      return true;
+    }
+  }
+  return false;
+}
+
 function closeAllOverlays() {
+  dom.publishModal?.classList.add("hidden");
+  dom.trustModal?.classList.add("hidden");
+  dom.exportModal?.classList.add("hidden");
   dom.autopilotDrawer?.classList.add("hidden");
   dom.paperDrawer.classList.add("hidden");
   dom.dagDrawer.classList.add("hidden");
   dom.explorerDrawer.classList.add("hidden");
   dom.settingsModal.classList.add("hidden");
   dom.backdrop.classList.add("hidden");
+}
+
+function openTrustModal(level = "OVERVIEW") {
+  const norm = level === "T0" ? "T0_KERNEL" : level === "T3" ? "T3_STATIC" : level === "T5" ? "T5_GIGALEAN" : level;
+  if (dom.trustLadder) {
+    dom.trustLadder.querySelectorAll("[data-trust-row]").forEach((row) => {
+      row.classList.toggle("is-highlighted", norm !== "OVERVIEW" && row.dataset.trustRow === norm);
+    });
+  }
+  dom.backdrop.classList.remove("hidden");
+  dom.trustModal?.classList.remove("hidden");
+  if (norm && norm !== "OVERVIEW") {
+    dom.trustLadder?.querySelector(`[data-trust-row="${norm}"]`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+}
+
+function triggerDownload(filename, content, mime = "text/plain;charset=utf-8") {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function buildSessionLeanBundle(dag, title = "Verified Proof Library") {
+  const active = (dag?.nodes || []).filter((n) => n.status === "active");
+  const byId = new Map(active.map((n) => [n.block_id, n]));
+  const indeg = new Map(active.map((n) => [n.block_id, 0]));
+  const kids = new Map(active.map((n) => [n.block_id, []]));
+  for (const n of active) {
+    for (const d of n.direct_dep_ids || []) {
+      if (byId.has(d)) {
+        kids.get(d).push(n.block_id);
+        indeg.set(n.block_id, (indeg.get(n.block_id) || 0) + 1);
+      }
+    }
+  }
+  const ready = active.filter((n) => indeg.get(n.block_id) === 0).sort((a, b) => (a.slot || 0) - (b.slot || 0));
+  const ordered = [];
+  const seen = new Set();
+  while (ready.length) {
+    const cur = ready.shift();
+    if (seen.has(cur.block_id)) continue;
+    seen.add(cur.block_id);
+    ordered.push(cur);
+    for (const cid of kids.get(cur.block_id) || []) {
+      const next = (indeg.get(cid) || 1) - 1;
+      indeg.set(cid, next);
+      if (next === 0) ready.push(byId.get(cid));
+    }
+  }
+  for (const n of active) if (!seen.has(n.block_id)) ordered.push(n);
+  const axioms = [...new Set(ordered.flatMap((n) => n.axioms || []))];
+  const lines = [
+    "/-!",
+    `# ${title}`,
+    `- Session: ${dag?.session_id || "n/a"}`,
+    `- Active T0 blocks: ${ordered.length}`,
+    `- Scope SHA-256: ${dag?.scope_sha256 || "n/a"}`,
+    `- Axioms: ${axioms.length ? axioms.join(", ") : "none (pure kernel)"}`,
+    "-/",
+    "",
+  ];
+  for (let i = 0; i < ordered.length; i += 1) {
+    const n = ordered[i];
+    lines.push(
+      `-- Block ${i + 1}: ${n.const_name} | model: ${n.proved_by_model || "kernel"} | deps: ${(n.direct_dep_names || []).join(", ") || "none"} | olean: ${(n.olean_sha256 || "").slice(0, 12)}`
+    );
+    lines.push((n.lean_code || `-- ${n.statement || ""}`).trim());
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
+async function openPublishModal(sessionId, defaultTitle = "", defaultNotes = "") {
+  const target = sessionId || getActiveDagSessionId();
+  publishTargetSessionId = target;
+  if (dom.pubTitle) dom.pubTitle.value = defaultTitle || `VBM verified proofs (${target})`;
+  if (dom.pubNotes) dom.pubNotes.value = defaultNotes.slice(0, 600);
+  if (dom.pubResult) {
+    dom.pubResult.classList.add("hidden");
+    dom.pubResult.innerHTML = "";
+  }
+  if (dom.pubSessionMeta) dom.pubSessionMeta.textContent = `Loading session ${target}…`;
+  if (dom.pubPreviewCode) dom.pubPreviewCode.textContent = "Loading active T0 blocks…";
+  dom.backdrop.classList.remove("hidden");
+  dom.publishModal?.classList.remove("hidden");
+  try {
+    const dag = await fetchDag(target);
+    if (dom.pubSessionMeta) {
+      dom.pubSessionMeta.textContent = `Session: ${target} · ${dag.active_count} active T0 block(s) · scope ${(dag.scope_sha256 || "").slice(0, 12) || "—"}`;
+    }
+    if (dom.pubPreviewCode) {
+      dom.pubPreviewCode.textContent = dag.active_count
+        ? buildSessionLeanBundle(dag, dom.pubTitle?.value || "Verified Proof Library")
+        : "-- No active T0-verified blocks in this session yet.";
+    }
+    if (dom.pubSubmitBtn) dom.pubSubmitBtn.disabled = dag.active_count === 0;
+  } catch (err) {
+    if (dom.pubSessionMeta) dom.pubSessionMeta.textContent = `Error: ${err.message}`;
+  }
+}
+
+async function handlePublishSubmit(ev) {
+  ev.preventDefault();
+  if (!publishTargetSessionId) return;
+  dom.pubSubmitBtn.disabled = true;
+  dom.pubSubmitBtn.textContent = "Publishing…";
+  dom.pubResult.classList.add("hidden");
+  try {
+    const res = await publishSessionToGigaLean(
+      publishTargetSessionId,
+      {
+        title: dom.pubTitle.value.trim(),
+        author: dom.pubAuthor.value.trim(),
+        affiliation: dom.pubAffiliation.value.trim(),
+        domain: dom.pubDomain.value.trim() || "formalized-papers-general",
+        notes: dom.pubNotes.value.trim(),
+        register_vbm_block: Boolean(dom.pubRegisterVbm.checked),
+      },
+      dom.pubGigaleanKey.value.trim()
+    );
+    const warnHtml = (res.warnings || [])
+      .map((w) => `<div class="pub-warn">${escapeHtml(w)}</div>`)
+      .join("");
+    const yamlHtml = res.formalization_yaml
+      ? `<details class="ap-ev-code"><summary>Generated formalization.yaml</summary><pre class="code-pre"><code>${escapeHtml(res.formalization_yaml)}</code></pre></details>`
+      : "";
+    dom.pubResult.innerHTML = `
+      <div class="pub-ok">
+        <strong>Submitted to GigaLean!</strong>
+        <div class="mono">submission_id: ${escapeHtml(res.submission_id || "queued")} · status: ${escapeHtml(res.submission_status || "queued")} · blocks: ${res.published_blocks}</div>
+        ${res.vbm_block_id ? `<div class="mono">vbm_block_id: ${escapeHtml(res.vbm_block_id)}</div>` : ""}
+      </div>
+      ${warnHtml}
+      ${yamlHtml}
+    `;
+    dom.pubResult.classList.remove("hidden");
+    showToast(`Published ${res.published_blocks} block(s) to GigaLean`, "success");
+  } catch (err) {
+    dom.pubResult.innerHTML = `<div class="turn-error">${escapeHtml(err.message)}</div>`;
+    dom.pubResult.classList.remove("hidden");
+    showToast(`Publish failed: ${err.message}`, "error");
+  } finally {
+    dom.pubSubmitBtn.disabled = false;
+    dom.pubSubmitBtn.textContent = "Submit to GigaLean";
+  }
+}
+
+function openExportModal() {
+  const activeBlocks = state.dag?.active_count || 0;
+  if (dom.expSummary) {
+    dom.expSummary.textContent = `Session: ${state.sessionId} · ${state.turns.length} turn(s) · ${activeBlocks} active T0 block(s)`;
+  }
+  dom.backdrop.classList.remove("hidden");
+  dom.exportModal?.classList.remove("hidden");
+}
+
+async function exportChatSession(format) {
+  let dag = state.dag;
+  try {
+    dag = await fetchDag(state.sessionId);
+  } catch {
+    // keep current snapshot
+  }
+  const stamp = state.sessionId.slice(0, 12);
+  if (format === "lean") {
+    const lean = buildSessionLeanBundle(dag, `VBM Session ${state.sessionId}`);
+    triggerDownload(`vbm-${stamp}.lean`, lean, "text/plain;charset=utf-8");
+    showToast("Exported Lean 4 library (.lean)", "success");
+    return;
+  }
+  if (format === "json") {
+    const bundle = { session_id: state.sessionId, totals: state.totals, turns: state.turns, dag };
+    triggerDownload(`vbm-${stamp}.json`, JSON.stringify(bundle, null, 2), "application/json");
+    showToast("Exported audit JSON bundle", "success");
+    return;
+  }
+  const lines = [
+    `# VBM Research Session — ${state.sessionId}`,
+    "",
+    `**Scope SHA-256:** \`${dag?.scope_sha256 || "n/a"}\` · **Active T0 blocks:** ${dag?.active_count || 0} · **Withdrawn:** ${dag?.withdrawn_count || 0}`,
+    "",
+  ];
+  for (let i = 0; i < state.turns.length; i += 1) {
+    const t = state.turns[i];
+    lines.push(`## Turn ${i + 1}: ${t.question}`, "");
+    if (t.right?.text) {
+      lines.push("### Verified Pipeline Answer (VBM + GigaLean)", "", t.right.text, "");
+    }
+    if (t.right?.claims?.length) {
+      lines.push("### Claims & Verification Labels", "");
+      for (const c of t.right.claims) {
+        lines.push(`- **[${c.trust_level}]** \`${c.const_name || c.title}\`${c.olean_sha256 ? ` (receipt \`${c.olean_sha256.slice(0, 12)}\`)` : ""}`);
+      }
+      lines.push("");
+    }
+    if (t.left?.text) {
+      lines.push(`<details><summary>Stateless LLM Baseline (${t.left.modelName || t.model})</summary>\n\n${t.left.text}\n\n</details>`, "");
+    }
+  }
+  if (dag?.active_count) {
+    lines.push("## Active T0 Verified Lean 4 Library", "", "```lean", buildSessionLeanBundle(dag, `Session ${state.sessionId}`), "```", "");
+  }
+  triggerDownload(`vbm-${stamp}-paper.md`, lines.join("\n"), "text/markdown;charset=utf-8");
+  showToast("Exported paper draft (.md)", "success");
 }
 
 function openPaperDrawer(tab = "") {
@@ -563,7 +847,20 @@ function renderStatsPill() {
   }
 
   dom.corpusDot.className = s.stale ? "status-dot status-dot--amber" : "status-dot status-dot--sky";
-  dom.corpusPillText.textContent = `${formatCompactNumber(s.decl_count)} Lemmas, ${formatCompactNumber(s.formal_files)} Formal Proofs`;
+  const compactDecls = formatCompactNumber(s.decl_count);
+  const compactFiles = formatCompactNumber(s.formal_files);
+  dom.corpusPillText.textContent = `${compactDecls} Lemmas, ${compactFiles} Formal Proofs`;
+
+  const fastBtn = document.querySelector('[data-mode="fast"]');
+  if (fastBtn) {
+    fastBtn.title = `GigaLean ${compactDecls} corpus search + instant VBM T0 cache hits, no fresh Lean kernel run`;
+  }
+  if (dom.explorerToggleBtn) {
+    dom.explorerToggleBtn.title = `Search ${compactDecls} GigaLean declarations directly`;
+  }
+  if (state.verifyMode === "fast" && dom.modeHint) {
+    dom.modeHint.textContent = getModeHint("fast", `${compactDecls} lemmas`);
+  }
 
   const tipParts = [
     `Snapshot: ${s.snapshot_id || "live"}`,
@@ -652,7 +949,8 @@ function setVerifyMode(mode) {
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-checked", active ? "true" : "false");
   });
-  dom.modeHint.textContent = MODE_HINTS[mode] || "";
+  const declLabel = state.stats?.decl_count ? `${formatCompactNumber(state.stats.decl_count)} lemmas` : "";
+  dom.modeHint.textContent = getModeHint(mode, declLabel);
 }
 
 function setMobilePane(pane) {
@@ -776,7 +1074,7 @@ function renderStarters() {
   const starters = state.starters || [];
   if (starters.length === 0) {
     dom.startersGrid.innerHTML =
-      '<div class="starter-skeleton">Ask any math or physics question above to compare Standard LLM vs. VBM v8 + GigaLean.</div>';
+      '<div class="starter-skeleton">Ask any math or physics question above to compare Standard LLM vs. VBM + GigaLean.</div>';
     return;
   }
 
@@ -870,7 +1168,7 @@ function createTurnDOM(turn) {
         <summary class="panel-summary">
           <span class="panel-summary-left">
             <span class="spinner right-steps-spinner"></span>
-            <span class="right-steps-title">VBM v8 pipeline running…</span>
+            <span class="right-steps-title">VBM pipeline running…</span>
           </span>
           <span class="right-steps-count mono">0 steps</span>
         </summary>
@@ -1231,7 +1529,7 @@ function buildClaimCard(turn, claim) {
     <div class="claim-header">
       <div class="claim-head-main">
         <div class="claim-title-row">
-          <span class="badge ${meta.badgeClass}">${escapeHtml(meta.label)}</span>
+          <button type="button" class="badge ${meta.badgeClass} trust-clickable" data-trust-explainer="${escapeHtml(trust)}" title="Click to explain verification levels (T0–T5)">${escapeHtml(meta.label)}</button>
           <span class="claim-title">${escapeHtml(claim.title || "Claim")}</span>
           ${reusedBadges}
         </div>
@@ -2145,6 +2443,36 @@ function bindEvents() {
   dom.dagToggleBtn.addEventListener("click", () => openDagDrawer("", ""));
   dom.settingsBtn.addEventListener("click", () => openSettingsModal());
   dom.newChatBtn.addEventListener("click", () => handleNewChat());
+  dom.exportChatBtn?.addEventListener("click", () => openExportModal());
+  dom.exportCloseBtn?.addEventListener("click", () => {
+    dom.exportModal?.classList.add("hidden");
+    if ([dom.autopilotDrawer, dom.paperDrawer, dom.dagDrawer, dom.explorerDrawer, dom.settingsModal].every((e) => !e || e.classList.contains("hidden"))) {
+      dom.backdrop.classList.add("hidden");
+    }
+  });
+  dom.expMdBtn?.addEventListener("click", () => exportChatSession("md"));
+  dom.expLeanBtn?.addEventListener("click", () => exportChatSession("lean"));
+  dom.expJsonBtn?.addEventListener("click", () => exportChatSession("json"));
+  dom.expPublishBtn?.addEventListener("click", () => {
+    dom.exportModal?.classList.add("hidden");
+    openPublishModal(state.sessionId, `VBM Session ${state.sessionId}`, "");
+  });
+  dom.trustCloseBtn?.addEventListener("click", () => {
+    dom.trustModal?.classList.add("hidden");
+    if ([dom.autopilotDrawer, dom.paperDrawer, dom.dagDrawer, dom.explorerDrawer, dom.settingsModal, dom.publishModal, dom.exportModal].every((e) => !e || e.classList.contains("hidden"))) {
+      dom.backdrop.classList.add("hidden");
+    }
+  });
+  dom.publishCloseBtn?.addEventListener("click", () => {
+    dom.publishModal?.classList.add("hidden");
+    if ([dom.autopilotDrawer, dom.paperDrawer, dom.dagDrawer, dom.explorerDrawer, dom.settingsModal, dom.trustModal, dom.exportModal].every((e) => !e || e.classList.contains("hidden"))) {
+      dom.backdrop.classList.add("hidden");
+    }
+  });
+  dom.pubRegisterVbm?.addEventListener("change", () => {
+    dom.pubGigaleanKey?.classList.toggle("hidden", !dom.pubRegisterVbm.checked);
+  });
+  dom.publishForm?.addEventListener("submit", handlePublishSubmit);
 
   initAutopilot({
     dom,
@@ -2154,6 +2482,7 @@ function bindEvents() {
       showToast,
       openTeamDag: (sessionId, label) => openDagDrawer(sessionId, label),
       adoptTeamSession: (sessionId, label) => adoptTeamSession(sessionId, label),
+      openPublishModal: (sessionId, title, notes) => openPublishModal(sessionId, title, notes),
     },
   });
 
@@ -2172,11 +2501,19 @@ function bindEvents() {
 
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
-      closeAllOverlays();
+      if (!closeTopStackedModal()) {
+        closeAllOverlays();
+      }
     }
   });
 
   document.addEventListener("click", (ev) => {
+    const trustBtn = ev.target.closest?.("[data-trust-explainer]");
+    if (trustBtn) {
+      ev.stopPropagation();
+      openTrustModal(trustBtn.dataset.trustExplainer || "OVERVIEW");
+      return;
+    }
     const btn = ev.target.closest?.(".math-copy-btn");
     if (!btn) return;
     const tex = btn.closest(".math-block")?.getAttribute("data-latex") || "";
@@ -2441,6 +2778,17 @@ async function bootstrap() {
   if (state.localBridge.enabled && state.localBridge.token) {
     testBridgeConnection({ silent: true });
   }
+
+  // Periodically refresh live GigaLean corpus counts in visible tabs
+  setInterval(async () => {
+    if (document.visibilityState !== "visible" || state.health?.gigalean_offline) return;
+    try {
+      state.stats = await fetchStats();
+      renderStatsPill();
+    } catch {
+      // keep existing live stats pill
+    }
+  }, 120_000);
 }
 
 bootstrap();

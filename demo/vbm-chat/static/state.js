@@ -29,10 +29,17 @@ export const MODEL_LABELS = {
 };
 
 export const MODE_HINTS = {
-  fast: "GigaLean 131M+ & VBM cache, no fresh kernel wait",
+  fast: "GigaLean live corpus & VBM cache, no fresh kernel wait",
   scan: "Fast + GigaLean static sorry/axiom scanner (T3)",
   verify: "Full Lean 4 + Mathlib 4 kernel check & .olean admission (T0)",
 };
+
+export function getModeHint(mode, declLabel = "") {
+  if (mode === "fast" && declLabel) {
+    return `GigaLean ${declLabel} & VBM cache, no fresh kernel wait`;
+  }
+  return MODE_HINTS[mode] || MODE_HINTS.fast;
+}
 
 export function generateSessionId() {
   const bytes = new Uint8Array(8);

@@ -1,5 +1,5 @@
 /**
- * Pure SVG layered DAG renderer for VBM v8 session proof library.
+ * Pure SVG layered DAG renderer for VBM session proof library.
  */
 
 import { escapeHtml, formatMs } from "./render.js";
@@ -506,8 +506,8 @@ export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw,
 
   const active = node.status === "active";
   const statusBadge = active
-    ? '<span class="badge badge--emerald">Active · T0</span>'
-    : '<span class="badge badge--red">Withdrawn</span>';
+    ? '<button type="button" class="badge badge--emerald trust-clickable" data-trust-explainer="T0_KERNEL" title="What does T0 mean?">Active · T0</button>'
+    : '<button type="button" class="badge badge--red trust-clickable" data-trust-explainer="WITHDRAWN" title="What does Withdrawn mean?">Withdrawn</button>';
 
   const myModel = shortModelLabel(node.proved_by_model);
   const byName = new Map(nodes.map((n) => [n.const_name, n]));

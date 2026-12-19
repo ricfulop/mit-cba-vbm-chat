@@ -437,6 +437,7 @@ class LeverAction(StrEnum):
     ESCALATE = "escalate"
     WITHDRAW = "withdraw"
     RELAY = "relay"
+    STEER = "steer"
     SOLVED = "solved"
 
 
@@ -483,9 +484,9 @@ class AutopilotStartRequest(BaseModel):
     challenge_id: str = Field("henon-radius", min_length=1, max_length=64)
     custom_problem: str = Field("", max_length=4000)
     mode: AutopilotMode = AutopilotMode.LIVE
-    team_count: int = Field(2, ge=1, le=4)
-    max_rounds: int = Field(6, ge=2, le=16)
-    max_work_tokens: int = Field(32000, ge=1000, le=200000)
+    team_count: int = Field(2, ge=1, le=10)
+    max_rounds: int = Field(6, ge=1, le=50)
+    max_work_tokens: int = Field(32000, ge=1000, le=500000)
     models: list[ModelId] = Field(
         default_factory=lambda: [ModelId.FABLE, ModelId.NEON, ModelId.ASTRA]
     )
@@ -575,3 +576,98 @@ class AutopilotEventLog(BaseModel):
     effective_work_w: int = 0
     kernel_ms: float | None = None
     elapsed_ms: float = 0.0
+
+
+class AutopilotContinueRequest(BaseModel):
+    run_id: str = Field(..., min_length=4, max_length=32)
+    extra_rounds: int = Field(4, ge=1, le=30)
+    extra_work_tokens: int = Field(24000, ge=1000, le=300000)
+    steering_note: str = Field("", max_length=2000)
+    force_refresh: bool = False
+    force_outside_review: bool = False
+    add_subgoal_title: str = Field("", max_length=160)
+    add_subgoal_statement: str = Field("", max_length=600)
+    models: list[ModelId] | None = None
+    reviewer_model: ModelId | None = None
+    target_team_ids: list[str] | None = None
+    model_overrides: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("models")
+    @classmethod
+    def _check_opt_models(cls, value: list[ModelId] | None) -> list[ModelId] | None:
+        if value is None:
+            return None
+        deduped = list(dict.fromkeys(value))
+        return deduped or None
+
+    @field_validator("model_overrides")
+    @classmethod
+    def _check_continue_overrides(cls, value: dict[str, str]) -> dict[str, str]:
+        allowed = {"neon", "fable", "astra"}
+        cleaned: dict[str, str] = {}
+        for k, v in value.items():
+            if k not in allowed:
+                raise ValueError(f"invalid model_overrides key: {k}")
+            s = str(v or "").strip()
+            if not s:
+                continue
+            if not MODEL_OVERRIDE_RE.fullmatch(s):
+                raise ValueError(f"invalid model_override identifier for {k}")
+            cleaned[k] = s
+        return cleaned
+
+
+class AutopilotExplainRequest(BaseModel):
+    run_id: str = Field("", max_length=32)
+    session_id: str
+    team_id: str = Field("", max_length=32)
+    model: ModelId = ModelId.FABLE
+    model_override: str | None = None
+
+    @field_validator("session_id")
+    @classmethod
+    def _check_explain_session(cls, value: str) -> str:
+        if not SESSION_ID_RE.fullmatch(value):
+            raise ValueError("session_id must be 8-64 chars of [A-Za-z0-9_-]")
+        return value
+
+    @field_validator("model_override")
+    @classmethod
+    def _check_explain_override(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        cleaned = value.strip()
+        if not MODEL_OVERRIDE_RE.fullmatch(cleaned):
+            raise ValueError("invalid model_override identifier")
+        return cleaned
+
+
+class GigaLeanPublishRequest(BaseModel):
+    session_id: str
+    title: str = Field(..., min_length=3, max_length=200)
+    author: str = Field(..., min_length=1, max_length=120)
+    affiliation: str = Field("", max_length=160)
+    domain: str = Field("formalized-papers-general", max_length=80)
+    notes: str = Field("", max_length=2000)
+    license: str = Field("MIT", max_length=40)
+    register_vbm_block: bool = False
+
+    @field_validator("session_id")
+    @classmethod
+    def _check_publish_session(cls, value: str) -> str:
+        if not SESSION_ID_RE.fullmatch(value):
+            raise ValueError("session_id must be 8-64 chars of [A-Za-z0-9_-]")
+        return value
+
+
+class GigaLeanPublishResponse(BaseModel):
+    ok: bool
+    published_blocks: int
+    scope_sha256: str
+    submission_id: str = ""
+    submission_status: str = ""
+    formalization_yaml: str = ""
+    vbm_block_id: str = ""
+    vbm_receipt: dict[str, Any] | None = None
+    warnings: list[str] = Field(default_factory=list)
+    lean_bundle: str = ""

@@ -1,9 +1,20 @@
 /**
- * Self-Driving VBM Autoresearch Studio (Nonlinearity Scaling Laws x VBM v8 x GigaLean).
+ * Self-Driving VBM Autoresearch Studio (Scaling Laws x VBM x GigaLean).
  */
 
-import { streamAutopilot } from "./api.js";
-import { escapeHtml, formatCompactNumber, formatMs, renderInlineRichSafe } from "./render.js";
+import {
+  fetchDag,
+  streamAutopilot,
+  streamAutopilotContinue,
+  streamAutopilotExplain,
+} from "./api.js";
+import {
+  escapeHtml,
+  formatCompactNumber,
+  formatMs,
+  renderInlineRichSafe,
+  renderRichContent,
+} from "./render.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const TEAM_COLORS = [
@@ -16,14 +27,24 @@ const TEAM_COLORS = [
 const LEVER_META = {
   decompose: { glyph: "◆", label: "Init", cls: "ap-badge--neutral" },
   attempt: { glyph: "→", label: "Attempt", cls: "ap-badge--neutral" },
-  verified: { glyph: "✓", label: "T0 Verified", cls: "ap-badge--emerald" },
+  verified: { glyph: "✓", label: "T0 Verified", cls: "ap-badge--emerald", trust: "T0_KERNEL" },
   rejected: { glyph: "×", label: "Rejected", cls: "ap-badge--red" },
   refresh: { glyph: "↻", label: "Clean Refresh", cls: "ap-badge--cyan" },
   outside_review: { glyph: "◎", label: "Outside Review", cls: "ap-badge--amber" },
   escalate: { glyph: "↑", label: "Escalate", cls: "ap-badge--violet" },
-  withdraw: { glyph: "⊘", label: "VBM Withdraw", cls: "ap-badge--amber" },
+  withdraw: { glyph: "⊘", label: "VBM Withdraw", cls: "ap-badge--amber", trust: "WITHDRAWN" },
   relay: { glyph: "⇄", label: "Cross-Model Relay", cls: "ap-badge--sky" },
+  steer: { glyph: "🧭", label: "User Steer", cls: "ap-badge--sky" },
   solved: { glyph: "★", label: "Solved", cls: "ap-badge--emerald" },
+};
+
+const PHASE_LABEL = {
+  gigalean_search: "Searching GigaLean",
+  decomposing: "Decomposing",
+  llm_generating: "Generating Lean 4",
+  lean_verifying: "Kernel checking",
+  outside_reviewing: "Outside review",
+  idle: "Idle",
 };
 
 const FLOOR_LABEL = {
@@ -39,13 +60,21 @@ const ap = {
   callbacks: null,
   running: false,
   abortController: null,
+  explainAbort: null,
+  explaining: false,
+  explainerText: "",
+  explainerMeta: "",
+  runId: "",
   selectedChallengeId: "henon-radius",
   mode: "kernel_demo",
-  xAxis: "w", // "w" (effective work) | "round"
+  xAxis: "w",
   challenge: null,
   teams: new Map(),
   points: [],
   events: [],
+  activities: new Map(),
+  wireOpen: false,
+  activityTimer: null,
   summary: null,
   error: null,
   renderQueued: false,
@@ -71,6 +100,75 @@ function teamColor(team, idx) {
   return TEAM_COLORS[idx % TEAM_COLORS.length];
 }
 
+function downloadFile(filename, content, mime = "text/plain;charset=utf-8") {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function topoSortNodes(nodes) {
+  const active = (nodes || []).filter((n) => n.status === "active");
+  const byId = new Map(active.map((n) => [n.block_id, n]));
+  const indeg = new Map(active.map((n) => [n.block_id, 0]));
+  const kids = new Map(active.map((n) => [n.block_id, []]));
+  for (const n of active) {
+    for (const d of n.direct_dep_ids || []) {
+      if (byId.has(d)) {
+        kids.get(d).push(n.block_id);
+        indeg.set(n.block_id, (indeg.get(n.block_id) || 0) + 1);
+      }
+    }
+  }
+  const ready = active.filter((n) => indeg.get(n.block_id) === 0).sort((a, b) => (a.slot || 0) - (b.slot || 0));
+  const out = [];
+  const seen = new Set();
+  while (ready.length) {
+    const cur = ready.shift();
+    if (seen.has(cur.block_id)) continue;
+    seen.add(cur.block_id);
+    out.push(cur);
+    for (const cid of kids.get(cur.block_id) || []) {
+      const next = (indeg.get(cid) || 1) - 1;
+      indeg.set(cid, next);
+      if (next === 0) ready.push(byId.get(cid));
+    }
+  }
+  for (const n of active) {
+    if (!seen.has(n.block_id)) out.push(n);
+  }
+  return out;
+}
+
+function buildLeanBundleFromDag(dag, title) {
+  const ordered = topoSortNodes(dag?.nodes || []);
+  const axioms = [...new Set(ordered.flatMap((n) => n.axioms || []))];
+  const lines = [
+    "/-!",
+    `# ${title}`,
+    `- Session: ${dag?.session_id || "n/a"}`,
+    `- Active T0 blocks: ${ordered.length}`,
+    `- Scope SHA-256: ${dag?.scope_sha256 || "n/a"}`,
+    `- Axioms: ${axioms.length ? axioms.join(", ") : "none (pure kernel)"}`,
+    "-/",
+    "",
+  ];
+  for (let i = 0; i < ordered.length; i += 1) {
+    const n = ordered[i];
+    lines.push(
+      `-- Block ${i + 1}: ${n.const_name} | model: ${n.proved_by_model || "kernel"} | deps: ${(n.direct_dep_names || []).join(", ") || "none"} | olean: ${(n.olean_sha256 || "").slice(0, 12)}`
+    );
+    lines.push((n.lean_code || `-- ${n.statement || ""}`).trim());
+    lines.push("");
+  }
+  return lines.join("\n");
+}
+
 function scheduleRender() {
   if (ap.renderQueued) return;
   ap.renderQueued = true;
@@ -78,6 +176,17 @@ function scheduleRender() {
     ap.renderQueued = false;
     renderLivePanels();
   });
+}
+
+function readCountControl(selectEl, customEl, min, max, fallback) {
+  if (!selectEl) return fallback;
+  if (selectEl.value === "custom") {
+    const v = Math.round(Number(customEl?.value || fallback));
+    if (!Number.isFinite(v)) return fallback;
+    return Math.min(max, Math.max(min, v));
+  }
+  const v = Math.round(Number(selectEl.value || fallback));
+  return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
 }
 
 function getSelectedModels() {
@@ -98,6 +207,34 @@ function anyModelReady() {
     Boolean(h.neon?.ready || keys.gemini) ||
     Boolean(h.astra?.ready || keys.openai)
   );
+}
+
+function pickPrimaryTeam() {
+  const teams = Array.from(ap.teams.values());
+  if (!teams.length) return null;
+  if (ap.summary?.winner_team_id) {
+    const w = ap.teams.get(ap.summary.winner_team_id);
+    if (w) return w;
+  }
+  return teams.find((t) => t.solved && !t.is_solo) || teams.find((t) => !t.is_solo) || teams[0];
+}
+
+function startActivityTimer() {
+  stopActivityTimer();
+  ap.activityTimer = setInterval(() => {
+    if (!ap.running) {
+      stopActivityTimer();
+      return;
+    }
+    renderActivityBar();
+  }, 500);
+}
+
+function stopActivityTimer() {
+  if (ap.activityTimer) {
+    clearInterval(ap.activityTimer);
+    ap.activityTimer = null;
+  }
 }
 
 export function isAutopilotRunning() {
@@ -134,9 +271,7 @@ export function renderAutopilotChallenges() {
     .join("");
 
   ap.dom.apChallengeGrid.querySelectorAll("[data-ap-challenge]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      selectChallenge(btn.dataset.apChallenge);
-    });
+    btn.addEventListener("click", () => selectChallenge(btn.dataset.apChallenge));
   });
 
   const sel = list.find((c) => c.id === ap.selectedChallengeId) || list[0];
@@ -187,6 +322,7 @@ function syncRunButtons() {
   ap.dom.apStartBtn.classList.toggle("hidden", ap.running);
   ap.dom.apStopBtn.classList.toggle("hidden", !ap.running);
   ap.dom.autopilotDot?.classList.toggle("is-running", ap.running);
+  if (ap.dom.apContinueBtn) ap.dom.apContinueBtn.disabled = ap.running;
   if (ap.dom.apStatusText) {
     if (ap.running) {
       ap.dom.apStatusText.textContent = "Running self-driving teams…";
@@ -198,6 +334,79 @@ function syncRunButtons() {
         : `Done in ${formatMs(ap.summary.elapsed_ms)}`;
     } else {
       ap.dom.apStatusText.textContent = "Ready";
+    }
+  }
+}
+
+function renderActivityBar() {
+  const bar = ap.dom?.apActivityBar;
+  const pillsEl = ap.dom?.apActivityPills;
+  const wireEl = ap.dom?.apWirePreview;
+  if (!bar || !pillsEl) return;
+
+  const entries = Array.from(ap.activities.values()).filter((a) => ap.running || a.phase !== "idle");
+  if (!ap.running && !entries.length) {
+    bar.classList.add("hidden");
+    return;
+  }
+  bar.classList.remove("hidden");
+  const now = Date.now();
+  pillsEl.innerHTML = entries
+    .map((a) => {
+      const label = PHASE_LABEL[a.phase] || a.phase;
+      const elapsed = a.phase === "idle" ? a.elapsed_ms : Math.max(a.elapsed_ms || 0, now - (a._at || now));
+      const busy = a.phase !== "idle";
+      const chars = a.chars_generated ? ` · ${formatCompactNumber(a.chars_generated)} chars` : "";
+      return `
+        <span class="ap-activity-pill ${busy ? "is-busy" : ""}" title="${escapeHtml(a.detail || "")}">
+          ${busy ? '<span class="spinner spinner--xs"></span>' : ""}
+          <strong>${escapeHtml(a.team_label || a.team_id)}</strong>
+          <span>${escapeHtml(label)}</span>
+          ${a.model ? `<span class="ap-model-pill">${escapeHtml(a.model.replace("Gemini 4 ", "").replace("Claude ", "").replace("GPT-6.3-", ""))}</span>` : ""}
+          <span class="mono">${escapeHtml(formatMs(elapsed))}${escapeHtml(chars)}</span>
+        </span>
+      `;
+    })
+    .join("");
+
+  if (wireEl) {
+    wireEl.classList.toggle("hidden", !ap.wireOpen);
+    if (ap.wireOpen) {
+      const lines = entries
+        .map((a) => `[${a.team_label}] ${a.phase} (${a.model || "sys"}): ${a.detail || ""}${a.preview ? `\n  > ${a.preview}` : ""}`)
+        .join("\n");
+      wireEl.textContent = lines || "No active wire traffic.";
+    }
+  }
+}
+
+function renderSolutionAndContinuePanels() {
+  const teams = Array.from(ap.teams.values());
+  const totalT0 = teams.reduce((acc, t) => acc + (t.verified_count || 0), 0);
+  const hasRun = Boolean(ap.runId && teams.length);
+  const anyUnsolved = teams.some((t) => !t.solved);
+
+  if (ap.dom.apSolutionBar) {
+    const show = hasRun && totalT0 > 0;
+    ap.dom.apSolutionBar.classList.toggle("hidden", !show);
+    if (show && ap.dom.apSolutionLabel) {
+      const primary = pickPrimaryTeam();
+      ap.dom.apSolutionLabel.textContent = primary?.solved
+        ? `${primary.label} solved (${totalT0} total T0 blocks)`
+        : `${totalT0} verified T0 block(s) across ${teams.length} store(s)`;
+    }
+  }
+
+  if (ap.dom.apContinuePanel) {
+    const showContinue = hasRun && !ap.running;
+    ap.dom.apContinuePanel.classList.toggle("hidden", !showContinue);
+    if (showContinue && ap.dom.apContinueBanner) {
+      if (anyUnsolved) {
+        const exhausted = teams.filter((t) => !t.solved).map((t) => t.label).join(", ");
+        ap.dom.apContinueBanner.textContent = `Resume ${exhausted} on the exact same verified .olean stores with fresh rounds and optional steering.`;
+      } else {
+        ap.dom.apContinueBanner.textContent = "All teams reached target — authorize more rounds with a new steering hint or bridge subgoal to push further.";
+      }
     }
   }
 }
@@ -285,7 +494,7 @@ function renderScalingChart() {
     : Math.max(ch.target_metric || 4, ...validPoints.map(getY), 1);
   if (isBound && ch.target_metric != null) {
     yMin = Math.max(0, Math.min(ch.target_metric - 1, ...validPoints.map(getY)) - 0.5);
-    yMax = yMax + Math.max(1, (yMax - yMin) * 0.08);
+    yMax += Math.max(1, (yMax - yMin) * 0.08);
   } else {
     yMax = Math.ceil(yMax);
   }
@@ -295,78 +504,54 @@ function renderScalingChart() {
 
   const svg = svgEl("svg", { class: "paper-svg ap-svg", viewBox: `0 0 ${width} ${height}`, role: "img" });
 
-  // Horizontal grid
   for (let i = 0; i <= 4; i += 1) {
     const val = yMin + ((yMax - yMin) * i) / 4;
     const y = sy(val);
     svg.appendChild(svgEl("line", { x1: padL, y1: y, x2: padL + pw, y2: y, stroke: "var(--border-hairline)", "stroke-width": 1 }));
-    svg.appendChild(
-      svgEl("text", { x: padL - 7, y: y + 3.5, "text-anchor": "end", fill: "var(--text-muted)", "font-size": 10.5 }, val.toFixed(0))
-    );
+    svg.appendChild(svgEl("text", { x: padL - 7, y: y + 3.5, "text-anchor": "end", fill: "var(--text-muted)", "font-size": 10.5 }, val.toFixed(0)));
   }
-  // X ticks
   for (let i = 0; i <= 4; i += 1) {
     const val = (maxX * i) / 4;
     const x = sx(val);
     const label = ap.xAxis === "w" ? formatCompactNumber(Math.round(val)) : `R${Math.round(val)}`;
-    svg.appendChild(
-      svgEl("text", { x, y: padT + ph + 15, "text-anchor": "middle", fill: "var(--text-muted)", "font-size": 10.5 }, label)
-    );
+    svg.appendChild(svgEl("text", { x, y: padT + ph + 15, "text-anchor": "middle", fill: "var(--text-muted)", "font-size": 10.5 }, label));
   }
   svg.appendChild(svgEl("line", { x1: padL, y1: padT + ph, x2: padL + pw, y2: padT + ph, stroke: "var(--border-strong)", "stroke-width": 1 }));
   svg.appendChild(
-    svgEl(
-      "text",
-      { x: padL + pw / 2, y: height - 4, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": 10.5 },
-      ap.xAxis === "w" ? "Effective work W (newly generated tokens)" : "Round"
-    )
+    svgEl("text", { x: padL + pw / 2, y: height - 4, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": 10.5 },
+      ap.xAxis === "w" ? "Effective work W (newly generated tokens)" : "Round")
   );
   svg.appendChild(
-    svgEl(
-      "text",
-      { x: 13, y: padT + ph / 2, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": 10.5, transform: `rotate(-90 13 ${padT + ph / 2})` },
-      isBound ? ch.metric_label.split("(")[0].trim() : "Verified subgoals"
-    )
+    svgEl("text", { x: 13, y: padT + ph / 2, "text-anchor": "middle", fill: "var(--text-secondary)", "font-size": 10.5, transform: `rotate(-90 13 ${padT + ph / 2})` },
+      isBound ? ch.metric_label.split("(")[0].trim() : "Verified subgoals")
   );
 
-  // Target floor line L*
   if (ch.target_metric != null) {
     const ty = sy(ch.target_metric);
-    svg.appendChild(
-      svgEl("line", {
-        x1: padL, y1: ty, x2: padL + pw, y2: ty,
-        stroke: "var(--accent-emerald)", "stroke-width": 1.2, "stroke-dasharray": "4 3", "stroke-opacity": 0.7,
-      })
-    );
-    svg.appendChild(
-      svgEl(
-        "text",
-        { x: padL + pw - 4, y: ty - 4, "text-anchor": "end", fill: "var(--accent-emerald)", "font-size": 9.8, "font-weight": 600 },
-        isBound ? `L* = ${ch.target_metric}` : `Target = ${ch.target_metric}`
-      )
-    );
+    svg.appendChild(svgEl("line", {
+      x1: padL, y1: ty, x2: padL + pw, y2: ty,
+      stroke: "var(--accent-emerald)", "stroke-width": 1.2, "stroke-dasharray": "4 3", "stroke-opacity": 0.7,
+    }));
+    svg.appendChild(svgEl("text", {
+      x: padL + pw - 4, y: ty - 4, "text-anchor": "end", fill: "var(--accent-emerald)", "font-size": 9.8, "font-weight": 600,
+    }, isBound ? `L* = ${ch.target_metric}` : `Target = ${ch.target_metric}`));
   }
 
-  // Group points by team
   const teamOrder = Array.from(ap.teams.values());
   let legendY = padT + 10;
   let nonSoloIdx = 0;
   for (const team of teamOrder) {
     const color = teamColor(team, nonSoloIdx);
     if (!team.is_solo) nonSoloIdx += 1;
-
-    const pts = validPoints
-      .filter((p) => p.team_id === team.team_id)
-      .sort((a, b) => getX(a) - getX(b));
+    const pts = validPoints.filter((p) => p.team_id === team.team_id).sort((a, b) => getX(a) - getX(b));
     if (pts.length) {
       const d = pts.map((p, i) => `${i === 0 ? "M" : "L"}${sx(getX(p)).toFixed(1)},${sy(getY(p)).toFixed(1)}`).join(" ");
-      const lineAttrs = { d, fill: "none", stroke: color, "stroke-width": team.is_solo ? 1.8 : 2.3 };
-      if (team.is_solo) lineAttrs["stroke-dasharray"] = "5 4";
-      svg.appendChild(svgEl("path", lineAttrs));
-
+      const attrs = { d, fill: "none", stroke: color, "stroke-width": team.is_solo ? 1.8 : 2.3 };
+      if (team.is_solo) attrs["stroke-dasharray"] = "5 4";
+      svg.appendChild(svgEl("path", attrs));
       for (const p of pts) {
         const meta = LEVER_META[p.event_kind];
-        const isSpecial = ["refresh", "outside_review", "escalate", "solved"].includes(p.event_kind);
+        const isSpecial = ["refresh", "outside_review", "escalate", "steer", "solved"].includes(p.event_kind);
         const cx = sx(getX(p));
         const cy = sy(getY(p));
         const dot = svgEl("circle", {
@@ -374,33 +559,20 @@ function renderScalingChart() {
           fill: isSpecial ? "var(--bg-surface)" : color,
           stroke: color, "stroke-width": isSpecial ? 1.8 : 1.1,
         });
-        addTitle(
-          dot,
-          `${team.label} · R${p.round} · W=${p.effective_work_w} · ${meta?.label || p.event_kind} · ${isBound ? `L=${getY(p)}` : `${getY(p)}/${p.total_subgoals}`}`
-        );
+        addTitle(dot, `${team.label} · R${p.round} · W=${p.effective_work_w} · ${meta?.label || p.event_kind} · ${isBound ? `L=${getY(p)}` : `${getY(p)}/${p.total_subgoals}`}`);
         svg.appendChild(dot);
         if (isSpecial && meta) {
-          const g = svgEl("text", { x: cx, y: cy + 3.2, "text-anchor": "middle", fill: color, "font-size": 8.5, "font-weight": 700 }, meta.glyph);
-          svg.appendChild(g);
+          svg.appendChild(svgEl("text", { x: cx, y: cy + 3.2, "text-anchor": "middle", fill: color, "font-size": 8.5, "font-weight": 700 }, meta.glyph));
         }
       }
     }
-
-    // Legend item
     const lx = padL + pw + 12;
-    svg.appendChild(
-      svgEl("line", {
-        x1: lx, y1: legendY, x2: lx + 14, y2: legendY,
-        stroke: color, "stroke-width": 2.2,
-        ...(team.is_solo ? { "stroke-dasharray": "4 3" } : {}),
-      })
-    );
-    const valTag = team.best_metric != null && isBound
-      ? ` (${team.best_metric})`
-      : team.solved ? " (★)" : "";
-    svg.appendChild(
-      svgEl("text", { x: lx + 19, y: legendY + 3.5, fill: "var(--text-secondary)", "font-size": 10.5 }, `${team.label}${valTag}`)
-    );
+    svg.appendChild(svgEl("line", {
+      x1: lx, y1: legendY, x2: lx + 14, y2: legendY, stroke: color, "stroke-width": 2.2,
+      ...(team.is_solo ? { "stroke-dasharray": "4 3" } : {}),
+    }));
+    const valTag = team.best_metric != null && isBound ? ` (${team.best_metric})` : team.solved ? " (★)" : "";
+    svg.appendChild(svgEl("text", { x: lx + 19, y: legendY + 3.5, fill: "var(--text-secondary)", "font-size": 10.5 }, `${team.label}${valTag}`));
     legendY += 18;
   }
 
@@ -463,7 +635,9 @@ function renderTeamsGrid() {
           </div>
           ${sgs ? `<div class="ap-sg-list">${sgs}</div>` : ""}
           <div class="ap-team-actions">
-            <button type="button" class="ghost-btn btn-sm" data-ap-inspect="${escapeHtml(t.session_id)}" data-ap-label="${escapeHtml(t.label)}">Inspect Team DAG</button>
+            <button type="button" class="ghost-btn btn-sm" data-ap-inspect="${escapeHtml(t.session_id)}" data-ap-label="${escapeHtml(t.label)}">Inspect DAG</button>
+            <button type="button" class="ghost-btn btn-sm" data-ap-explain-team="${escapeHtml(t.team_id)}" ${t.verified_count ? "" : "disabled"}>Explain</button>
+            <button type="button" class="ghost-btn btn-sm" data-ap-publish-team="${escapeHtml(t.session_id)}" data-ap-label="${escapeHtml(t.label)}" ${t.verified_count ? "" : "disabled"}>Publish</button>
             <button type="button" class="ghost-btn btn-sm" data-ap-adopt="${escapeHtml(t.session_id)}" data-ap-label="${escapeHtml(t.label)}">Continue in Chat</button>
           </div>
         </article>
@@ -472,14 +646,22 @@ function renderTeamsGrid() {
     .join("");
 
   grid.querySelectorAll("[data-ap-inspect]").forEach((btn) => {
+    btn.addEventListener("click", () => ap.callbacks.openTeamDag(btn.dataset.apInspect, btn.dataset.apLabel));
+  });
+  grid.querySelectorAll("[data-ap-explain-team]").forEach((btn) => {
+    btn.addEventListener("click", () => explainSolution(btn.dataset.apExplainTeam));
+  });
+  grid.querySelectorAll("[data-ap-publish-team]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      ap.callbacks.openTeamDag(btn.dataset.apInspect, btn.dataset.apLabel);
+      ap.callbacks.openPublishModal(
+        btn.dataset.apPublishTeam,
+        `${ap.challenge?.title || "Verified Proof"} — ${btn.dataset.apLabel}`,
+        ap.challenge?.problem || ""
+      );
     });
   });
   grid.querySelectorAll("[data-ap-adopt]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      ap.callbacks.adoptTeamSession(btn.dataset.apAdopt, btn.dataset.apLabel);
-    });
+    btn.addEventListener("click", () => ap.callbacks.adoptTeamSession(btn.dataset.apAdopt, btn.dataset.apLabel));
   });
 }
 
@@ -490,10 +672,13 @@ function renderFeed() {
     feed.innerHTML = '<div class="dag-empty">Decision trail (refreshes, outside reviews, VBM withdrawals, cross-model relays, kernel verdicts) will stream here.</div>';
     return;
   }
-  const items = [...ap.events].reverse().slice(0, 80);
+  const items = [...ap.events].reverse().slice(0, 120);
   feed.innerHTML = items
     .map((ev) => {
       const meta = LEVER_META[ev.action] || { glyph: "•", label: ev.action, cls: "ap-badge--neutral" };
+      const badgeEl = meta.trust
+        ? `<button type="button" class="ap-badge ${meta.cls} trust-clickable" data-trust-explainer="${meta.trust}" title="What does ${meta.label} mean?">${meta.glyph} ${escapeHtml(meta.label)}</button>`
+        : `<span class="ap-badge ${meta.cls}">${meta.glyph} ${escapeHtml(meta.label)}</span>`;
       const codeBlock = ev.lean_code
         ? `<details class="ap-ev-code"><summary>Lean 4 code${ev.const_name ? ` (${escapeHtml(ev.const_name)})` : ""}</summary><pre class="code-pre"><code>${escapeHtml(ev.lean_code)}</code></pre></details>`
         : "";
@@ -502,7 +687,7 @@ function renderFeed() {
       return `
         <div class="ap-ev-item">
           <div class="ap-ev-top">
-            <span class="ap-badge ${meta.cls}">${meta.glyph} ${escapeHtml(meta.label)}</span>
+            ${badgeEl}
             <strong class="ap-ev-team">${escapeHtml(ev.team_label)}</strong>
             <span class="mono ap-ev-round">R${ev.round} · W=${formatCompactNumber(ev.effective_work_w || 0)}</span>
             ${ev.model ? `<span class="ap-model-pill">${escapeHtml(ev.model.replace("Gemini 4 ", "").replace("Claude ", "").replace("GPT-6.3-", ""))}</span>` : ""}
@@ -520,10 +705,50 @@ function renderFeed() {
 
 function renderLivePanels() {
   syncRunButtons();
+  renderActivityBar();
   renderKpis();
+  renderSolutionAndContinuePanels();
   renderScalingChart();
   renderTeamsGrid();
   renderFeed();
+}
+
+function handleStreamEvent(eventName, data) {
+  switch (eventName) {
+    case "autopilot.start":
+      ap.runId = data.run_id || "";
+      ap.challenge = data.challenge || null;
+      for (const t of data.teams || []) ap.teams.set(t.team_id, t);
+      break;
+    case "autopilot.resumed":
+      if (data.run_id) ap.runId = data.run_id;
+      for (const t of data.teams || []) ap.teams.set(t.team_id, t);
+      break;
+    case "autopilot.activity":
+      if (data?.team_id) {
+        ap.activities.set(data.team_id, { ...data, _at: Date.now() });
+      }
+      break;
+    case "autopilot.team":
+      if (data?.team_id) ap.teams.set(data.team_id, data);
+      break;
+    case "autopilot.work_point":
+      ap.points.push(data);
+      break;
+    case "autopilot.event":
+      ap.events.push(data);
+      break;
+    case "autopilot.done":
+      ap.summary = data;
+      if (data.run_id) ap.runId = data.run_id;
+      for (const t of data.teams || []) ap.teams.set(t.team_id, t);
+      break;
+    case "error":
+      ap.error = data?.message || "Autopilot error";
+      ap.callbacks.showToast(ap.error, "error");
+      break;
+  }
+  scheduleRender();
 }
 
 async function startRun() {
@@ -543,20 +768,28 @@ async function startRun() {
   ap.running = true;
   ap.error = null;
   ap.summary = null;
+  ap.runId = "";
   ap.challenge = null;
   ap.teams.clear();
   ap.points = [];
   ap.events = [];
+  ap.activities.clear();
+  ap.explainerText = "";
+  ap.dom.apExplainerCard?.classList.add("hidden");
   ap.abortController = new AbortController();
+  startActivityTimer();
   renderLivePanels();
+
+  const teamCount = readCountControl(ap.dom.apTeamCount, ap.dom.apTeamCustom, 1, 10, 2);
+  const maxRounds = readCountControl(ap.dom.apMaxRounds, ap.dom.apRoundsCustom, 1, 50, 6);
 
   const payload = {
     challenge_id: challengeId,
     custom_problem: challengeId === "custom" ? customProblem : "",
     mode: ap.mode,
-    team_count: Number(ap.dom.apTeamCount?.value || 2),
-    max_rounds: Number(ap.dom.apMaxRounds?.value || 6),
-    max_work_tokens: 32000,
+    team_count: teamCount,
+    max_rounds: maxRounds,
+    max_work_tokens: Math.max(32000, teamCount * 16000),
     models: getSelectedModels(),
     reviewer_model: ap.dom.apReviewerModel?.value || "fable",
     enable_refresh: Boolean(ap.dom.apToggleRefresh?.checked),
@@ -568,41 +801,7 @@ async function startRun() {
   };
 
   try {
-    await streamAutopilot(
-      payload,
-      ap.state.apiKeys,
-      (eventName, data) => {
-        switch (eventName) {
-          case "autopilot.start":
-            ap.challenge = data.challenge || null;
-            for (const t of data.teams || []) {
-              ap.teams.set(t.team_id, t);
-            }
-            break;
-          case "autopilot.team":
-            if (data?.team_id) ap.teams.set(data.team_id, data);
-            break;
-          case "autopilot.work_point":
-            ap.points.push(data);
-            break;
-          case "autopilot.event":
-            ap.events.push(data);
-            break;
-          case "autopilot.done":
-            ap.summary = data;
-            for (const t of data.teams || []) {
-              ap.teams.set(t.team_id, t);
-            }
-            break;
-          case "error":
-            ap.error = data?.message || "Autopilot error";
-            ap.callbacks.showToast(ap.error, "error");
-            break;
-        }
-        scheduleRender();
-      },
-      ap.abortController.signal
-    );
+    await streamAutopilot(payload, ap.state.apiKeys, handleStreamEvent, ap.abortController.signal);
   } catch (err) {
     if (err.name === "AbortError") {
       ap.error = "Stopped";
@@ -614,8 +813,183 @@ async function startRun() {
   } finally {
     ap.running = false;
     ap.abortController = null;
+    stopActivityTimer();
     renderLivePanels();
   }
+}
+
+async function continueRun() {
+  if (ap.running || !ap.runId) return;
+  ap.running = true;
+  ap.error = null;
+  ap.activities.clear();
+  ap.abortController = new AbortController();
+  startActivityTimer();
+  renderLivePanels();
+
+  const extraRounds = readCountControl(ap.dom.apExtraRounds, ap.dom.apExtraRoundsCustom, 1, 30, 4);
+  const payload = {
+    run_id: ap.runId,
+    extra_rounds: extraRounds,
+    extra_work_tokens: Number(ap.dom.apExtraBudget?.value || 24000),
+    steering_note: (ap.dom.apSteerInput?.value || "").trim(),
+    force_refresh: Boolean(ap.dom.apContinueRefresh?.checked),
+    force_outside_review: Boolean(ap.dom.apContinueReview?.checked),
+    add_subgoal_title: (ap.dom.apAddSgTitle?.value || "").trim(),
+    add_subgoal_statement: (ap.dom.apAddSgStmt?.value || "").trim(),
+    models: getSelectedModels(),
+    reviewer_model: ap.dom.apReviewerModel?.value || "fable",
+    model_overrides: { ...ap.state.modelOverrides },
+  };
+
+  try {
+    await streamAutopilotContinue(payload, ap.state.apiKeys, handleStreamEvent, ap.abortController.signal);
+    if (ap.dom.apSteerInput) ap.dom.apSteerInput.value = "";
+    if (ap.dom.apAddSgTitle) ap.dom.apAddSgTitle.value = "";
+    if (ap.dom.apAddSgStmt) ap.dom.apAddSgStmt.value = "";
+  } catch (err) {
+    if (err.name === "AbortError") {
+      ap.error = "Stopped";
+      ap.callbacks.showToast("Continuation stopped", "warn");
+    } else {
+      ap.error = err.message || "Continue stream failed";
+      ap.callbacks.showToast(ap.error, "error");
+    }
+  } finally {
+    ap.running = false;
+    ap.abortController = null;
+    stopActivityTimer();
+    renderLivePanels();
+  }
+}
+
+async function explainSolution(teamId = "") {
+  const team = teamId ? ap.teams.get(teamId) : pickPrimaryTeam();
+  if (!team) {
+    ap.callbacks.showToast("Run a session with verified blocks first", "warn");
+    return;
+  }
+  if (ap.explainAbort) ap.explainAbort.abort();
+  ap.explainAbort = new AbortController();
+  ap.explaining = true;
+  ap.explainerText = "";
+  ap.explainerMeta = "";
+  ap.dom.apExplainerCard?.classList.remove("hidden");
+  ap.dom.apExplainerTitle.textContent = `Full Solution Walkthrough — ${team.label}`;
+  ap.dom.apExplainerMeta.textContent = "Generating start-to-finish explanation…";
+  ap.dom.apExplainerBody.innerHTML = '<span class="streaming-placeholder"><span class="spinner"></span>Reading verified .olean DAG in topological order…</span>';
+  ap.dom.apExplainerCard?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+  let renderPending = false;
+  const paint = () => {
+    renderPending = false;
+    renderRichContent(ap.dom.apExplainerBody, ap.explainerText, { streaming: ap.explaining });
+  };
+
+  try {
+    await streamAutopilotExplain(
+      {
+        run_id: ap.runId || "",
+        session_id: team.session_id,
+        team_id: team.team_id,
+        model: ap.dom.apReviewerModel?.value || "fable",
+        model_override: ap.state.modelOverrides?.[ap.dom.apReviewerModel?.value || "fable"] || null,
+      },
+      ap.state.apiKeys,
+      (ev, data) => {
+        if (ev === "explain.delta") {
+          ap.explainerText += data.text || "";
+          if (!renderPending) {
+            renderPending = true;
+            requestAnimationFrame(paint);
+          }
+        } else if (ev === "explain.done") {
+          ap.explainerText = data.text || ap.explainerText;
+          ap.explainerMeta = `${data.model || "Walkthrough"} · ${data.source === "llm" ? "Live LLM" : "Kernel-verified deterministic"} · ${data.active_count || 0} T0 blocks · scope ${(data.scope_sha256 || "").slice(0, 12)}`;
+          ap.dom.apExplainerMeta.textContent = ap.explainerMeta;
+        } else if (ev === "error") {
+          ap.callbacks.showToast(data.message || "Could not explain solution", "error");
+        }
+      },
+      ap.explainAbort.signal
+    );
+  } catch (err) {
+    if (err.name !== "AbortError") {
+      ap.dom.apExplainerMeta.textContent = err.message || "Explanation failed";
+      ap.callbacks.showToast(err.message || "Explanation failed", "error");
+    }
+  } finally {
+    ap.explaining = false;
+    ap.explainAbort = null;
+    if (ap.explainerText) paint();
+  }
+}
+
+async function exportAutoresearch(format) {
+  const team = pickPrimaryTeam();
+  if (!team) {
+    ap.callbacks.showToast("Nothing to export yet", "warn");
+    return;
+  }
+  const slug = (ap.challenge?.id || "autoresearch").replace(/[^a-z0-9_-]/gi, "-");
+  let dag = null;
+  try {
+    dag = await fetchDag(team.session_id);
+  } catch {
+    dag = { session_id: team.session_id, nodes: [], edges: [], active_count: 0 };
+  }
+  if (format === "lean") {
+    const lean = buildLeanBundleFromDag(dag, `${ap.challenge?.title || "Proof"} — ${team.label}`);
+    downloadFile(`${slug}-${team.team_id}.lean`, lean, "text/plain;charset=utf-8");
+    ap.callbacks.showToast("Exported topological Lean 4 file", "success");
+    return;
+  }
+  if (format === "json") {
+    const bundle = {
+      run_id: ap.runId,
+      challenge: ap.challenge,
+      summary: ap.summary,
+      teams: Array.from(ap.teams.values()),
+      work_points: ap.points,
+      events: ap.events,
+      primary_dag: dag,
+    };
+    downloadFile(`${slug}-${team.team_id}.json`, JSON.stringify(bundle, null, 2), "application/json");
+    ap.callbacks.showToast("Exported audit JSON bundle", "success");
+    return;
+  }
+  // markdown paper draft
+  const parts = [
+    `# ${ap.challenge?.title || "Self-Driving VBM Proof"} (${team.label})`,
+    "",
+    `**Problem:** ${ap.challenge?.problem || ""}`,
+    `**Session:** \`${team.session_id}\` · **Scope SHA-256:** \`${dag.scope_sha256 || "n/a"}\` · **Active T0:** ${dag.active_count || 0} · **Effective Work W:** ${team.effective_work_w || 0} tok`,
+    "",
+  ];
+  if (ap.explainerText) {
+    parts.push(ap.explainerText, "");
+  } else {
+    parts.push("## Verified Blocks (Topological Order)", "");
+    for (const n of topoSortNodes(dag.nodes || [])) {
+      parts.push(`### \`${n.const_name}\``, `- Model: ${n.proved_by_model || "kernel"} · Deps: ${(n.direct_dep_names || []).join(", ") || "none"} · Receipt: \`${(n.olean_sha256 || "").slice(0, 12)}\``, "", "```lean", (n.lean_code || "").trim(), "```", "");
+    }
+  }
+  parts.push("## Scaling Log", "");
+  for (const ev of ap.events.slice(0, 120)) {
+    parts.push(`- **R${ev.round}** [${ev.team_label}] \`${ev.action}\` (W=${ev.effective_work_w}): ${ev.title}${ev.detail ? ` — ${ev.detail}` : ""}`);
+  }
+  downloadFile(`${slug}-${team.team_id}-paper.md`, parts.join("\n"), "text/markdown;charset=utf-8");
+  ap.callbacks.showToast("Exported paper draft (.md)", "success");
+}
+
+function wireCustomSelect(selectEl, customEl) {
+  if (!selectEl || !customEl) return;
+  const sync = () => {
+    const isCustom = selectEl.value === "custom";
+    customEl.classList.toggle("hidden", !isCustom);
+    if (isCustom) customEl.focus();
+  };
+  selectEl.addEventListener("change", sync);
 }
 
 export function initAutopilot({ dom, state, callbacks }) {
@@ -623,10 +997,53 @@ export function initAutopilot({ dom, state, callbacks }) {
   ap.state = state;
   ap.callbacks = callbacks;
 
+  wireCustomSelect(dom.apTeamCount, dom.apTeamCustom);
+  wireCustomSelect(dom.apMaxRounds, dom.apRoundsCustom);
+  wireCustomSelect(dom.apExtraRounds, dom.apExtraRoundsCustom);
+
   dom.apStartBtn?.addEventListener("click", () => startRun());
   dom.apStopBtn?.addEventListener("click", () => {
     if (ap.abortController) ap.abortController.abort();
   });
+  dom.apContinueBtn?.addEventListener("click", () => continueRun());
+  dom.apWireToggle?.addEventListener("click", () => {
+    ap.wireOpen = !ap.wireOpen;
+    dom.apWireToggle.textContent = ap.wireOpen ? "Hide Wire" : "Show Wire";
+    renderActivityBar();
+  });
+
+  dom.apExplainBtn?.addEventListener("click", () => explainSolution(""));
+  dom.apExportMdBtn?.addEventListener("click", () => exportAutoresearch("md"));
+  dom.apExportLeanBtn?.addEventListener("click", () => exportAutoresearch("lean"));
+  dom.apExportJsonBtn?.addEventListener("click", () => exportAutoresearch("json"));
+  dom.apPublishBtn?.addEventListener("click", () => {
+    const team = pickPrimaryTeam();
+    if (!team) {
+      callbacks.showToast("No verified team store to publish yet", "warn");
+      return;
+    }
+    callbacks.openPublishModal(
+      team.session_id,
+      `${ap.challenge?.title || "Verified Proof"} — ${team.label}`,
+      ap.challenge?.problem || ""
+    );
+  });
+
+  dom.apExplainerCloseBtn?.addEventListener("click", () => dom.apExplainerCard?.classList.add("hidden"));
+  dom.apExplainerCopyBtn?.addEventListener("click", () => {
+    if (!ap.explainerText) return;
+    navigator.clipboard?.writeText(ap.explainerText).then(
+      () => callbacks.showToast("Copied walkthrough Markdown", "success"),
+      () => callbacks.showToast("Clipboard unavailable", "warn")
+    );
+  });
+  dom.apExplainerDownloadBtn?.addEventListener("click", () => {
+    if (!ap.explainerText) return;
+    const slug = (ap.challenge?.id || "solution").replace(/[^a-z0-9_-]/gi, "-");
+    downloadFile(`${slug}-walkthrough.md`, ap.explainerText, "text/markdown;charset=utf-8");
+    callbacks.showToast("Downloaded walkthrough (.md)", "success");
+  });
+
   dom.apProblemInput?.addEventListener("input", () => {
     dom.apProblemInput.dataset.dirty = "1";
   });

@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>VBM v8 × GigaLean — Verified Block Models Companion Demo</title>
-  <meta name="description" content="Companion demo for Verified Block Models for Cumulative Machine Intelligence (MIT CBA): side-by-side LLM vs. Lean 4.36 kernel memory, zero-key interactive paper sandboxes, and GigaLean 131M+ lemmas.">
+  <title>VBM × GigaLean — Verified Block Models Companion Demo</title>
+  <meta name="description" content="Companion demo for Verified Block Models for Cumulative Machine Intelligence (MIT CBA): side-by-side LLM vs. Lean 4.36 kernel memory, zero-key interactive paper sandboxes, and live GigaLean corpus search.">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -24,11 +24,30 @@
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand">
-          <svg class="brand-mark" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-            <path d="M4 5.5L12 19L20 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M8.5 5.5L12 11.5L15.5 5.5" fill="none" stroke="var(--accent-emerald)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-          <span class="brand-title">VBM v8 <span class="brand-x">×</span> GigaLean</span>
+          <div class="brand-logos" aria-label="MIT and MIT Center for Bits and Atoms">
+            <!-- MIT geometric bar mark -->
+            <svg class="mit-mark" viewBox="0 0 68 36" width="34" height="18" role="img" aria-label="MIT">
+              <rect x="0" y="0" width="6.5" height="36" fill="var(--mit-accent)"/>
+              <rect x="11" y="0" width="6.5" height="24" fill="var(--mit-accent)"/>
+              <rect x="22" y="0" width="6.5" height="36" fill="var(--mit-accent)"/>
+              <rect x="33" y="0" width="6.5" height="6.5" fill="var(--mit-accent)"/>
+              <rect x="33" y="11" width="6.5" height="25" fill="var(--mit-accent)"/>
+              <rect x="44" y="0" width="24" height="6.5" fill="var(--mit-accent)"/>
+              <rect x="44" y="11" width="6.5" height="25" fill="var(--mit-muted)"/>
+            </svg>
+            <!-- MIT CBA emblem -->
+            <span class="cba-mark" title="MIT Center for Bits and Atoms">
+              <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                <rect x="1.5" y="1.5" width="7" height="7" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/>
+                <rect x="11.5" y="1.5" width="7" height="7" rx="1" fill="var(--accent-emerald)" fill-opacity="0.85"/>
+                <rect x="1.5" y="11.5" width="7" height="7" rx="1" fill="currentColor" fill-opacity="0.7"/>
+                <circle cx="15" cy="15" r="3.4" fill="none" stroke="currentColor" stroke-width="1.6"/>
+              </svg>
+              <span>CBA</span>
+            </span>
+          </div>
+          <span class="brand-sep" aria-hidden="true"></span>
+          <span class="brand-title">VBM <span class="brand-x">×</span> GigaLean</span>
         </div>
 
         <button id="corpus-pill" class="status-pill status-pill--interactive" type="button" title="Loading GigaLean corpus statistics…">
@@ -65,6 +84,13 @@
           </svg>
           <span>Library DAG</span>
           <span id="dag-count-badge" class="count-badge">0</span>
+        </button>
+
+        <button id="export-chat-btn" class="icon-btn icon-btn--labeled" type="button" title="Export paper draft (.md), Lean 4 proofs (.lean), audit JSON, or publish to GigaLean">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>
+          </svg>
+          <span class="hide-sm">Export</span>
         </button>
 
         <button id="new-chat-btn" class="icon-btn icon-btn--labeled" type="button" title="Start a fresh isolated session">
@@ -142,7 +168,7 @@
           <div class="control-group">
             <span class="control-label">Verification</span>
             <div class="segmented" role="radiogroup" aria-label="Verification mode">
-              <button type="button" class="seg-btn is-active" data-mode="fast" role="radio" aria-checked="true" title="GigaLean 131M+ corpus search + instant VBM T0 cache hits, no fresh Lean kernel run">
+              <button type="button" class="seg-btn is-active" data-mode="fast" role="radio" aria-checked="true" title="GigaLean live corpus search + instant VBM T0 cache hits, no fresh Lean kernel run">
                 Fast
               </button>
               <button type="button" class="seg-btn" data-mode="scan" role="radio" aria-checked="false" title="Fast + formalize key claims and run GigaLean static sorry/axiom scanner (T3)">
@@ -152,7 +178,8 @@
                 Verify
               </button>
             </div>
-            <span id="mode-hint" class="mode-hint">GigaLean 131M+ &amp; VBM cache, no kernel wait</span>
+            <button type="button" id="trust-help-btn" class="trust-help-btn trust-clickable" data-trust-explainer="OVERVIEW" title="What do T0–T5 verification levels mean?">? T0–T5</button>
+            <span id="mode-hint" class="mode-hint">GigaLean live corpus &amp; VBM cache, no kernel wait</span>
           </div>
 
           <div class="control-group control-group--right">
@@ -161,7 +188,7 @@
               <span>Verified repos only</span>
             </label>
 
-            <button id="explorer-toggle-btn" class="ghost-btn" type="button" title="Search GigaLean 131M+ declarations directly">
+            <button id="explorer-toggle-btn" class="ghost-btn" type="button" title="Search GigaLean declarations directly">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="11" cy="11" r="7"/>
                 <path d="M21 21l-4.35-4.35"/>
@@ -216,7 +243,7 @@
       <div id="comparison-bar" class="comparison-bar hidden" aria-label="Session verification telemetry">
         <div class="comp-stat"><span class="comp-label">Stateless</span><strong id="comp-left-ms" class="mono">—</strong></div>
         <div class="comp-divider"></div>
-        <div class="comp-stat"><span class="comp-label">VBM v8</span><strong id="comp-right-ms" class="mono">—</strong><span id="comp-speedup" class="badge badge--emerald hidden"></span></div>
+        <div class="comp-stat"><span class="comp-label">VBM</span><strong id="comp-right-ms" class="mono">—</strong><span id="comp-speedup" class="badge badge--emerald hidden"></span></div>
         <div class="comp-divider"></div>
         <div class="comp-stat"><span class="comp-label">Active T0</span><strong id="comp-active" class="mono">0</strong></div>
         <div class="comp-stat"><span class="comp-label">By model</span><strong id="comp-models" class="mono">—</strong></div>
@@ -229,7 +256,7 @@
       <!-- Mobile Tab Switcher (hidden on desktop) -->
       <div id="mobile-pane-tabs" class="mobile-pane-tabs hidden" role="tablist" aria-label="Comparison panes">
         <button type="button" class="mobile-tab is-active" data-pane="left" role="tab" aria-selected="true">Standard LLM</button>
-        <button type="button" class="mobile-tab" data-pane="right" role="tab" aria-selected="false">VBM v8 + GigaLean</button>
+        <button type="button" class="mobile-tab" data-pane="right" role="tab" aria-selected="false">VBM + GigaLean</button>
       </div>
 
       <!-- Split-Screen Workspace -->
@@ -246,11 +273,11 @@
           <div class="pane-scroll" id="left-turns"></div>
         </div>
 
-        <!-- Right Pane: VBM v8 + GigaLean -->
+        <!-- Right Pane: VBM + GigaLean -->
         <div class="pane pane--right" id="pane-right">
           <div class="pane-header">
             <div class="pane-title-row">
-              <span class="pane-title">VBM v8 + GigaLean</span>
+              <span class="pane-title">VBM + GigaLean</span>
               <span class="badge badge--emerald" id="right-session-badge">0 blocks · 0 cache · 0 reused</span>
             </div>
             <div class="pane-metrics" id="right-pane-metrics">Ready</div>
@@ -269,7 +296,7 @@
     <div class="drawer-header">
       <div>
         <h2 id="autopilot-drawer-title" class="drawer-title">Self-Driving Autoresearch Studio</h2>
-        <p class="drawer-sub">Scaling laws (Depth · Reach · Width) over isolated VBM v8 <code>.olean</code> team stores + Lean 4.36 + GigaLean</p>
+        <p class="drawer-sub">Scaling laws (Depth · Reach · Width) over isolated VBM <code>.olean</code> team stores + Lean 4.36 + GigaLean</p>
       </div>
       <div class="drawer-header-actions">
         <span id="ap-status-text" class="mini-status">Ready</span>
@@ -302,7 +329,9 @@
               <option value="2" selected>2</option>
               <option value="3">3</option>
               <option value="4">4</option>
+              <option value="custom">Custom…</option>
             </select>
+            <input id="ap-team-custom" class="text-input mono ap-num-input hidden" type="number" min="1" max="10" value="5" aria-label="Custom team count">
           </div>
 
           <div class="control-group">
@@ -312,7 +341,9 @@
               <option value="6" selected>6</option>
               <option value="8">8</option>
               <option value="12">12</option>
+              <option value="custom">Custom…</option>
             </select>
+            <input id="ap-rounds-custom" class="text-input mono ap-num-input hidden" type="number" min="1" max="50" value="16" aria-label="Custom max rounds">
           </div>
 
           <div class="control-group">
@@ -349,14 +380,91 @@
         </div>
       </section>
 
+      <section id="ap-activity-bar" class="ap-activity-bar hidden" aria-live="polite">
+        <div class="ap-activity-head">
+          <div class="ap-activity-pills" id="ap-activity-pills"></div>
+          <button type="button" id="ap-wire-toggle" class="ghost-btn btn-sm">Show Wire</button>
+        </div>
+        <pre id="ap-wire-preview" class="ap-wire-preview mono hidden"></pre>
+      </section>
+
       <section class="ap-kpi-strip" aria-label="Autoresearch telemetry">
         <div class="ap-kpi"><span class="ap-kpi-label">Effective Work W</span><strong id="ap-kpi-w" class="mono">0</strong><span id="ap-kpi-w-sub" class="ap-kpi-sub">generated tok</span></div>
         <div class="ap-kpi"><span class="ap-kpi-label">Best Verified</span><strong id="ap-kpi-best" class="mono">—</strong><span class="ap-kpi-sub">kernel-checked</span></div>
-        <div class="ap-kpi"><span class="ap-kpi-label">T0 Blocks</span><strong id="ap-kpi-t0" class="mono">0</strong><span class="ap-kpi-sub">admitted</span></div>
+        <div class="ap-kpi"><button type="button" class="ap-kpi-label trust-clickable ap-kpi-btn" data-trust-explainer="T0_KERNEL" title="What does T0 mean?">T0 Blocks ⓘ</button><strong id="ap-kpi-t0" class="mono">0</strong><span class="ap-kpi-sub">admitted</span></div>
         <div class="ap-kpi"><span class="ap-kpi-label">Refreshes ↻</span><strong id="ap-kpi-refresh" class="mono">0</strong><span class="ap-kpi-sub">session floor</span></div>
         <div class="ap-kpi"><span class="ap-kpi-label">Reviews ◎</span><strong id="ap-kpi-review" class="mono">0</strong><span class="ap-kpi-sub">idea floor</span></div>
         <div class="ap-kpi"><span class="ap-kpi-label">Withdrawals ⊘</span><strong id="ap-kpi-withdraw" class="mono">0</strong><span class="ap-kpi-sub">pruned cones</span></div>
         <div class="ap-kpi"><span class="ap-kpi-label">Relays ⇄</span><strong id="ap-kpi-relay" class="mono">0</strong><span class="ap-kpi-sub">cross-model</span></div>
+      </section>
+
+      <section id="ap-solution-bar" class="ap-solution-bar hidden" aria-label="Solution explainer and export actions">
+        <span class="ap-solution-label" id="ap-solution-label">Verified result ready</span>
+        <div class="ap-solution-actions">
+          <button type="button" id="ap-explain-btn" class="primary-btn btn-sm">Explain Full Solution</button>
+          <button type="button" id="ap-export-md-btn" class="ghost-btn btn-sm">Export Paper (.md)</button>
+          <button type="button" id="ap-export-lean-btn" class="ghost-btn btn-sm">Export Lean (.lean)</button>
+          <button type="button" id="ap-export-json-btn" class="ghost-btn btn-sm">Export JSON</button>
+          <button type="button" id="ap-publish-btn" class="ghost-btn btn-sm ap-publish-btn">Publish to GigaLean</button>
+        </div>
+      </section>
+
+      <section id="ap-explainer-card" class="ap-explainer-card hidden" aria-label="Full solution walkthrough">
+        <div class="ap-explainer-head">
+          <div>
+            <div class="ap-section-title" id="ap-explainer-title">Full Solution Walkthrough</div>
+            <div class="ap-section-sub" id="ap-explainer-meta">Preparing explanation…</div>
+          </div>
+          <div class="ap-solution-actions">
+            <button type="button" id="ap-explainer-copy-btn" class="ghost-btn btn-sm">Copy Markdown</button>
+            <button type="button" id="ap-explainer-download-btn" class="ghost-btn btn-sm">Download .md</button>
+            <button type="button" id="ap-explainer-close-btn" class="icon-btn" aria-label="Close solution walkthrough">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6L6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+        </div>
+        <div id="ap-explainer-body" class="ap-explainer-body prose"></div>
+      </section>
+
+      <section id="ap-continue-panel" class="ap-continue-panel hidden" aria-label="Continue and steer autoresearch run">
+        <div class="ap-continue-head">
+          <div class="ap-section-title">Continue &amp; Steer</div>
+          <span id="ap-continue-banner" class="ap-continue-banner">Authorize more rounds on the exact same verified .olean stores without starting over.</span>
+        </div>
+        <textarea id="ap-steer-input" class="text-input ap-problem-input" rows="2" placeholder="Optional steering hint (e.g. 'Factor out (k+1)^2 before invoking omega' or 'Try induction on d instead of unrolling')…"></textarea>
+        <div class="ap-controls-row">
+          <div class="control-group">
+            <label class="control-label" for="ap-extra-rounds">Add rounds</label>
+            <select id="ap-extra-rounds" class="select-input ap-select-sm">
+              <option value="2">2</option>
+              <option value="4" selected>4</option>
+              <option value="6">6</option>
+              <option value="10">10</option>
+              <option value="custom">Custom…</option>
+            </select>
+            <input id="ap-extra-rounds-custom" class="text-input mono ap-num-input hidden" type="number" min="1" max="30" value="8" aria-label="Custom extra rounds">
+          </div>
+          <div class="control-group">
+            <label class="control-label" for="ap-extra-budget">Add work W</label>
+            <select id="ap-extra-budget" class="select-input ap-select-sm">
+              <option value="24000" selected>+24k tok</option>
+              <option value="48000">+48k tok</option>
+              <option value="96000">+96k tok</option>
+            </select>
+          </div>
+          <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-continue-refresh" checked><span>↻ Force Refresh</span></label>
+          <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-continue-review"><span>◎ Immediate Outside Review</span></label>
+          <div class="ap-run-actions">
+            <button type="button" id="ap-continue-btn" class="primary-btn btn-sm">Continue &amp; Authorize More Work</button>
+          </div>
+        </div>
+        <details class="ap-add-sg-details">
+          <summary>Optional: inject a bridge subgoal into the frontier</summary>
+          <div class="ap-add-sg-grid">
+            <input id="ap-add-sg-title" class="text-input" type="text" maxlength="160" placeholder="Bridge lemma title (e.g. Quadratic factoring bound)">
+            <input id="ap-add-sg-stmt" class="text-input mono" type="text" maxlength="600" placeholder="Statement hint (e.g. ∀ n, 7 ≤ n → 5 * n + 12 < n * n)">
+          </div>
+        </details>
       </section>
 
       <section class="ap-chart-card">
@@ -374,13 +482,15 @@
       </section>
 
       <section class="ap-main-grid">
-        <div class="ap-col">
+        <div class="ap-col ap-col--teams">
           <div class="ap-section-title">Isolated Team Basins</div>
           <div id="ap-teams-grid" class="ap-teams-grid"></div>
         </div>
-        <div class="ap-col">
+        <div class="ap-col ap-col--feed">
           <div class="ap-section-title">Playbook &amp; Kernel Event Feed</div>
-          <div id="ap-feed" class="ap-feed"></div>
+          <div class="ap-feed-shell">
+            <div id="ap-feed" class="ap-feed"></div>
+          </div>
         </div>
       </section>
     </div>
@@ -629,6 +739,175 @@
           <button class="primary-btn" type="submit">Save</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Stacked Modal: Trust Levels Explainer (T0–T5) -->
+  <div id="trust-modal" class="modal modal--top hidden" role="dialog" aria-modal="true" aria-labelledby="trust-modal-title">
+    <div class="modal-card modal-card--wide">
+      <div class="modal-header">
+        <div>
+          <h2 id="trust-modal-title" class="drawer-title">Verification Trust Ladder (T0–T5)</h2>
+          <p class="drawer-sub">Every claim in this demo carries an honest, non-upgradable assurance label.</p>
+        </div>
+        <button id="trust-close-btn" class="icon-btn" type="button" aria-label="Close trust explainer">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="trust-ladder" id="trust-ladder">
+          <div class="trust-row" data-trust-row="T0_KERNEL">
+            <span class="badge badge--emerald mono">T0</span>
+            <div>
+              <strong>Kernel Verified (Strongest)</strong>
+              <p>Type-checked by the Lean 4.36 kernel right now, firewall-clean (no <code>sorry</code>, <code>admit</code>, custom axioms, <code>IO</code>, or <code>native_decide</code>), compiled to an HMAC-signed <code>.olean</code> block with a SHA-256 receipt.</p>
+            </div>
+          </div>
+          <div class="trust-row" data-trust-row="T0_CACHED">
+            <span class="badge badge--cyan mono">T0</span>
+            <div>
+              <strong>Cached Kernel Block (Reused)</strong>
+              <p>Previously kernel-verified at T0 and matched by SHA-256 statement fingerprint from the session or global cache. Reused instantly with zero re-checking overhead.</p>
+            </div>
+          </div>
+          <div class="trust-row" data-trust-row="T1_T2">
+            <span class="badge badge--neutral mono">T1–T2</span>
+            <div>
+              <strong>External / Multi-Checker Formal Proof</strong>
+              <p>Reserved in the VBM verification spectrum for independently reproduced machine-checked proofs or secondary kernel cross-checks (e.g. external checker replay) across toolchains.</p>
+            </div>
+          </div>
+          <div class="trust-row" data-trust-row="T3_STATIC">
+            <span class="badge badge--amber mono">T3</span>
+            <div>
+              <strong>Static Scan (Not Kernel Checked)</strong>
+              <p>Scanned syntactically by GigaLean's stateless <code>/api/v1/audit-lean</code> checker for <code>sorry</code>, axioms, and imports, without executing the Lean kernel. Fast triage only — never substitutes for T0.</p>
+            </div>
+          </div>
+          <div class="trust-row" data-trust-row="T4">
+            <span class="badge badge--neutral mono">T4</span>
+            <div>
+              <strong>Runtime / Numeric or Model Check</strong>
+              <p>Supported by empirical tests, symbolic evaluation, or bounded numerical checks rather than a universal formal proof.</p>
+            </div>
+          </div>
+          <div class="trust-row" data-trust-row="T5_GIGALEAN">
+            <span class="badge badge--sky mono">T5</span>
+            <div>
+              <strong>GigaLean Cited (Indexed Upstream)</strong>
+              <p>Retrieved from GigaLean's live index of Lean 4 repositories and formalized papers at a pinned commit SHA. Cited for discovery and grounding; not re-compiled in your local session.</p>
+            </div>
+          </div>
+          <div class="trust-row" data-trust-row="UNVERIFIED">
+            <span class="badge badge--neutral mono">—</span>
+            <div>
+              <strong>Unverified Prose / Model Output</strong>
+              <p>Natural-language reasoning or uncompiled Lean code from an LLM with no machine verification. Treat as a hypothesis until upgraded to T0.</p>
+            </div>
+          </div>
+          <div class="trust-row" data-trust-row="WITHDRAWN">
+            <span class="badge badge--red mono">⊘</span>
+            <div>
+              <strong>Withdrawn (Cascade Retired)</strong>
+              <p>Explicitly retired from the session library along with every downstream block that depended on it. The Lean 4.36 kernel irrevocably rejects citing retired names in this session.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Stacked Modal: Publish to GigaLean -->
+  <div id="publish-modal" class="modal modal--top hidden" role="dialog" aria-modal="true" aria-labelledby="publish-modal-title">
+    <div class="modal-card modal-card--wide">
+      <div class="modal-header">
+        <div>
+          <h2 id="publish-modal-title" class="drawer-title">Publish Verified Blocks to GigaLean</h2>
+          <p class="drawer-sub">Contribute T0 kernel-verified Lean 4.36 theorems to the shared GigaLean intake queue.</p>
+        </div>
+        <button id="publish-close-btn" class="icon-btn" type="button" aria-label="Close publish modal">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <form id="publish-form" class="modal-body">
+        <div id="pub-session-meta" class="pub-meta mono">Session: —</div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label class="field-label" for="pub-title">Submission Title</label>
+            <input id="pub-title" class="text-input" type="text" required minlength="3" maxlength="200" placeholder="Hénon Escape Radius R* = 6 (Lean 4.36)">
+          </div>
+          <div class="form-row">
+            <label class="field-label" for="pub-author">Author</label>
+            <input id="pub-author" class="text-input" type="text" required maxlength="120" placeholder="Your name">
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label class="field-label" for="pub-affiliation">Affiliation (optional)</label>
+            <input id="pub-affiliation" class="text-input" type="text" maxlength="160" placeholder="MIT Center for Bits and Atoms">
+          </div>
+          <div class="form-row">
+            <label class="field-label" for="pub-domain">Domain</label>
+            <input id="pub-domain" class="text-input" type="text" maxlength="80" value="formalized-papers-general">
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="field-label" for="pub-notes">Notes (optional)</label>
+          <textarea id="pub-notes" class="text-input" rows="2" maxlength="2000" placeholder="Context about the proof chain or paper section…"></textarea>
+        </div>
+        <div class="form-row pub-vbm-box">
+          <label class="checkbox-control">
+            <input type="checkbox" id="pub-register-vbm">
+            <span>Also attempt Layer 3 VBM block registration (requires <code>X-GigaLean-Key</code> when write auth is enabled)</span>
+          </label>
+          <input id="pub-gigalean-key" class="text-input mono hidden" type="password" autocomplete="off" placeholder="Optional X-GigaLean-Key (sent once, never stored on server)">
+        </div>
+        <details class="ap-ev-code">
+          <summary>Preview topological Lean 4 bundle</summary>
+          <pre id="pub-preview-code" class="code-pre"><code>Loading active T0 blocks…</code></pre>
+        </details>
+        <div id="pub-result" class="pub-result hidden"></div>
+        <div class="modal-footer">
+          <span class="mini-status">Opt-in network action: sends code to api.gigalean.org</span>
+          <button id="pub-submit-btn" class="primary-btn" type="submit">Submit to GigaLean</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Stacked Modal: Export Chat / Session for Paper Work -->
+  <div id="export-modal" class="modal modal--top hidden" role="dialog" aria-modal="true" aria-labelledby="export-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="export-modal-title" class="drawer-title">Export Session for Paper Work</h2>
+          <p class="drawer-sub">Take your verified proofs, LaTeX derivations, and receipts offline.</p>
+        </div>
+        <button id="export-close-btn" class="icon-btn" type="button" aria-label="Close export modal">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="exp-summary" class="pub-meta mono">—</div>
+        <div class="export-grid">
+          <button type="button" id="exp-md-btn" class="export-card">
+            <strong>Paper Draft (.md)</strong>
+            <span>Full LaTeX derivations, claim trust labels, GigaLean citations, and verification receipt table.</span>
+          </button>
+          <button type="button" id="exp-lean-btn" class="export-card">
+            <strong>Lean 4 Library (.lean)</strong>
+            <span>Topologically sorted active T0 theorems ready to drop into a Lake/Mathlib repository.</span>
+          </button>
+          <button type="button" id="exp-json-btn" class="export-card">
+            <strong>Audit Bundle (.json)</strong>
+            <span>Full turns, DAG nodes/edges, <code>olean_sha256</code> hashes, and <code>scope_sha256</code>.</span>
+          </button>
+          <button type="button" id="exp-publish-btn" class="export-card export-card--accent">
+            <strong>Publish to GigaLean →</strong>
+            <span>Submit active T0 blocks to the shared GigaLean intake queue so future sessions reuse them.</span>
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 

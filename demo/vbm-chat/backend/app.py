@@ -1,4 +1,4 @@
-"""FastAPI application: REST + SSE for the VBM v8 / GigaLean split-screen chat."""
+"""FastAPI application: REST + SSE for the VBM / GigaLean split-screen chat."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 import json
 import logging
+import os
 import time
 from typing import Any
 
@@ -24,9 +25,13 @@ from .gigalean import GigaLeanBridge, GigaLeanBridgeError, GigaLeanOffline
 from .llm import ApiKeys, LlmRouter
 from .models import (
     AutopilotChallenge,
+    AutopilotContinueRequest,
+    AutopilotExplainRequest,
     AutopilotStartRequest,
     ChatRequest,
     DagSnapshot,
+    GigaLeanPublishRequest,
+    GigaLeanPublishResponse,
     GigaLeanSearchResponse,
     GigaLeanStats,
     HealthResponse,
@@ -42,7 +47,7 @@ from .models import (
     WithdrawRequest,
     WithdrawResponse,
 )
-from .autoresearch import AutopilotEngine, list_challenges
+from .autoresearch import AutopilotEngine, build_topological_lean_bundle, list_challenges
 from .orchestrator import ChatOrchestrator, LeanState, VerifierProtocol
 from .paper_sandbox import list_scenarios, probe_retired_block, run_what_if_surgery, stream_sandbox_turn
 from .prompts import STARTER_PROMPTS
@@ -51,7 +56,13 @@ from .store_manager import SessionStoreManager
 log = logging.getLogger("vbm_chat")
 MAX_SESSIONS = 5000
 HEARTBEAT_S = 15.0
-_SSE_PATHS = frozenset({"/api/chat/stream", "/api/sandbox/run", "/api/autopilot/stream"})
+_SSE_PATHS = frozenset({
+    "/api/chat/stream",
+    "/api/sandbox/run",
+    "/api/autopilot/stream",
+    "/api/autopilot/continue",
+    "/api/autopilot/explain",
+})
 _CACHEABLE_API_PATHS = frozenset({
     "/api/paper-results",
     "/api/sandbox/scenarios",
@@ -246,7 +257,7 @@ def create_app(
             with suppress(Exception):
                 await llm.close()
 
-    app = FastAPI(title="VBM v8 + GigaLean Chat", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="VBM + GigaLean Chat", version="0.1.0", lifespan=lifespan)
     app.add_middleware(_CacheHeadersMiddleware)
     app.add_middleware(_SelectiveGZipMiddleware, minimum_size=512)
     app.add_middleware(
@@ -254,7 +265,13 @@ def create_app(
         allow_origins=list(settings.cors_origins),
         allow_credentials=False,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "X-Gemini-Api-Key", "X-Anthropic-Api-Key", "X-OpenAI-Api-Key"],
+        allow_headers=[
+            "Content-Type",
+            "X-Gemini-Api-Key",
+            "X-Anthropic-Api-Key",
+            "X-OpenAI-Api-Key",
+            "X-GigaLean-Key",
+        ],
     )
     app.state.settings = settings
     app.state.orchestrator = orchestrator
@@ -446,13 +463,9 @@ def create_app(
     async def autopilot_challenges() -> list[AutopilotChallenge]:
         return list_challenges()
 
-    @app.post("/api/autopilot/stream")
-    async def autopilot_stream(req: AutopilotStartRequest, request: Request) -> StreamingResponse:
-        _rate_limit(request)
-        keys = _api_keys(request)
-
+    def _sse_response(agen_factory: Any, err_label: str) -> StreamingResponse:
         async def gen() -> AsyncIterator[str]:
-            agen = autopilot.stream_run(req, keys)
+            agen = agen_factory()
             nxt: asyncio.Future[Any] | None = None
             try:
                 nxt = asyncio.ensure_future(agen.__anext__())
@@ -470,7 +483,7 @@ def create_app(
                     nxt = asyncio.ensure_future(agen.__anext__())
             except Exception as exc:
                 nxt = None
-                log.error("autopilot stream failed: %s", type(exc).__name__)
+                log.error("%s failed: %s", err_label, type(exc).__name__)
                 yield _sse("error", {"message": f"{type(exc).__name__}: {exc}"[:300]})
             finally:
                 if nxt is not None and not nxt.done():
@@ -483,6 +496,100 @@ def create_app(
         return StreamingResponse(
             gen(), media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+        )
+
+    @app.post("/api/autopilot/stream")
+    async def autopilot_stream(req: AutopilotStartRequest, request: Request) -> StreamingResponse:
+        _rate_limit(request)
+        keys = _api_keys(request)
+        return _sse_response(lambda: autopilot.stream_run(req, keys), "autopilot stream")
+
+    @app.post("/api/autopilot/continue")
+    async def autopilot_continue(req: AutopilotContinueRequest, request: Request) -> StreamingResponse:
+        _rate_limit(request)
+        keys = _api_keys(request)
+        return _sse_response(lambda: autopilot.stream_continue(req, keys), "autopilot continue")
+
+    @app.post("/api/autopilot/explain")
+    async def autopilot_explain(req: AutopilotExplainRequest, request: Request) -> StreamingResponse:
+        _rate_limit(request)
+        _check_session(req.session_id)
+        keys = _api_keys(request)
+        return _sse_response(lambda: autopilot.stream_explain(req, keys), "autopilot explain")
+
+    @app.post("/api/sessions/{session_id}/publish-gigalean", response_model=GigaLeanPublishResponse)
+    async def publish_gigalean(
+        session_id: str, body: GigaLeanPublishRequest, request: Request
+    ) -> GigaLeanPublishResponse:
+        _rate_limit(request)
+        _check_session(session_id)
+        if body.session_id != session_id:
+            raise HTTPException(status_code=422, detail="session_id mismatch")
+        dag = await asyncio.to_thread(stores.get_dag, session_id)
+        if dag.active_count == 0:
+            raise HTTPException(status_code=422, detail="Session has no active T0-verified blocks to publish")
+        lean_bundle = build_topological_lean_bundle(dag, title=body.title)
+        active_nodes = [n for n in dag.nodes if n.status == "active"]
+        receipt_lines = [
+            f"- {n.const_name} (olean={n.olean_sha256[:12]}, model={n.proved_by_model or 'kernel'})"
+            for n in active_nodes[:20]
+        ]
+        notes = (
+            f"{body.notes.strip()}\n\n"
+            f"VBM scope_sha256: {dag.scope_sha256}\n"
+            f"Active T0 blocks: {dag.active_count}\n"
+            + "\n".join(receipt_lines)
+        ).strip()
+        try:
+            sub_resp = await gigalean.submit_proof(
+                title=body.title,
+                author=body.author,
+                lean_code=lean_bundle,
+                affiliation=body.affiliation,
+                domain=body.domain,
+                notes=notes,
+                license_name=body.license,
+            )
+        except GigaLeanOffline as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except GigaLeanBridgeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        sub = sub_resp.get("submission") if isinstance(sub_resp.get("submission"), dict) else {}
+        warnings: list[str] = []
+        vbm_block_id = ""
+        vbm_receipt: dict[str, Any] | None = None
+        if body.register_vbm_block:
+            gl_key = (request.headers.get("x-gigalean-key") or os.environ.get("GIGALEAN_API_KEY") or "").strip() or None
+            top_node = active_nodes[-1]
+            try:
+                vbm_resp = await gigalean.register_vbm_block(
+                    statement_title=body.title,
+                    lean_statement=top_node.pretty_type or top_node.statement or top_node.const_name,
+                    dependencies=[],
+                    block_id=f"vbm-{dag.scope_sha256[:16]}" if dag.scope_sha256 else "",
+                    gigalean_key=gl_key,
+                )
+                vbm_block_id = str(vbm_resp.get("block_id") or "")
+                raw_rcpt = vbm_resp.get("t0_receipt")
+                vbm_receipt = dict(raw_rcpt) if isinstance(raw_rcpt, dict) else None
+            except GigaLeanBridgeError as exc:
+                warnings.append(
+                    f"Proof submission succeeded, but Layer 3 VBM registration failed ({exc}). "
+                    "Supply a valid X-GigaLean-Key if write auth is enabled."
+                )
+
+        return GigaLeanPublishResponse(
+            ok=True,
+            published_blocks=dag.active_count,
+            scope_sha256=dag.scope_sha256,
+            submission_id=str(sub.get("submission_id") or ""),
+            submission_status=str(sub.get("status") or ""),
+            formalization_yaml=str(sub_resp.get("formalization_yaml") or ""),
+            vbm_block_id=vbm_block_id,
+            vbm_receipt=vbm_receipt,
+            warnings=warnings,
+            lean_bundle=lean_bundle,
         )
 
     @app.get("/api/starters", response_model=list[StarterPrompt])

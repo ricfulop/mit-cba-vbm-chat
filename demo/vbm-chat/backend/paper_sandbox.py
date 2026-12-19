@@ -889,7 +889,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
             "### Why Unverified Shortcuts Poison Context Windows\n\n"
             "When an LLM receives a plausible-looking lemma backed by `sorry` or a hallucinated step:\n\n"
             "$$\\text{Poison: } 1 = 0 \\;(\\text{via } \\texttt{sorry}) \\implies 2 = 5$$\n\n"
-            "A stateless model happily cites the shortcut (*\"By Lemma 1 above, QED\"*). In VBM v8, "
+            "A stateless model happily cites the shortcut (*\"By Lemma 1 above, QED\"*). In VBM, "
             "the parser/firewall rejects `sorry` before type-checking, the kernel rejects any downstream "
             "theorem referencing the blocked name, and only sound proofs such as $(m+1)(n+1) \\ne 0$ enter the DAG."
         ),
@@ -1049,7 +1049,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
             "$$2^{20}(x_0 + 1) = 1{,}048{,}576\\,(x_0 + 1) \\le x_{20} + 1$$\n\n"
             "Without persistent verified blocks, holding all 20 coupled steps valid inside a single "
             "generation collapses exponentially: even at **95%** accuracy per step, $0.95^{20} \\approx 35.8\\%$. "
-            "With VBM v8, each step checks locally in tens of ms across **19 cross-model handoffs**, and "
+            "With VBM, each step checks locally in tens of ms across **19 cross-model handoffs**, and "
             "withdrawing `Horizon20_S10` retires **11** downstream blocks while keeping **9** intact."
         ),
         default_withdraw_const="Stored.Horizon20_S10",
@@ -1062,7 +1062,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
         title="100-Step Cumulative Proof Pipeline",
         subtitle="99 cross-model handoffs in ~14 s — withdraw Step 50 to retire 51 blocks in milliseconds",
         description=(
-            "Stress-tests VBM v8 on a 100-block linear proof chain across Fable 5.2, Neon, and Astra 6.3 "
+            "Stress-tests VBM on a 100-block linear proof chain across Fable 5.2, Neon, and Astra 6.3 "
             "with 100 signed `.olean` artifacts and 99 cross-model edges. Withdraw mid-pipeline "
             "`Scale100_S050` to watch 51 dependent blocks cascade to `WITHDRAWN` while 49 survive."
         ),
@@ -1073,7 +1073,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
             "For any monotone transition $f : \\N \\to \\N$ with $f(i) + 1 \\le f(i+1)$:\n\n"
             "$$f(0) + 100 \\le f(100)$$\n\n"
             "Even at **95%** per-step reliability, a stateless single-pass chain survives with probability "
-            "$0.95^{100} \\approx 0.59\\%$. With VBM v8, every step is verified locally as an HMAC-signed "
+            "$0.95^{100} \\approx 0.59\\%$. With VBM, every step is verified locally as an HMAC-signed "
             "`.olean` block; the entire 100-block pipeline completes in ~**14 s** on Lean 4.36, and "
             "withdrawing `Scale100_S050` retires **51** blocks while preserving **49** in milliseconds."
         ),
@@ -1100,7 +1100,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
             "distance $d_{\\text{obs}}(t)$, and speed $v(t) \\le v_{\\max}(t)$:\n\n"
             "$$\\begin{aligned} d_{\\text{brake}}(t) + b(t) &\\le d_{\\text{obs}}(t) \\\\ 2 v_{\\max}(t) &< d_{\\text{brake}}(t) \\implies 0 < d_{\\text{obs}}(t) \\end{aligned}$$\n\n"
             "When an engineer changes one braking assumption, a stateless LLM re-reads the entire spec and guesses "
-            "what broke. VBM v8 withdraws only the edited block and re-verifies the exact downstream cone in milliseconds "
+            "what broke. VBM withdraws only the edited block and re-verifies the exact downstream cone in milliseconds "
             "while leaving `Spec_TelemetryChecksum` certified."
         ),
         default_withdraw_const="Stored.Spec_BrakeMargin",

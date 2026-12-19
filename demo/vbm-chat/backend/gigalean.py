@@ -219,6 +219,16 @@ class GigaLeanBridge:
         """Last snapshot id seen on any response (no network call)."""
         return self._last_snapshot
 
+    @property
+    def corpus_decl_label(self) -> str:
+        """Dynamic declaration-count label from the latest fetched stats."""
+        s = self._stats
+        if s is not None and s.decl_count >= 1_000_000:
+            return f"{s.decl_count / 1e6:.1f}M declarations"
+        if s is not None and s.decl_count > 0:
+            return f"{s.decl_count:,} declarations"
+        return "live corpus"
+
     async def close(self) -> None:
         if self._owns_client:
             await self._client.aclose()
@@ -478,3 +488,85 @@ class GigaLeanBridge:
             transitive_status=_str(audit.get("transitive_status")) or "unknown",
             elapsed_ms=elapsed,
         )
+
+    # ------------------------------------------------- explicit opt-in publishing
+    async def submit_proof(
+        self,
+        *,
+        title: str,
+        author: str,
+        lean_code: str,
+        affiliation: str = "",
+        domain: str = "formalized-papers-general",
+        notes: str = "",
+        license_name: str = "MIT",
+        lean_toolchain: str = "leanprover/lean4:v4.36.0",
+    ) -> dict[str, Any]:
+        """Explicitly submit a verified Lean 4 bundle to GigaLean's intake queue."""
+        if self.offline:
+            raise GigaLeanOffline("GigaLean publishing is disabled (VBM_OFFLINE=1)")
+        payload = {
+            "kind": "proof_snippet",
+            "title": title,
+            "author": author,
+            "affiliation": affiliation,
+            "domain": domain,
+            "proof_assistant": "lean4",
+            "lean_toolchain": lean_toolchain,
+            "lean_code": lean_code,
+            "license": license_name,
+            "notes": notes,
+        }
+        try:
+            resp = await self._client.post(self._url("/api/v1/submissions"), json=payload)
+        except httpx.HTTPError as exc:
+            raise GigaLeanBridgeError(f"GigaLean submission failed: {type(exc).__name__}") from exc
+        if resp.status_code not in (200, 201):
+            detail = ""
+            try:
+                body = resp.json()
+                errs = body.get("errors") or body.get("error") or ""
+                detail = "; ".join(str(x) for x in errs) if isinstance(errs, list) else str(errs)
+            except ValueError:
+                detail = resp.text[:200]
+            raise GigaLeanBridgeError(f"GigaLean HTTP {resp.status_code}: {detail[:240]}")
+        data = resp.json()
+        if not isinstance(data, Mapping):
+            raise GigaLeanBridgeError("GigaLean submission returned unexpected payload")
+        return dict(data)
+
+    async def register_vbm_block(
+        self,
+        *,
+        statement_title: str,
+        lean_statement: str,
+        dependencies: list[dict[str, Any]],
+        block_id: str = "",
+        gigalean_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Explicitly register a Layer 3 VBM block (requires X-GigaLean-Key when write auth is enabled)."""
+        if self.offline:
+            raise GigaLeanOffline("GigaLean publishing is disabled (VBM_OFFLINE=1)")
+        payload: dict[str, Any] = {
+            "statement_title": statement_title,
+            "lean_statement": lean_statement,
+            "verification_tier": "T0",
+            "dependencies": dependencies,
+        }
+        if block_id:
+            payload["block_id"] = block_id
+        headers: dict[str, str] = {}
+        if gigalean_key:
+            headers["X-GigaLean-Key"] = gigalean_key
+        try:
+            resp = await self._client.post(
+                self._url("/api/v1/vbm/blocks"), json=payload, headers=headers
+            )
+        except httpx.HTTPError as exc:
+            raise GigaLeanBridgeError(f"GigaLean VBM register failed: {type(exc).__name__}") from exc
+        if resp.status_code not in (200, 201):
+            raise GigaLeanBridgeError(f"GigaLean VBM register HTTP {resp.status_code}")
+        data = resp.json()
+        if not isinstance(data, Mapping):
+            raise GigaLeanBridgeError("GigaLean VBM register returned unexpected payload")
+        return dict(data)

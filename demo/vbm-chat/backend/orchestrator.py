@@ -395,7 +395,8 @@ class ChatOrchestrator:
         # 1) retrieval: start the literal-text search immediately, plan concurrently.
         query = keyword_query((raw_code and declared_ident(raw_code)) or req.message)
         search_started = time.perf_counter()
-        await self._step(t, "gigalean", "Searching GigaLean (131M+ declarations)")
+        gl_label = f"Searching GigaLean ({getattr(self.gigalean, 'corpus_decl_label', 'live corpus')})"
+        await self._step(t, "gigalean", gl_label)
         first = asyncio.ensure_future(
             self.gigalean.search(query, mode="hybrid", verified_only=req.verified_only, limit=10)
         )
@@ -414,7 +415,7 @@ class ChatOrchestrator:
              "elapsed_ms": search_ms, "server_db_ms": db_ms},
         )
         await self._step(
-            t, "gigalean", "Searching GigaLean (131M+ declarations)",
+            t, "gigalean", gl_label,
             f"{len(hits)} hits, {len(papers)} papers" + (f" (snapshot {snapshot})" if snapshot else "")
             if not err else f"unavailable: {_clip(err, 160)}",
             "done" if not err else "warn", search_started,

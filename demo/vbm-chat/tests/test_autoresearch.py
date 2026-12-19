@@ -336,7 +336,7 @@ def test_live_mode_refresh_outside_review_and_effective_work(tmp_path: Path):
 def test_validation_and_unconfigured_live_errors(tmp_path: Path):
     app = create_app(_make_settings(tmp_path), _FakeVerifier(), _FakeGigaLean(), _FakeAutopilotLlm(configured=False))
     with TestClient(app) as client:
-        bad_team = client.post("/api/autopilot/stream", json={"challenge_id": "henon-radius", "team_count": 9})
+        bad_team = client.post("/api/autopilot/stream", json={"challenge_id": "henon-radius", "team_count": 11})
         assert bad_team.status_code == 422
 
         custom_demo = _parse_sse(
@@ -349,3 +349,151 @@ def test_validation_and_unconfigured_live_errors(tmp_path: Path):
         )
         assert no_llm[0][0] == "error"
         assert "Zero-Key Kernel Demo" in no_llm[0][1]["message"]
+
+
+def test_custom_team_and_round_counts(tmp_path: Path):
+    app = create_app(_make_settings(tmp_path), _FakeVerifier(), _FakeGigaLean(), _FakeAutopilotLlm(configured=False))
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/autopilot/stream",
+            json={
+                "challenge_id": "henon-radius",
+                "mode": "kernel_demo",
+                "team_count": 5,
+                "max_rounds": 16,
+                "include_solo_baseline": True,
+            },
+        )
+        assert resp.status_code == 200
+        events = _parse_sse(resp.text)
+        done = next(p for n, p in events if n == "autopilot.done")
+        assert len(done["teams"]) == 6
+        assert all(t["solved"] for t in done["teams"] if not t["is_solo"])
+
+
+class _StreamingAutopilotLlm(_FakeAutopilotLlm):
+    async def stream_text(
+        self, model: ModelId, system_prompt: str, messages: Sequence[Any], *,
+        api_keys: Any = None, model_override: str | None = None, max_tokens: int = 2000,
+        on_usage: Any = None,
+    ):
+        user_prompt = messages[-1].content if hasattr(messages[-1], "content") else str(messages[-1]["content"])
+        if "educator explaining a kernel-verified proof" in system_prompt:
+            yield "## Plain-English Intuition & Big Picture\n\n"
+            yield "Triangle inequality isolates $x^2$, yielding **$R^* = 6$**.\n"
+            if on_usage:
+                on_usage(LlmUsage(input_tokens=400, output_tokens=30, model_name=model.value, elapsed_ms=5.0))
+            return
+        data, usage = await self.complete_json(model, system_prompt, user_prompt, api_keys=api_keys, model_override=model_override, max_tokens=max_tokens)
+        raw = json.dumps(data)
+        mid = len(raw) // 2
+        yield raw[:mid]
+        yield raw[mid:]
+        if on_usage:
+            on_usage(usage)
+
+
+def test_continue_steer_activity_and_explain(tmp_path: Path):
+    llm = _StreamingAutopilotLlm(configured=True)
+    app = create_app(_make_settings(tmp_path), _FakeVerifier(), _FakeGigaLean(), llm)
+    with TestClient(app) as client:
+        # 1) Start a live run capped at 2 rounds so it exhausts before solving
+        r1 = client.post(
+            "/api/autopilot/stream",
+            json={
+                "challenge_id": "henon-radius",
+                "mode": "live",
+                "team_count": 1,
+                "max_rounds": 2,
+                "models": ["fable"],
+                "include_solo_baseline": False,
+            },
+        )
+        assert r1.status_code == 200
+        ev1 = _parse_sse(r1.text)
+        activities = [p for n, p in ev1 if n == "autopilot.activity"]
+        phases = {a["phase"] for a in activities}
+        assert {"gigalean_search", "llm_generating", "lean_verifying"}.issubset(phases)
+
+        done1 = next(p for n, p in ev1 if n == "autopilot.done")
+        run_id = done1["run_id"]
+        t1_before = done1["teams"][0]
+        assert t1_before["solved"] is False
+        orig_session = t1_before["session_id"]
+        w_before = t1_before["effective_work_w"]
+
+        # 2) Continue the exact same session with user steering, refresh, and bridge subgoal
+        r2 = client.post(
+            "/api/autopilot/continue",
+            json={
+                "run_id": run_id,
+                "extra_rounds": 4,
+                "extra_work_tokens": 24000,
+                "steering_note": "Factor out quadratic core before omega",
+                "force_refresh": True,
+                "add_subgoal_title": "User bridge",
+                "add_subgoal_statement": "7 <= n -> 5 * n + 12 < n * n",
+            },
+        )
+        assert r2.status_code == 200
+        ev2 = _parse_sse(r2.text)
+        ev2_names = [n for n, _ in ev2]
+        assert "autopilot.resumed" in ev2_names
+        actions2 = [p["action"] for n, p in ev2 if n == "autopilot.event"]
+        assert "steer" in actions2
+        assert "refresh" in actions2
+        assert "solved" in actions2
+
+        done2 = next(p for n, p in ev2 if n == "autopilot.done")
+        t1_after = done2["teams"][0]
+        assert t1_after["session_id"] == orig_session
+        assert t1_after["solved"] is True
+        assert t1_after["best_metric"] == 6.0
+        assert t1_after["effective_work_w"] > w_before
+        assert any("Factor out quadratic core before omega" in u for _, u in llm.prompts)
+
+        # 3) Live LLM Explain
+        rexp = client.post(
+            "/api/autopilot/explain",
+            json={"run_id": run_id, "session_id": orig_session, "team_id": "t1", "model": "fable"},
+        )
+        assert rexp.status_code == 200
+        ex_ev = _parse_sse(rexp.text)
+        ex_done = next(p for n, p in ex_ev if n == "explain.done")
+        assert ex_done["source"] == "llm"
+        assert "Plain-English Intuition" in ex_done["text"]
+
+    # 4) Zero-key deterministic Explain fallback
+    app_nokey = create_app(_make_settings(tmp_path / "nk"), _FakeVerifier(), _FakeGigaLean(), _FakeAutopilotLlm(configured=False))
+    with TestClient(app_nokey) as client:
+        rd = client.post(
+            "/api/autopilot/stream",
+            json={"challenge_id": "henon-radius", "mode": "kernel_demo", "team_count": 1, "include_solo_baseline": False},
+        )
+        ddone = next(p for n, p in _parse_sse(rd.text) if n == "autopilot.done")
+        sid = ddone["teams"][0]["session_id"]
+        re_det = client.post("/api/autopilot/explain", json={"run_id": ddone["run_id"], "session_id": sid, "team_id": "t1"})
+        assert re_det.status_code == 200
+        det_done = next(p for n, p in _parse_sse(re_det.text) if n == "explain.done")
+        assert det_done["source"] == "deterministic"
+        assert "Stored.Henon_EscapeR6" in det_done["text"]
+        assert det_done["scope_sha256"]
+
+
+def test_build_topological_lean_bundle_orders_deps():
+    from backend.autoresearch import build_topological_lean_bundle
+    from backend.models import BlockNode, DagSnapshot
+
+    child = BlockNode(
+        block_id="b2", const_name="Stored.Child", mod_name="Stored.B_2",
+        slot=2, status="active", direct_dep_ids=["b1"], direct_dep_names=["Stored.Parent"],
+        lean_code="theorem Stored.Child : True := Stored.Parent", olean_sha256="2" * 64,
+    )
+    parent = BlockNode(
+        block_id="b1", const_name="Stored.Parent", mod_name="Stored.B_1",
+        slot=1, status="active", lean_code="theorem Stored.Parent : True := trivial", olean_sha256="1" * 64,
+    )
+    dag = DagSnapshot(session_id="sess_topo1", scope_sha256="abc123", active_count=2, nodes=[child, parent])
+    bundle = build_topological_lean_bundle(dag, title="Topo Test")
+    assert bundle.index("theorem Stored.Parent") < bundle.index("theorem Stored.Child")
+    assert "abc123" in bundle

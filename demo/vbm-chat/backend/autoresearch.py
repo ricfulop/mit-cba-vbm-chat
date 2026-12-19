@@ -1,7 +1,7 @@
 """Self-Driving VBM Autoresearch Engine.
 
-Unites VBM v8 isolated kernel-verified ``.olean`` DAG stores + Lean 4.36 + GigaLean
-131.4M retrieval with Nonlinearity's Scaling Laws for Autoresearch Agents:
+Unites VBM isolated kernel-verified ``.olean`` DAG stores + Lean 4.36 + live GigaLean
+retrieval with Nonlinearity's Scaling Laws for Autoresearch Agents:
   - Law 1 (Depth): meter effective work ``W`` (newly generated tokens only).
   - Law 2 (Reach): diagnose ``SESSION`` / ``IDEA`` / ``EXECUTION`` stalls and apply
     Clean Refresh, Outside Whole-DAG Review (+ VBM withdrawal), or Escalation.
@@ -12,7 +12,8 @@ Unites VBM v8 isolated kernel-verified ``.olean`` DAG stores + Lean 4.36 + GigaL
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
@@ -22,10 +23,12 @@ import uuid
 
 from .config import Settings
 from .gigalean import GigaLeanBridgeError
-from .llm import ApiKeys, LlmError, ProviderNotConfiguredError
+from .llm import ApiKeys, LlmError, LlmUsage, ProviderNotConfiguredError, extract_json_object
 from .models import (
     AutopilotChallenge,
+    AutopilotContinueRequest,
     AutopilotEventLog,
+    AutopilotExplainRequest,
     AutopilotMode,
     AutopilotStartRequest,
     AutopilotStatus,
@@ -33,7 +36,9 @@ from .models import (
     AutopilotTeamSummary,
     AutopilotWorkPoint,
     BlockNode,
+    DagSnapshot,
     GigaLeanHit,
+    HistoryMessage,
     LeverAction,
     ModelId,
     StallFloor,
@@ -88,6 +93,88 @@ _REVIEW_SYSTEM_PROMPT = (
     '{"diagnosis": "...", "new_basin": "...", "withdraw_consts": ["Stored...."], '
     '"new_subgoals": [{"id": "b1", "title": "...", "statement": "...", "depends_on": []}]}'
 )
+
+_EXPLAIN_SYSTEM_PROMPT = """\
+You are a lucid mathematics and formal-verification educator explaining a kernel-verified proof \
+produced by a Self-Driving VBM Autoresearch run.
+Write crisp Markdown with LaTeX ($...$ inline, $$...$$ display, multi-line derivations inside \
+$$\\begin{aligned} ... \\end{aligned}$$). Never put LaTeX inside code fences.
+
+Structure your explanation into exactly four sections:
+1. ## Plain-English Intuition & Big Picture
+2. ## Step-by-Step Mathematical Proof Walkthrough (cover every active `Stored.*` block in topological order and explain how each lemma enables the next)
+3. ## How Self-Driving Found It (summarize stalls, clean refreshes, outside reviews, VBM withdrawals, escalations, and cross-model relays)
+4. ## Formal Verification Receipt (list active block count, `scope_sha256`, axioms, and Lean 4.36 check status)
+
+Do not invent block names, axioms, or theorems that are not in the prompt."""
+
+MAX_CACHED_RUNS = 32
+
+
+def _topo_sort_active_blocks(dag: DagSnapshot) -> list[BlockNode]:
+    """Sort active DAG blocks topologically so dependencies precede dependents."""
+    active = [n for n in dag.nodes if n.status == "active"]
+    by_id = {n.block_id: n for n in active}
+    indeg: dict[str, int] = {n.block_id: 0 for n in active}
+    children: dict[str, list[str]] = {n.block_id: [] for n in active}
+    for n in active:
+        for dep_id in n.direct_dep_ids:
+            if dep_id in by_id:
+                children[dep_id].append(n.block_id)
+                indeg[n.block_id] += 1
+    ready = sorted((n.block_id for n in active if indeg[n.block_id] == 0), key=lambda bid: (by_id[bid].slot, bid))
+    ordered: list[BlockNode] = []
+    seen: set[str] = set()
+    while ready:
+        cur = ready.pop(0)
+        if cur in seen:
+            continue
+        seen.add(cur)
+        ordered.append(by_id[cur])
+        for cid in children[cur]:
+            indeg[cid] -= 1
+            if indeg[cid] == 0:
+                ready.append(cid)
+                ready.sort(key=lambda bid: (by_id[bid].slot, bid))
+    for n in sorted(active, key=lambda x: (x.slot, x.block_id)):
+        if n.block_id not in seen:
+            ordered.append(n)
+    return ordered
+
+
+def build_topological_lean_bundle(
+    dag: DagSnapshot, *, title: str = "Verified Proof Library", problem: str = "",
+) -> str:
+    """Emit a single self-contained Lean 4.36 file with active blocks in topological order."""
+    ordered = _topo_sort_active_blocks(dag)
+    axioms = sorted({ax for n in ordered for ax in n.axioms})
+    lines = [
+        "/-!",
+        f"# {title}",
+        "",
+        f"- Session: `{dag.session_id}`",
+        f"- Active T0 blocks: {len(ordered)} (withdrawn: {dag.withdrawn_count})",
+        f"- Scope SHA-256: `{dag.scope_sha256 or 'n/a'}`",
+        f"- Axioms used: {', '.join(axioms) if axioms else 'none (pure kernel)'}",
+    ]
+    if problem.strip():
+        lines.extend(["", problem.strip()])
+    lines.extend(["-/", ""])
+    for idx, node in enumerate(ordered, 1):
+        deps = ", ".join(node.direct_dep_names) if node.direct_dep_names else "none"
+        sha = node.olean_sha256[:12] if node.olean_sha256 else "n/a"
+        kms = f"{node.kernel_ms:.1f} ms" if node.kernel_ms is not None else "n/a"
+        lines.append(
+            f"-- Block {idx}: {node.const_name} | model: {node.proved_by_model or 'kernel'} "
+            f"| deps: {deps} | olean: {sha} | kernel: {kms}"
+        )
+        code = (node.lean_code or "").strip()
+        if code:
+            lines.append(code)
+        elif node.statement:
+            lines.append(f"-- {node.statement}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
 
 
 # ------------------------------------------------------------------ bound extractors
@@ -805,8 +892,25 @@ class _TeamState:
     last_stall_floor: StallFloor = StallFloor.NONE
     dead_ends: list[str] = field(default_factory=list)
     scratchpad: list[str] = field(default_factory=list)
+    steering_notes: list[str] = field(default_factory=list)
     model_by_const: dict[str, str] = field(default_factory=dict)
     verified_count: int = 0
+
+
+@dataclass
+class _RunState:
+    run_id: str
+    challenge: AutopilotChallenge
+    mode: AutopilotMode
+    last_req: AutopilotStartRequest
+    mathlib: bool
+    base_import: str
+    gl_hits: list[GigaLeanHit]
+    teams: list[_TeamState]
+    seq_counter: int = 0
+    elapsed_offset_ms: float = 0.0
+    events: list[AutopilotEventLog] = field(default_factory=list)
+    work_points: list[AutopilotWorkPoint] = field(default_factory=list)
 
 
 def _team_summary(ts: _TeamState) -> AutopilotTeamSummary:
@@ -872,6 +976,75 @@ class AutopilotEngine:
         self.stores = stores
         self.lean_state = lean_state or LeanState(ready=verifier is not None)
         self._env_cache: tuple[float, bool, str] | None = None
+        self._runs: OrderedDict[str, _RunState] = OrderedDict()
+
+    def _store_run(self, run: _RunState) -> None:
+        self._runs[run.run_id] = run
+        self._runs.move_to_end(run.run_id)
+        while len(self._runs) > MAX_CACHED_RUNS:
+            self._runs.popitem(last=False)
+
+    async def _complete_json_with_progress(
+        self,
+        model: ModelId,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        api_keys: ApiKeys,
+        model_override: str | None,
+        max_tokens: int,
+        on_progress: Callable[[int, float, str], Awaitable[None]] | None = None,
+    ) -> tuple[dict[str, Any], LlmUsage]:
+        """Prefer ``stream_text`` so UI receives live token/wire progress; fall back to ``complete_json``."""
+        t0 = time.perf_counter()
+        stream_fn = getattr(self.llm, "stream_text", None)
+        if callable(stream_fn):
+            chunks: list[str] = []
+            chars = 0
+            last_emit = 0.0
+            usages: list[LlmUsage] = []
+            if on_progress is not None:
+                await on_progress(0, 0.0, "")
+            async for delta in stream_fn(
+                model,
+                system_prompt,
+                [HistoryMessage(role="user", content=user_prompt)],
+                api_keys=api_keys,
+                model_override=model_override,
+                max_tokens=max_tokens,
+                on_usage=usages.append,
+            ):
+                chunks.append(delta)
+                chars += len(delta)
+                now = time.monotonic()
+                if on_progress is not None and (last_emit == 0.0 or (now - last_emit) >= 0.45):
+                    last_emit = now
+                    tail = " ".join("".join(chunks)[-160:].split())
+                    await on_progress(chars, (time.perf_counter() - t0) * 1000.0, tail)
+            full_text = "".join(chunks)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            if on_progress is not None:
+                await on_progress(chars, elapsed_ms, " ".join(full_text[-160:].split()))
+            data = extract_json_object(full_text)
+            if usages:
+                usage = usages[-1]
+            else:
+                usage = LlmUsage(
+                    input_tokens=0,
+                    output_tokens=max(1, len(full_text) // 4),
+                    model_name=self.llm.resolve_model_name(model, model_override),
+                    elapsed_ms=elapsed_ms,
+                )
+            return data, usage
+        if on_progress is not None:
+            await on_progress(0, 0.0, "")
+        data, usage = await self.llm.complete_json(
+            model, system_prompt, user_prompt,
+            api_keys=api_keys, model_override=model_override, max_tokens=max_tokens,
+        )
+        if on_progress is not None:
+            await on_progress(len(str(data)), usage.elapsed_ms, "")
+        return data, usage
 
     async def _lean_env(self) -> tuple[bool, str]:
         now = time.monotonic()
@@ -952,6 +1125,7 @@ class AutopilotEngine:
         proved_by_model: str,
         base_import: str,
         emit_on_success: bool = True,
+        on_verify_start: Callable[[str, int], Awaitable[None]] | None = None,
     ) -> tuple[VerifyOutcome, BlockNode | None, list[str]]:
         assert self.verifier is not None
         code = strip_comments(raw_code).strip()
@@ -1002,6 +1176,8 @@ class AutopilotEngine:
             if mentioned else []
         )
         retired = await asyncio.to_thread(self.stores.retired_names, ts.session_id)
+        if on_verify_start is not None:
+            await on_verify_start(ident, len(refs))
         try:
             outcome = await self.verifier.verify_theorem_async(
                 ident,
@@ -1101,7 +1277,32 @@ class AutopilotEngine:
                 reviewer_model = ready[0]
 
         queue: asyncio.Queue[Any] = asyncio.Queue()
-        seq_counter = 0
+        run_state: _RunState | None = None
+
+        async def emit_activity(
+            ts: _TeamState | None,
+            *,
+            phase: str,
+            model: str = "",
+            detail: str = "",
+            chars_generated: int = 0,
+            elapsed_ms: float = 0.0,
+            preview: str = "",
+        ) -> None:
+            await queue.put((
+                "autopilot.activity",
+                {
+                    "team_id": ts.team_id if ts else "system",
+                    "team_label": ts.label if ts else "Orchestrator",
+                    "round": ts.rounds if ts else 0,
+                    "phase": phase,
+                    "model": model,
+                    "detail": detail,
+                    "chars_generated": chars_generated,
+                    "elapsed_ms": round(elapsed_ms, 1),
+                    "preview": preview[:200],
+                },
+            ))
 
         async def emit_event(
             ts: _TeamState,
@@ -1116,10 +1317,10 @@ class AutopilotEngine:
             metric_value: float | None = None,
             kernel_ms: float | None = None,
         ) -> None:
-            nonlocal seq_counter
-            seq_counter += 1
+            assert run_state is not None
+            run_state.seq_counter += 1
             ev = AutopilotEventLog(
-                seq=seq_counter,
+                seq=run_state.seq_counter,
                 team_id=ts.team_id,
                 team_label=ts.label,
                 round=ts.rounds,
@@ -1135,9 +1336,13 @@ class AutopilotEngine:
                 kernel_ms=kernel_ms,
                 elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
             )
+            run_state.events.append(ev)
+            if len(run_state.events) > 200:
+                run_state.events = run_state.events[-200:]
             await queue.put(("autopilot.event", ev.model_dump(mode="json")))
 
         async def emit_work_point(ts: _TeamState, kind: LeverAction) -> None:
+            assert run_state is not None
             total_sg = max(len(ts.frontier), 1)
             verified_sg = sum(1 for s in ts.frontier if s.status == SubgoalStatus.VERIFIED)
             metric = (
@@ -1156,6 +1361,9 @@ class AutopilotEngine:
                 event_kind=kind,
                 elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
             )
+            run_state.work_points.append(wp)
+            if len(run_state.work_points) > 400:
+                run_state.work_points = run_state.work_points[-400:]
             await queue.put(("autopilot.work_point", wp.model_dump(mode="json")))
 
         async def emit_team(ts: _TeamState) -> None:
@@ -1168,17 +1376,51 @@ class AutopilotEngine:
             "Alternative Bridge Basin B",
             "Direct Proof Basin C",
             "Minimal Lemma Basin D",
+            "Structural Rewrite Basin E",
+            "Bound-Tightening Basin F",
+            "Dual Estimate Basin G",
+            "Minimal-Axiom Basin H",
+            "Inductive Core Basin I",
+            "Invariant Sweep Basin J",
         ]
         seed_subgoals = [sg.model_copy(deep=True) for sg in challenge.seed_subgoals]
 
-        # Initial GigaLean grounding
+        # Initial GigaLean grounding (emit live activity before network call)
+        yield (
+            "autopilot.activity",
+            {
+                "team_id": "system",
+                "team_label": "Orchestrator",
+                "round": 0,
+                "phase": "gigalean_search",
+                "model": "GigaLean",
+                "detail": f"Searching {getattr(self.gigalean, 'corpus_decl_label', 'live corpus')}…",
+                "chars_generated": 0,
+                "elapsed_ms": 0.0,
+                "preview": "",
+            },
+        )
         gl_hits = await self._search_gigalean(keyword_query(problem), mode="hybrid", verified_only=req.verified_only)
 
         # Optional custom decomposition in live mode
         if req.mode == AutopilotMode.LIVE and challenge.id == "custom":
+            yield (
+                "autopilot.activity",
+                {
+                    "team_id": "system",
+                    "team_label": "Orchestrator",
+                    "round": 0,
+                    "phase": "decomposing",
+                    "model": _MODEL_DISPLAY.get(reviewer_model, reviewer_model.value),
+                    "detail": "Decomposing custom problem into Lean 4 subgoals & strategy basins…",
+                    "chars_generated": 0,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                    "preview": "",
+                },
+            )
             try:
                 override = req.model_overrides.get(reviewer_model.value)
-                data, usage = await self.llm.complete_json(
+                data, usage = await self._complete_json_with_progress(
                     reviewer_model,
                     _DECOMPOSE_SYSTEM_PROMPT,
                     (
@@ -1205,7 +1447,7 @@ class AutopilotEngine:
                     ]
                 raw_basins = data.get("basins")
                 if isinstance(raw_basins, list):
-                    for idx, b in enumerate(raw_basins[:4]):
+                    for idx, b in enumerate(raw_basins[:10]):
                         if isinstance(b, str) and b.strip():
                             basins[idx] = _clip(b.strip(), 80)
                 _ = usage
@@ -1261,6 +1503,18 @@ class AutopilotEngine:
                 )
             )
 
+        run_state = _RunState(
+            run_id=run_id,
+            challenge=challenge,
+            mode=req.mode,
+            last_req=req.model_copy(update={"models": active_models, "reviewer_model": reviewer_model}),
+            mathlib=mathlib,
+            base_import=base_import,
+            gl_hits=list(gl_hits),
+            teams=teams,
+        )
+        self._store_run(run_state)
+
         yield (
             "autopilot.start",
             {
@@ -1277,6 +1531,10 @@ class AutopilotEngine:
         cli_sem = asyncio.Semaphore(2) if (
             req.mode == AutopilotMode.LIVE and self._uses_local_cli(active_models, api_keys)
         ) else None
+        per_team_budget = max(
+            1000,
+            req.max_work_tokens // max(1, req.team_count + (1 if req.include_solo_baseline else 0)),
+        )
 
         async def _guard(coro: Any) -> None:
             try:
@@ -1293,7 +1551,10 @@ class AutopilotEngine:
                     if req.mode == AutopilotMode.KERNEL_DEMO
                     else self._run_live_team(
                         ts, challenge, req, api_keys, mathlib, base_import,
-                        reviewer_model, gl_hits, cli_sem, emit_event, emit_work_point, emit_team,
+                        reviewer_model, gl_hits, cli_sem,
+                        emit_event, emit_work_point, emit_team, emit_activity,
+                        round_limit=req.max_rounds,
+                        work_limit=per_team_budget,
                     )
                 )
             )
@@ -1314,13 +1575,15 @@ class AutopilotEngine:
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        run_state.elapsed_offset_ms = elapsed_ms
         # Pick winner
         winner = self._pick_winner(challenge, teams)
         yield (
             "autopilot.done",
             {
                 "run_id": run_id,
-                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "elapsed_ms": elapsed_ms,
                 "winner_team_id": winner.team_id if winner else None,
                 "winner_label": winner.label if winner else None,
                 "total_effective_work_w": sum(ts.effective_work_w for ts in teams),
@@ -1328,6 +1591,466 @@ class AutopilotEngine:
                 "total_verified_blocks": sum(ts.verified_count for ts in teams),
                 "teams": [_team_summary(ts).model_dump(mode="json") for ts in teams],
             },
+        )
+
+    async def stream_continue(
+        self, req: AutopilotContinueRequest, api_keys: ApiKeys,
+    ) -> AsyncIterator[Event]:
+        """Resume an existing run's isolated VBM ``.olean`` stores with more budget & user steering."""
+        run = self._runs.get(req.run_id)
+        if run is None:
+            yield ("error", {"message": "Run session expired or not found; start a new run."})
+            return
+        v_err = self._verifier_problem()
+        if v_err:
+            yield ("error", {"message": v_err})
+            return
+
+        candidate_models = list(req.models or run.last_req.models)
+        ready = self._ready_models(candidate_models, api_keys)
+        if not ready:
+            yield (
+                "error",
+                {
+                    "message": (
+                        "Continuing with additional autonomous rounds requires a configured LLM "
+                        "(login on local CLI with VBM_CHAT_ALLOW_LOCAL_CLI=1, or add an API key in Settings)."
+                    )
+                },
+            )
+            return
+        reviewer_model = req.reviewer_model or run.last_req.reviewer_model
+        if reviewer_model not in ready:
+            reviewer_model = ready[0]
+
+        merged_overrides = {**run.last_req.model_overrides, **req.model_overrides}
+        eff_req = run.last_req.model_copy(
+            update={
+                "models": ready,
+                "reviewer_model": reviewer_model,
+                "model_overrides": merged_overrides,
+                "mode": AutopilotMode.LIVE,
+            }
+        )
+        run.last_req = eff_req
+
+        # Pick target teams
+        if req.target_team_ids:
+            wanted = set(req.target_team_ids)
+            selected = [t for t in run.teams if t.team_id in wanted]
+        else:
+            selected = [t for t in run.teams if not t.solved]
+            if not selected:
+                selected = [t for t in run.teams if not t.is_solo] or list(run.teams)
+        if not selected:
+            yield ("error", {"message": "No teams available to continue."})
+            return
+
+        t0 = time.perf_counter()
+        base_elapsed = run.elapsed_offset_ms
+        queue: asyncio.Queue[Any] = asyncio.Queue()
+
+        async def emit_activity(
+            ts: _TeamState | None,
+            *,
+            phase: str,
+            model: str = "",
+            detail: str = "",
+            chars_generated: int = 0,
+            elapsed_ms: float = 0.0,
+            preview: str = "",
+        ) -> None:
+            await queue.put((
+                "autopilot.activity",
+                {
+                    "team_id": ts.team_id if ts else "system",
+                    "team_label": ts.label if ts else "Orchestrator",
+                    "round": ts.rounds if ts else 0,
+                    "phase": phase,
+                    "model": model,
+                    "detail": detail,
+                    "chars_generated": chars_generated,
+                    "elapsed_ms": round(elapsed_ms, 1),
+                    "preview": preview[:200],
+                },
+            ))
+
+        async def emit_event(
+            ts: _TeamState,
+            *,
+            action: LeverAction,
+            title: str,
+            detail: str = "",
+            model: str = "",
+            stall_floor: StallFloor = StallFloor.NONE,
+            const_name: str = "",
+            lean_code: str = "",
+            metric_value: float | None = None,
+            kernel_ms: float | None = None,
+        ) -> None:
+            run.seq_counter += 1
+            ev = AutopilotEventLog(
+                seq=run.seq_counter,
+                team_id=ts.team_id,
+                team_label=ts.label,
+                round=ts.rounds,
+                action=action,
+                stall_floor=stall_floor,
+                model=model,
+                title=title,
+                detail=detail,
+                const_name=const_name,
+                lean_code=lean_code,
+                metric_value=metric_value,
+                effective_work_w=ts.effective_work_w,
+                kernel_ms=kernel_ms,
+                elapsed_ms=round(base_elapsed + (time.perf_counter() - t0) * 1000.0, 1),
+            )
+            run.events.append(ev)
+            if len(run.events) > 200:
+                run.events = run.events[-200:]
+            await queue.put(("autopilot.event", ev.model_dump(mode="json")))
+
+        async def emit_work_point(ts: _TeamState, kind: LeverAction) -> None:
+            total_sg = max(len(ts.frontier), 1)
+            verified_sg = sum(1 for s in ts.frontier if s.status == SubgoalStatus.VERIFIED)
+            metric = (
+                ts.best_metric
+                if run.challenge.goal_kind == "bound_tighten"
+                else float(verified_sg)
+            )
+            wp = AutopilotWorkPoint(
+                team_id=ts.team_id,
+                round=ts.rounds,
+                effective_work_w=ts.effective_work_w,
+                input_tokens=ts.input_tokens,
+                verified_count=verified_sg if run.challenge.goal_kind == "proof_dag" else ts.verified_count,
+                total_subgoals=total_sg,
+                best_metric=metric,
+                event_kind=kind,
+                elapsed_ms=round(base_elapsed + (time.perf_counter() - t0) * 1000.0, 1),
+            )
+            run.work_points.append(wp)
+            if len(run.work_points) > 400:
+                run.work_points = run.work_points[-400:]
+            await queue.put(("autopilot.work_point", wp.model_dump(mode="json")))
+
+        async def emit_team(ts: _TeamState) -> None:
+            await queue.put(("autopilot.team", _team_summary(ts).model_dump(mode="json")))
+
+        note = req.steering_note.strip()
+        sg_title = req.add_subgoal_title.strip()
+        sg_stmt = req.add_subgoal_statement.strip()
+        per_team_extra_w = max(1000, req.extra_work_tokens // max(1, len(selected)))
+
+        for idx, ts in enumerate(selected):
+            if req.models and not ts.is_solo:
+                ts.model_ids = ready[idx % len(ready):] + ready[: idx % len(ready)]
+            elif req.models and ts.is_solo:
+                ts.model_ids = [ready[0]]
+            ts.status = AutopilotStatus.RUNNING
+            if sg_title or sg_stmt or note:
+                ts.solved = False
+            if note:
+                ts.steering_notes.append(note)
+                ts.steering_notes = ts.steering_notes[-6:]
+            if sg_title or sg_stmt:
+                uid = f"u{sum(1 for s in ts.frontier if s.id.startswith('u')) + 1}"
+                ts.frontier.append(
+                    AutopilotSubgoal(
+                        id=uid,
+                        title=_clip(sg_title or "User-directed bridge lemma", 120),
+                        statement=_clip(sg_stmt or sg_title, 500),
+                    )
+                )
+
+        yield (
+            "autopilot.resumed",
+            {
+                "run_id": run.run_id,
+                "extra_rounds": req.extra_rounds,
+                "extra_work_tokens": req.extra_work_tokens,
+                "steering_note": note,
+                "teams": [_team_summary(ts).model_dump(mode="json") for ts in run.teams],
+            },
+        )
+
+        # Emit initial steering/refresh events cleanly before spawning tasks
+        for ts in selected:
+            if note or sg_title or sg_stmt:
+                parts = []
+                if note:
+                    parts.append(note)
+                if sg_title or sg_stmt:
+                    parts.append(f"Added subgoal: {sg_title or sg_stmt}")
+                await emit_event(
+                    ts,
+                    action=LeverAction.STEER,
+                    model="User",
+                    title=f"Authorized +{req.extra_rounds} rounds (+{per_team_extra_w:,} W)",
+                    detail=" · ".join(parts),
+                )
+            if req.force_refresh and not ts.is_solo:
+                ts.scratchpad.clear()
+                ts.refreshes += 1
+                ts.last_stall_floor = StallFloor.SESSION
+                await emit_event(
+                    ts,
+                    action=LeverAction.REFRESH,
+                    stall_floor=StallFloor.SESSION,
+                    model="User",
+                    title="Forced Clean Context Refresh",
+                    detail="Cleared worn scratchpad while keeping all active Stored.* .olean blocks.",
+                )
+            await emit_team(ts)
+
+        cli_sem = asyncio.Semaphore(2) if self._uses_local_cli(ready, api_keys) else None
+
+        async def _guard(coro: Any) -> None:
+            try:
+                await coro
+            finally:
+                await queue.put(_DONE)
+
+        tasks = [
+            asyncio.create_task(
+                _guard(
+                    self._run_live_team(
+                        ts,
+                        run.challenge,
+                        eff_req,
+                        api_keys,
+                        run.mathlib,
+                        run.base_import,
+                        reviewer_model,
+                        run.gl_hits,
+                        cli_sem,
+                        emit_event,
+                        emit_work_point,
+                        emit_team,
+                        emit_activity,
+                        round_limit=ts.rounds + req.extra_rounds,
+                        work_limit=ts.effective_work_w + per_team_extra_w,
+                        initial_review=bool(req.force_outside_review and not ts.is_solo),
+                    )
+                )
+            )
+            for ts in selected
+        ]
+
+        finished = 0
+        try:
+            while finished < len(tasks):
+                item = await queue.get()
+                if item is _DONE:
+                    finished += 1
+                    continue
+                yield item
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        total_elapsed = round(base_elapsed + (time.perf_counter() - t0) * 1000.0, 1)
+        run.elapsed_offset_ms = total_elapsed
+        winner = self._pick_winner(run.challenge, run.teams)
+        yield (
+            "autopilot.done",
+            {
+                "run_id": run.run_id,
+                "elapsed_ms": total_elapsed,
+                "winner_team_id": winner.team_id if winner else None,
+                "winner_label": winner.label if winner else None,
+                "total_effective_work_w": sum(ts.effective_work_w for ts in run.teams),
+                "total_input_tokens": sum(ts.input_tokens for ts in run.teams),
+                "total_verified_blocks": sum(ts.verified_count for ts in run.teams),
+                "teams": [_team_summary(ts).model_dump(mode="json") for ts in run.teams],
+            },
+        )
+
+    async def stream_explain(
+        self, req: AutopilotExplainRequest, api_keys: ApiKeys,
+    ) -> AsyncIterator[Event]:
+        """Stream a start-to-finish KaTeX explanation of a team's verified DAG (LLM or zero-key fallback)."""
+        dag = await asyncio.to_thread(self.stores.get_dag, req.session_id)
+        if dag.active_count == 0 and dag.withdrawn_count == 0:
+            yield ("error", {"message": "No verified blocks exist in this session yet."})
+            return
+
+        run = self._runs.get(req.run_id) if req.run_id else None
+        team = (
+            next((t for t in run.teams if t.session_id == req.session_id or (req.team_id and t.team_id == req.team_id)), None)
+            if run is not None else None
+        )
+        ordered = _topo_sort_active_blocks(dag)
+        withdrawn = [n for n in dag.nodes if n.status != "active"]
+        problem = run.challenge.problem if run is not None else ""
+        challenge_id = run.challenge.id if run is not None else ""
+        title = run.challenge.title if run is not None else "Verified Proof DAG"
+
+        # Try live LLM streaming first when a model is configured
+        candidates = list(dict.fromkeys([req.model, ModelId.FABLE, ModelId.NEON, ModelId.ASTRA]))
+        ready = self._ready_models(candidates, api_keys)
+        if ready and callable(getattr(self.llm, "stream_text", None)):
+            chosen = ready[0]
+            block_summary = "\n\n".join(
+                f"Block {i}: `{b.const_name}` (by {b.proved_by_model or 'kernel'}, deps={b.direct_dep_names or ['none']}, "
+                f"kernel={f'{b.kernel_ms:.1f}ms' if b.kernel_ms is not None else 'n/a'}, olean={b.olean_sha256[:12]})\n"
+                f"Statement: {b.pretty_type or b.statement}\n"
+                f"```lean\n{(b.lean_code or '')[:1200]}\n```"
+                for i, b in enumerate(ordered, 1)
+            )
+            wd_summary = ", ".join(b.const_name for b in withdrawn) or "none"
+            run_stats = (
+                f"Team: {team.label} | Basin: {team.strategy_basin} | Rounds: {team.rounds} | "
+                f"Effective work W: {team.effective_work_w} tok | Refreshes: {team.refreshes} | "
+                f"Outside reviews: {team.outside_reviews} | Withdrawals: {team.withdrawals} | "
+                f"Cross-model relays: {team.cross_model_relays} | Best metric: {team.best_metric} | Solved: {team.solved}"
+                if team is not None else f"Session: {req.session_id}"
+            )
+            user_prompt = (
+                f"CHALLENGE: {title}\nPROBLEM: {problem or 'Derived from verified session blocks.'}\n"
+                f"RUN STATS: {run_stats}\n"
+                f"SCOPE SHA-256: {dag.scope_sha256}\n"
+                f"WITHDRAWN BLOCKS: {wd_summary}\n\n"
+                f"ACTIVE T0 VERIFIED BLOCKS (topological order):\n{block_summary}"
+            )
+            parts: list[str] = []
+            try:
+                async for chunk in self.llm.stream_text(
+                    chosen,
+                    _EXPLAIN_SYSTEM_PROMPT,
+                    [HistoryMessage(role="user", content=user_prompt)],
+                    api_keys=api_keys,
+                    model_override=req.model_override if chosen == req.model else None,
+                    max_tokens=2800,
+                ):
+                    parts.append(chunk)
+                    yield ("explain.delta", {"text": chunk})
+                full = "".join(parts)
+                if full.strip():
+                    yield (
+                        "explain.done",
+                        {
+                            "text": full,
+                            "source": "llm",
+                            "model": _MODEL_DISPLAY.get(chosen, chosen.value),
+                            "session_id": req.session_id,
+                            "scope_sha256": dag.scope_sha256,
+                            "active_count": dag.active_count,
+                        },
+                    )
+                    return
+            except (ProviderNotConfiguredError, LlmError):
+                pass  # fall through cleanly to deterministic explainer
+
+        md = self._build_deterministic_explanation(
+            title=title,
+            challenge_id=challenge_id,
+            problem=problem,
+            dag=dag,
+            ordered=ordered,
+            withdrawn=withdrawn,
+            team=team,
+        )
+        yield ("explain.delta", {"text": md})
+        yield (
+            "explain.done",
+            {
+                "text": md,
+                "source": "deterministic",
+                "model": "Kernel Walkthrough",
+                "session_id": req.session_id,
+                "scope_sha256": dag.scope_sha256,
+                "active_count": dag.active_count,
+            },
+        )
+
+    @staticmethod
+    def _build_deterministic_explanation(
+        *,
+        title: str,
+        challenge_id: str,
+        problem: str,
+        dag: DagSnapshot,
+        ordered: list[BlockNode],
+        withdrawn: list[BlockNode],
+        team: _TeamState | None,
+    ) -> str:
+        intuition_map = {
+            "henon-radius": (
+                "For the Hénon map $(x, y) \\mapsto (x^2 + c - b y, x)$ with $|b| \\le 4$, $|c| \\le 12$, "
+                "and $|y| \\le |x|$, the triangle inequality isolates the quadratic core:\n\n"
+                "$$\\begin{aligned} |x_1| = |x^2 + c - b y| &\\ge |x|^2 - |b||y| - |c| \\\\ "
+                "&\\ge |x|^2 - 4|x| - 12 \\end{aligned}$$\n\n"
+                "Escape $|x_1| > |x|$ holds whenever $|x|^2 > 5|x| + 12$. Checking integer thresholds gives "
+                "$7^2 = 49 > 5(7) + 12 = 47$, so **$R^* = 6$** ($|x| > 6$) is tight; at $x=6, b=4, c=-12$, "
+                "$x_1 = 36 - 12 - 24 = 0 \\not> 6$."
+            ),
+            "lyapunov-horizon": (
+                "For $V : \\mathbb{N} \\to \\mathbb{N}$ with $V(0) \\le 64$ and $2 V(k+1) \\le V(k)$, "
+                "unrolling two steps at a time gives $4 V(k+2) \\le V(k)$, which reaches $V(8) = 0$ but misses "
+                "the exact odd step. Induction yields the sharp geometric law:\n\n"
+                "$$2^n V(n) \\le V(0) \\le 64$$\n\n"
+                "At $n = 7$, $128 \\cdot V(7) \\le 64$ forces **$V(7) = 0$** over $\\mathbb{N}$, whereas "
+                "$n = 6$ allows $V(k) = 2^{6-k}$ with $V(6) = 1 > 0$."
+            ),
+            "nicomachus-tower": (
+                "Nicomachus's identity states that the sum of the first $n$ cubes equals the square of the "
+                "sum of the first $n$ integers. Clearing denominators avoids integer division completely:\n\n"
+                "$$\\begin{aligned} 2\\sum_{k=1}^n k &= n(n+1) \\\\ "
+                "4\\sum_{k=1}^n k^3 &= \\bigl(n(n+1)\\bigr)^2 = \\left(2\\sum_{k=1}^n k\\right)^2 \\end{aligned}$$\n\n"
+                "In the inductive step, factoring out $(k+1)^2$ reduces the algebra to $k^2 + 4(k+1) = (k+2)^2$."
+            ),
+        }
+        intuition = intuition_map.get(
+            challenge_id,
+            problem or "Each verified theorem below builds cumulatively on earlier kernel-checked `.olean` blocks.",
+        )
+
+        steps_md = []
+        for idx, b in enumerate(ordered, 1):
+            deps = ", ".join(f"`{d}`" for d in b.direct_dep_names) if b.direct_dep_names else "none (base lemma)"
+            stmt = (b.pretty_type or b.statement).replace("\n", " ")
+            kms = f"{b.kernel_ms:.1f} ms" if b.kernel_ms is not None else "n/a"
+            steps_md.append(
+                f"### {idx}. `{b.const_name}`\n"
+                f"- **Author model:** {b.proved_by_model or 'Lean 4.36'} · **Deps:** {deps} · **Kernel:** `{kms}` · **Receipt:** `{b.olean_sha256[:12]}`\n"
+                f"- **Formal type:** `{stmt[:320]}`"
+            )
+
+        if team is not None:
+            how_md = (
+                f"- **Team / Basin:** {team.label} — *{team.strategy_basin}*\n"
+                f"- **Progress:** {team.rounds} round(s), effective work `W = {team.effective_work_w:,}` generated tokens, "
+                f"prompt tokens `{team.input_tokens:,}`, best metric `{team.best_metric if team.best_metric is not None else 'n/a'}` "
+                f"({'solved' if team.solved else 'in progress'}).\n"
+                f"- **Scaling levers fired:** {team.refreshes} Clean Refresh(es), {team.outside_reviews} Outside Review(s), "
+                f"{team.withdrawals} VBM Withdrawal(s), {team.escalations} Escalation(s), {team.cross_model_relays} Cross-Model Relay(s).\n"
+                f"- **Withdrawn dead ends:** {', '.join(f'`{w.const_name}`' for w in withdrawn) or 'none'}."
+            )
+        else:
+            how_md = (
+                f"- **Active T0 blocks:** {len(ordered)} · **Withdrawn:** {len(withdrawn)} · "
+                f"**Withdrawn names:** {', '.join(f'`{w.const_name}`' for w in withdrawn) or 'none'}."
+            )
+
+        axioms = sorted({ax for n in ordered for ax in n.axioms})
+        receipt_md = (
+            f"- **Session:** `{dag.session_id}`\n"
+            f"- **Active T0 blocks:** {dag.active_count} (verified receipts: {dag.receipt_verified_count})\n"
+            f"- **Scope SHA-256:** `{dag.scope_sha256 or 'n/a'}`\n"
+            f"- **Axioms:** {', '.join(f'`{a}`' for a in axioms) if axioms else 'none (pure Lean 4.36 kernel)'}\n\n"
+            "_Note: generated deterministically from the kernel-verified DAG (no LLM key required). "
+            "Configure an LLM CLI/API key for a prose essay walkthrough._"
+        )
+
+        return (
+            f"## Plain-English Intuition & Big Picture\n\n{intuition}\n\n"
+            f"## Step-by-Step Mathematical Proof Walkthrough\n\n" + "\n\n".join(steps_md) + "\n\n"
+            f"## How Self-Driving Found It\n\n{how_md}\n\n"
+            f"## Formal Verification Receipt\n\n{receipt_md}"
         )
 
     @staticmethod
@@ -1594,24 +2317,38 @@ class AutopilotEngine:
         emit_event: Any,
         emit_work_point: Any,
         emit_team: Any,
+        emit_activity: Any,
+        *,
+        round_limit: int,
+        work_limit: int,
+        initial_review: bool = False,
     ) -> None:
         extractor = _BOUND_EXTRACTORS.get(challenge.id)
-        per_team_budget = max(1000, req.max_work_tokens // max(1, req.team_count + (1 if req.include_solo_baseline else 0)))
         consecutive_fails = 0
         refreshes_since_progress = 0
         force_model: ModelId | None = None
         hits = list(initial_hits)
 
-        await emit_event(
-            ts,
-            action=LeverAction.DECOMPOSE,
-            title=f"Started {ts.label} (Live LLM)",
-            detail=f"Basin: {ts.strategy_basin} · budget W ≤ {per_team_budget:,} tok",
-            model=_MODEL_DISPLAY.get(ts.model_ids[0], ts.model_ids[0].value),
-        )
-        await emit_team(ts)
+        if ts.rounds == 0:
+            await emit_event(
+                ts,
+                action=LeverAction.DECOMPOSE,
+                title=f"Started {ts.label} (Live LLM)",
+                detail=f"Basin: {ts.strategy_basin} · budget W ≤ {work_limit:,} tok",
+                model=_MODEL_DISPLAY.get(ts.model_ids[0], ts.model_ids[0].value),
+            )
+            await emit_team(ts)
 
-        while ts.rounds < req.max_rounds and ts.effective_work_w < per_team_budget and not ts.solved:
+        if initial_review and not ts.is_solo:
+            active_blocks = await asyncio.to_thread(self.stores.list_active_blocks, ts.session_id)
+            retired = await asyncio.to_thread(self.stores.retired_names, ts.session_id)
+            await self._run_outside_review(
+                ts, challenge, req, api_keys, reviewer_model, active_blocks, retired, hits,
+                cli_sem, emit_event, emit_work_point, emit_activity,
+            )
+            await emit_team(ts)
+
+        while ts.rounds < round_limit and ts.effective_work_w < work_limit and not ts.solved:
             ts.rounds += 1
             active_sg = self._next_subgoal(ts)
             if challenge.goal_kind == "proof_dag" and active_sg is None:
@@ -1627,17 +2364,30 @@ class AutopilotEngine:
             retired = await asyncio.to_thread(self.stores.retired_names, ts.session_id)
             prompt = self._build_attempt_prompt(challenge, ts, active_sg, active_blocks, retired, hits, mathlib)
 
+            async def _on_gen_progress(chars: int, elapsed_ms: float, preview: str) -> None:
+                await emit_activity(
+                    ts,
+                    phase="llm_generating",
+                    model=worker_label,
+                    detail=f"Round {ts.rounds} generating Lean 4 proof ({active_sg.title if active_sg else challenge.title})…",
+                    chars_generated=chars,
+                    elapsed_ms=elapsed_ms,
+                    preview=preview,
+                )
+
             try:
                 if cli_sem is not None:
                     async with cli_sem:
-                        data, usage = await self.llm.complete_json(
+                        data, usage = await self._complete_json_with_progress(
                             worker_model, _ATTEMPT_SYSTEM_PROMPT, prompt,
                             api_keys=api_keys, model_override=override, max_tokens=2600,
+                            on_progress=_on_gen_progress,
                         )
                 else:
-                    data, usage = await self.llm.complete_json(
+                    data, usage = await self._complete_json_with_progress(
                         worker_model, _ATTEMPT_SYSTEM_PROMPT, prompt,
                         api_keys=api_keys, model_override=override, max_tokens=2600,
+                        on_progress=_on_gen_progress,
                     )
             except (ProviderNotConfiguredError, LlmError) as exc:
                 msg = _clip(str(exc), 240)
@@ -1652,6 +2402,7 @@ class AutopilotEngine:
                 await emit_work_point(ts, LeverAction.REJECTED)
                 if consecutive_fails >= 3:
                     ts.status = AutopilotStatus.ERROR
+                    await emit_activity(ts, phase="idle", model=worker_label, detail="Stopped after repeated errors")
                     await emit_team(ts)
                     return
                 await emit_team(ts)
@@ -1665,6 +2416,14 @@ class AutopilotEngine:
             ident = str(data.get("ident") or (active_sg.target_ident if active_sg else "") or "Stored.Lemma")
             title = _clip(str(data.get("title") or (active_sg.title if active_sg else f"Round {ts.rounds} attempt")), 140)
             notes = _clip(str(data.get("notes") or ""), 280)
+
+            async def _on_verify(v_ident: str, ref_count: int) -> None:
+                await emit_activity(
+                    ts,
+                    phase="lean_verifying",
+                    model="Lean 4.36",
+                    detail=f"Checking {v_ident} ({ref_count} .olean dep(s))",
+                )
 
             if not lean_code:
                 consecutive_fails += 1
@@ -1686,6 +2445,7 @@ class AutopilotEngine:
                     proved_by_model=worker_label,
                     base_import=base_import,
                     emit_on_success=True,
+                    on_verify_start=_on_verify,
                 )
                 if outcome.ok and node is not None:
                     await asyncio.to_thread(self._sync_store_counts, self.stores, ts)
@@ -1756,6 +2516,7 @@ class AutopilotEngine:
                             const_name=node.const_name,
                             metric_value=ts.best_metric,
                         )
+                        await emit_activity(ts, phase="idle", model=worker_label, detail="Solved")
                         await emit_team(ts)
                         return
                     await emit_team(ts)
@@ -1809,7 +2570,7 @@ class AutopilotEngine:
                             hits = rev_hits
                         await self._run_outside_review(
                             ts, challenge, req, api_keys, reviewer_model, active_blocks, retired, hits,
-                            cli_sem, emit_event, emit_work_point,
+                            cli_sem, emit_event, emit_work_point, emit_activity,
                         )
                         consecutive_fails = 0
                         refreshes_since_progress = 0
@@ -1839,6 +2600,7 @@ class AutopilotEngine:
 
             await emit_team(ts)
 
+        await emit_activity(ts, phase="idle", detail="Budget reached" if not ts.solved else "Solved")
         if not ts.solved and ts.status == AutopilotStatus.RUNNING:
             ts.status = AutopilotStatus.BUDGET_EXHAUSTED
             await emit_team(ts)
@@ -1856,6 +2618,7 @@ class AutopilotEngine:
         cli_sem: asyncio.Semaphore | None,
         emit_event: Any,
         emit_work_point: Any,
+        emit_activity: Any = None,
     ) -> None:
         rev_label = _MODEL_DISPLAY.get(reviewer_model, reviewer_model.value)
         override = req.model_overrides.get(reviewer_model.value)
@@ -1865,28 +2628,48 @@ class AutopilotEngine:
         sg_lines = "\n".join(
             f"- [{s.status.value}] {s.id}: {s.title} — {s.statement[:140]}" for s in ts.frontier
         ) or "  (none)"
+        steering_txt = (
+            "\nUSER STEERING GUIDANCE:\n" + "\n".join(f"- {n}" for n in ts.steering_notes[-4:]) + "\n"
+            if ts.steering_notes else ""
+        )
         # Stateless outside review: zero worker_scratchpad included!
         review_prompt = (
             f"PROBLEM: {challenge.problem}\n"
             f"CURRENT BASIN: {ts.strategy_basin}\n"
-            f"BEST METRIC: {ts.best_metric} (target: {challenge.target_metric})\n\n"
+            f"BEST METRIC: {ts.best_metric} (target: {challenge.target_metric})\n"
+            f"{steering_txt}\n"
             f"ACTIVE VERIFIED BLOCKS:\n{block_lines}\n"
             f"RETIRED: {', '.join(retired[:20]) or '(none)'}\n\n"
             f"SUBGOAL FRONTIER:\n{sg_lines}\n\n"
             f"DEAD ENDS:\n" + ("\n".join(f"- {d}" for d in ts.dead_ends[-8:]) or "  (none)") + "\n\n"
             f"GIGALEAN HITS:\n" + ("\n".join(f"- {h.name} [{h.repo}]" for h in hits[:6]) or "  (none)")
         )
+
+        async def _on_rev_progress(chars: int, elapsed_ms: float, preview: str) -> None:
+            if emit_activity is not None:
+                await emit_activity(
+                    ts,
+                    phase="outside_reviewing",
+                    model=rev_label,
+                    detail="Stateless outside whole-DAG review…",
+                    chars_generated=chars,
+                    elapsed_ms=elapsed_ms,
+                    preview=preview,
+                )
+
         try:
             if cli_sem is not None:
                 async with cli_sem:
-                    data, usage = await self.llm.complete_json(
+                    data, usage = await self._complete_json_with_progress(
                         reviewer_model, _REVIEW_SYSTEM_PROMPT, review_prompt,
                         api_keys=api_keys, model_override=override, max_tokens=1200,
+                        on_progress=_on_rev_progress,
                     )
             else:
-                data, usage = await self.llm.complete_json(
+                data, usage = await self._complete_json_with_progress(
                     reviewer_model, _REVIEW_SYSTEM_PROMPT, review_prompt,
                     api_keys=api_keys, model_override=override, max_tokens=1200,
+                    on_progress=_on_rev_progress,
                 )
         except (ProviderNotConfiguredError, LlmError) as exc:
             await emit_event(
@@ -2003,10 +2786,15 @@ class AutopilotEngine:
             if active_sg is not None
             else f"GOAL: Improve {challenge.metric_label} (current best: {ts.best_metric}, target: {challenge.target_metric})."
         )
+        steering_txt = (
+            "\nUSER STEERING GUIDANCE:\n" + "\n".join(f"- {n}" for n in ts.steering_notes[-4:]) + "\n"
+            if ts.steering_notes else ""
+        )
         return (
             f"PROBLEM: {challenge.problem}\n"
             f"STRATEGY BASIN: {ts.strategy_basin}\n"
-            f"{goal_txt}\n\n"
+            f"{goal_txt}\n"
+            f"{steering_txt}\n"
             f"{_LEAN_RULES}\n{env}\n\n"
             f"ACTIVE VERIFIED BLOCKS (reusable by exact name):\n{blocks_txt}\n"
             f"RETIRED NAMES (forbidden): {', '.join(retired[:20]) or '(none)'}\n\n"

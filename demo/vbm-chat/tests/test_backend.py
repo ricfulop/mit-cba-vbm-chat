@@ -1534,3 +1534,110 @@ def test_local_bridge_script_endpoint_and_skip_left(env):
     assert "left.delta" not in ev_names and "left.done" not in ev_names
     assert last(ev, "right.done")["verified_count"] == 5
     assert ev_names[-1] == "turn.done"
+
+
+def test_gigalean_dynamic_label_and_publish_endpoint(tmp_path):
+    # Dynamic corpus_decl_label reflects latest stats (e.g. 149.7M)
+    def pub_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/stats":
+            return httpx.Response(200, json={"grand_total_formal_files": 6_935_666, "lean4_repositories": 2317})
+        if request.url.path == "/api/v1/typesearch/stats":
+            return httpx.Response(200, json={"decl_count": 149_674_375, "repo_count": 2314, "snapshot_id": "snap-149"})
+        if request.url.path == "/api/v1/submissions" and request.method == "POST":
+            body = json.loads(request.content)
+            assert body["kind"] == "proof_snippet"
+            assert "Stored.Pub_Add" in body["lean_code"]
+            return httpx.Response(
+                201,
+                json={
+                    "ok": True,
+                    "submission": {"submission_id": "sub-123", "status": "validated"},
+                    "formalization_yaml": "title: Test Publish\n",
+                },
+            )
+        if request.url.path == "/api/v1/vbm/blocks" and request.method == "POST":
+            if request.headers.get("x-gigalean-key") != "secret-gl-key":
+                return httpx.Response(401, json={"error": "unauthorized"})
+            return httpx.Response(201, json={"ok": True, "block_id": "vbm-ok", "t0_receipt": {"tier": "T0"}})
+        return httpx.Response(404)
+
+    settings = make_settings(tmp_path)
+    bridge = GigaLeanBridge(settings, client=httpx.AsyncClient(transport=httpx.MockTransport(pub_handler)))
+    assert bridge.corpus_decl_label == "live corpus"
+    asyncio.run(bridge.get_stats())
+    assert bridge.corpus_decl_label == "149.7M declarations"
+
+    app = create_app(settings, FakeVerifier(), bridge, FakeLlm())
+    with TestClient(app) as c:
+        # 422 on empty session with no T0 blocks
+        empty = c.post(
+            "/api/sessions/pub-empty-01/publish-gigalean",
+            json={"session_id": "pub-empty-01", "title": "Empty test", "author": "Tester"},
+        )
+        assert empty.status_code == 422
+
+        # Admit one verified block
+        vr = c.post(
+            "/api/claims/verify",
+            json={
+                "session_id": "pub-test-001",
+                "title": "Pub Add",
+                "const_name": "Stored.Pub_Add",
+                "lean_code": "theorem Stored.Pub_Add (n : Nat) : n + 0 = n := rfl",
+                "allow_repair": False,
+            },
+        )
+        assert vr.status_code == 200
+
+        # Publish with VBM registration but wrong/missing key -> submission succeeds with warning
+        r_warn = c.post(
+            "/api/sessions/pub-test-001/publish-gigalean",
+            json={
+                "session_id": "pub-test-001",
+                "title": "Test Publish",
+                "author": "Tester",
+                "register_vbm_block": True,
+            },
+        )
+        assert r_warn.status_code == 200
+        body_warn = r_warn.json()
+        assert body_warn["ok"] is True
+        assert body_warn["submission_id"] == "sub-123"
+        assert body_warn["published_blocks"] == 1
+        assert body_warn["warnings"]
+
+        # Publish with valid X-GigaLean-Key -> both succeed cleanly
+        r_ok = c.post(
+            "/api/sessions/pub-test-001/publish-gigalean",
+            json={
+                "session_id": "pub-test-001",
+                "title": "Test Publish",
+                "author": "Tester",
+                "register_vbm_block": True,
+            },
+            headers={"X-GigaLean-Key": "secret-gl-key"},
+        )
+        assert r_ok.status_code == 200
+        body_ok = r_ok.json()
+        assert body_ok["vbm_block_id"] == "vbm-ok"
+        assert not body_ok["warnings"]
+
+    # Offline mode rejects publish with 503
+    off_settings = dataclasses.replace(settings, data_dir=tmp_path / "off", gigalean_offline=True)
+    off_bridge = GigaLeanBridge(off_settings, client=httpx.AsyncClient(transport=httpx.MockTransport(pub_handler)))
+    off_app = create_app(off_settings, FakeVerifier(), off_bridge, FakeLlm())
+    with TestClient(off_app) as c:
+        c.post(
+            "/api/claims/verify",
+            json={
+                "session_id": "pub-off-0001",
+                "const_name": "Stored.Pub_Add",
+                "lean_code": "theorem Stored.Pub_Add (n : Nat) : n + 0 = n := rfl",
+                "allow_repair": False,
+            },
+        )
+        r_off = c.post(
+            "/api/sessions/pub-off-0001/publish-gigalean",
+            json={"session_id": "pub-off-0001", "title": "Offline Publish", "author": "Tester"},
+        )
+        assert r_off.status_code == 503
