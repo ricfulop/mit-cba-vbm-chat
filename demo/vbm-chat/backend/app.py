@@ -34,11 +34,13 @@ from .models import (
     StarterPrompt,
     VerifyClaimRequest,
     VerifyClaimResponse,
+    WhatIfRequest,
+    WhatIfResponse,
     WithdrawRequest,
     WithdrawResponse,
 )
 from .orchestrator import ChatOrchestrator, LeanState, VerifierProtocol
-from .paper_sandbox import list_scenarios, probe_retired_block, stream_sandbox_turn
+from .paper_sandbox import list_scenarios, probe_retired_block, run_what_if_surgery, stream_sandbox_turn
 from .prompts import STARTER_PROMPTS
 from .store_manager import SessionStoreManager
 
@@ -267,6 +269,8 @@ def create_app(
                 gigalean=gigalean,
                 stores=stores,
                 session_lock=orchestrator._session_locks[req.session_id],
+                llm=llm,
+                api_keys=_api_keys(request),
                 max_timeout_s=settings.lean_rpc_timeout_s,
             )
             nxt: asyncio.Future[Any] | None = None
@@ -315,6 +319,28 @@ def create_app(
             stores=stores,
             max_timeout_s=min(15.0, settings.lean_rpc_timeout_s),
         )
+
+    @app.post("/api/sessions/{session_id}/what-if", response_model=WhatIfResponse)
+    async def what_if(session_id: str, body: WhatIfRequest, request: Request) -> WhatIfResponse:
+        _rate_limit(request)
+        _check_session(session_id)
+        if body.session_id != session_id:
+            raise HTTPException(status_code=422, detail="session_id mismatch")
+        try:
+            return await run_what_if_surgery(
+                session_id,
+                body.const_name,
+                body.new_lean_code,
+                verifier=verifier,
+                lean_state=lean_state,
+                stores=stores,
+                session_lock=orchestrator._session_locks[session_id],
+                max_timeout_s=settings.lean_rpc_timeout_s,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     @app.get("/api/starters", response_model=list[StarterPrompt])
     async def starters() -> list[StarterPrompt]:

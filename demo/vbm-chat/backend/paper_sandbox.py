@@ -17,9 +17,11 @@ from typing import Any
 import uuid
 
 from .gigalean import GigaLeanBridgeError
+from .llm import LlmError, LlmUsage, ProviderNotConfiguredError
 from .models import (
     ClaimRecord,
     DagSnapshot,
+    HistoryMessage,
     ModelId,
     ProbeRetiredResponse,
     SandboxRunRequest,
@@ -27,10 +29,15 @@ from .models import (
     SandboxStepPreview,
     TrustLevel,
     VerifyOutcome,
+    WhatIfDependentResult,
+    WhatIfResponse,
 )
+from .orchestrator import rename_declared
+from .prompts import LEFT_SYSTEM_PROMPT
 from .store_manager import SessionStoreManager, extract_statement
 
 Event = tuple[str, dict[str, Any]]
+_DONE = object()
 
 _MODEL_DISPLAY = {
     ModelId.NEON: "Gemini 4 Neon",
@@ -65,6 +72,7 @@ class _ScenarioSpec:
     baseline_markdown: str
     default_withdraw_const: str
     steps: tuple[_StepSpec, ...]
+    race_prompt: str = ""
 
 
 # ----------------------------------------------------------------- Fig 1C: Henon
@@ -419,6 +427,123 @@ _BFT_EXACT_TWO_THIRDS = """theorem Stored.Bft_ExactTwoThirdsMargin (f q : Nat) (
     2 * (3 * f + 1) < 3 * q := by
   have hov := Stored.Bft_QuorumOverlap f q q hq hq
   have h3 : (3 * f + 1) + (f + 1) + (2 * f + 1) ≤ q + q + q := Nat.add_le_add hov hq
+  omega"""
+
+
+# ----------------------------------------- Killer App 1: Spec Change Impact
+_SPEC_BRAKE_MARGIN = """theorem Stored.Spec_BrakeMargin (d_brake buf d_obs : Nat)
+    (h : d_brake + buf ≤ d_obs) : d_brake ≤ d_obs := by
+  omega"""
+
+_SPEC_SPEED_ENVELOPE = """theorem Stored.Spec_SpeedEnvelope (v vmax : Nat)
+    (h : v ≤ vmax) : 2 * v ≤ 2 * vmax := by
+  omega"""
+
+_SPEC_SAFE_STOP_ONE_STEP = """theorem Stored.Spec_SafeStopOneStep (d_brake buf d_obs v vmax : Nat)
+    (hb : d_brake + buf ≤ d_obs) (hv : v ≤ vmax) (hlim : 2 * vmax < d_brake) :
+    d_brake ≤ d_obs ∧ 2 * v < d_obs := by
+  have hdm := Stored.Spec_BrakeMargin d_brake buf d_obs hb
+  have hve := Stored.Spec_SpeedEnvelope v vmax hv
+  exact ⟨hdm, Nat.lt_of_le_of_lt hve (Nat.lt_of_lt_of_le hlim hdm)⟩"""
+
+_SPEC_MULTI_STEP_BARRIER = """theorem Stored.Spec_MultiStepBarrier (d_brake buf d_obs v vmax : Nat → Nat)
+    (hb : ∀ t, d_brake t + buf t ≤ d_obs t)
+    (hv : ∀ t, v t ≤ vmax t)
+    (hlim : ∀ t, 2 * vmax t < d_brake t) (t : Nat) :
+    d_brake t ≤ d_obs t ∧ 2 * v t < d_obs t :=
+  Stored.Spec_SafeStopOneStep (d_brake t) (buf t) (d_obs t) (v t) (vmax t) (hb t) (hv t) (hlim t)"""
+
+_SPEC_COLLISION_FREE = """theorem Stored.Spec_CollisionFree (d_brake buf d_obs v vmax : Nat → Nat)
+    (hb : ∀ t, d_brake t + buf t ≤ d_obs t)
+    (hv : ∀ t, v t ≤ vmax t)
+    (hlim : ∀ t, 2 * vmax t < d_brake t) (t : Nat) :
+    0 < d_obs t := by
+  have hstep := Stored.Spec_MultiStepBarrier d_brake buf d_obs v vmax hb hv hlim t
+  exact Nat.lt_of_le_of_lt (Nat.zero_le (2 * v t)) hstep.2"""
+
+_SPEC_MISSION_CERTIFIED = """theorem Stored.Spec_MissionCertified (d_brake buf d_obs v vmax : Nat → Nat)
+    (hb : ∀ t, d_brake t + buf t ≤ d_obs t)
+    (hv : ∀ t, v t ≤ vmax t)
+    (hlim : ∀ t, 2 * vmax t < d_brake t) (t : Nat) :
+    0 < d_obs t ∧ 2 * v t ≤ 2 * vmax t :=
+  ⟨Stored.Spec_CollisionFree d_brake buf d_obs v vmax hb hv hlim t,
+   Stored.Spec_SpeedEnvelope (v t) (vmax t) (hv t)⟩"""
+
+_SPEC_TELEMETRY_CHECKSUM = """theorem Stored.Spec_TelemetryChecksum (hdr body crc : Nat) :
+    (hdr + body) + crc = hdr + (body + crc) :=
+  Nat.add_assoc hdr body crc"""
+
+# --------------------------------------------- Killer App 2: Swarm Model Lift
+_SWARM_SQUARE_STEP = """theorem Stored.Swarm_SquareStep (n : Nat) :
+    (n + 1) * (n + 1) = n * n + 2 * n + 1 := by
+  rw [Nat.add_mul, Nat.mul_add, Nat.mul_add]
+  omega"""
+
+_SWARM_SUM_ODDS_EQ_SQ = """theorem Stored.Swarm_SumOddsEqSq (n : Nat) :
+    Nat.rec (motive := fun _ => Nat) 0 (fun k acc => acc + (2 * k + 1)) n = n * n := by
+  induction n with
+  | zero => rfl
+  | succ k ih =>
+    change Nat.rec (motive := fun _ => Nat) 0 (fun j acc => acc + (2 * j + 1)) k + (2 * k + 1) = (k + 1) * (k + 1)
+    rw [ih, Stored.Swarm_SquareStep k]
+    omega"""
+
+_SWARM_CUBE_STEP = """theorem Stored.Swarm_CubeStep (n : Nat) :
+    (n + 1) * (n + 1) * (n + 1) = n * n * n + 3 * (n * n) + 3 * n + 1 := by
+  have hsq : (n + 1) * (n + 1) = n * n + 2 * n + 1 := by
+    rw [Nat.add_mul, Nat.mul_add, Nat.mul_add]; omega
+  rw [hsq, Nat.add_mul, Nat.add_mul, Nat.mul_add, Nat.mul_add, Nat.mul_add]
+  have h2 : 2 * n * n = 2 * (n * n) := Nat.mul_assoc 2 n n
+  omega"""
+
+_SWARM_DIFF_SQUARES = """theorem Stored.Swarm_DiffSquares (n : Nat) :
+    (n + 1) * (n + 1) - n * n = 2 * n + 1 := by
+  rw [Stored.Swarm_SquareStep n]
+  omega"""
+
+_SWARM_ODD_TELESCOPE = """theorem Stored.Swarm_OddTelescope (n : Nat) :
+    Nat.rec (motive := fun _ => Nat) 0 (fun k acc => acc + (2 * k + 1)) (n + 1) - n * n = 2 * n + 1 := by
+  rw [Stored.Swarm_SumOddsEqSq (n + 1), Stored.Swarm_DiffSquares n]"""
+
+_SWARM_FAST_HARVEST = """theorem Stored.Swarm_FastModelHarvest (n : Nat) :
+    Nat.rec (motive := fun _ => Nat) 0 (fun k acc => acc + (2 * k + 1)) n = n * n ∧
+    (n + 1) * (n + 1) * (n + 1) = n * n * n + 3 * (n * n) + 3 * n + 1 ∧
+    Nat.rec (motive := fun _ => Nat) 0 (fun k acc => acc + (2 * k + 1)) (n + 1) - n * n = 2 * n + 1 :=
+  ⟨Stored.Swarm_SumOddsEqSq n, Stored.Swarm_CubeStep n, Stored.Swarm_OddTelescope n⟩"""
+
+# --------------------------------------- Killer App 3: Risk Audit Certificate
+_RISK_INITIAL_MARGIN = """theorem Stored.Risk_InitialMargin (debt coll : Nat)
+    (hpos : 0 < debt) (hm : 3 * debt ≤ 2 * coll) : debt < coll := by
+  omega"""
+
+_RISK_HAIRCUT_BOUND = """theorem Stored.Risk_HaircutBound (debt coll stress : Nat)
+    (hm : 3 * debt ≤ 2 * coll) (hc : 4 * coll ≤ 5 * stress) : 6 * debt ≤ 5 * stress := by
+  omega"""
+
+_RISK_STRESS_SOLVENT = """theorem Stored.Risk_StressSolvent (debt coll stress : Nat)
+    (hpos : 0 < debt) (hm : 3 * debt ≤ 2 * coll) (hc : 4 * coll ≤ 5 * stress) :
+    debt < stress ∧ debt < coll := by
+  have hinit := Stored.Risk_InitialMargin debt coll hpos hm
+  have h6 := Stored.Risk_HaircutBound debt coll stress hm hc
+  clear hm hc
+  exact ⟨by omega, hinit⟩"""
+
+_RISK_PARTIAL_LIQ_SAFE = """theorem Stored.Risk_PartialLiqSafe (debt coll repay seize : Nat)
+    (hpos : 0 < debt) (hm : 3 * debt ≤ 2 * coll)
+    (hrep : repay ≤ debt) (hsz : seize ≤ coll) (hliq : 2 * seize ≤ 3 * repay) :
+    3 * (debt - repay) ≤ 2 * (coll - seize) ∧ debt < coll := by
+  have hinit := Stored.Risk_InitialMargin debt coll hpos hm
+  exact ⟨by omega, hinit⟩"""
+
+_RISK_CLEARINGHOUSE_SOLVENCY = """theorem Stored.Risk_ClearinghouseSolvency (debt coll stress repay seize : Nat)
+    (hpos : 0 < debt) (hm : 3 * debt ≤ 2 * coll) (hc : 4 * coll ≤ 5 * stress)
+    (hrep : repay ≤ debt) (hsz : seize ≤ coll) (hliq : 2 * seize ≤ 3 * repay) :
+    debt < stress ∧ 3 * (debt - repay) ≤ 2 * (coll - seize) :=
+  ⟨(Stored.Risk_StressSolvent debt coll stress hpos hm hc).1,
+   (Stored.Risk_PartialLiqSafe debt coll repay seize hpos hm hrep hsz hliq).1⟩"""
+
+_RISK_FEE_CAP_INDEPENDENT = """theorem Stored.Risk_FeeCapIndependent (notional fee : Nat)
+    (h : fee ≤ notional) : (notional - fee) + fee = notional := by
   omega"""
 
 
@@ -943,6 +1068,120 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
         default_withdraw_const="Stored.Scale100_S050",
         steps=_build_scale100_steps(),
     ),
+    _ScenarioSpec(
+        id="spec-change-impact",
+        figure="Killer App 1 · Spec",
+        title="Living Spec & Change-Impact Engine",
+        subtitle="7-block robotics safety spec — click What-If Edit in DAG to test assumption changes in ms",
+        description=(
+            "Models a living control-barrier safety specification across Fable 5.2, Neon, and Astra 6.3: "
+            "braking margin, speed envelope, one-step stop, multi-step barrier, collision-freedom, mission "
+            "certification, plus independent telemetry checksum. Open the Library DAG and click What-If Edit "
+            "on `Spec_BrakeMargin` to watch Lean re-check only the affected safety guarantees."
+        ),
+        gigalean_query="control barrier safety",
+        baseline_title="Paper Reference · Manual Spec Impact Audit",
+        baseline_markdown=(
+            "### Living Proof-Carrying Spec & Change-Impact\n\n"
+            "For an autonomous controller with braking distance $d_{\\text{brake}}(t)$, buffer $b(t)$, obstacle "
+            "distance $d_{\\text{obs}}(t)$, and speed $v(t) \\le v_{\\max}(t)$:\n\n"
+            "$$\\begin{aligned} d_{\\text{brake}}(t) + b(t) &\\le d_{\\text{obs}}(t) \\\\ 2 v_{\\max}(t) &< d_{\\text{brake}}(t) \\implies 0 < d_{\\text{obs}}(t) \\end{aligned}$$\n\n"
+            "When an engineer changes one braking assumption, a stateless LLM re-reads the entire spec and guesses "
+            "what broke. VBM v8 withdraws only the edited block and re-verifies the exact downstream cone in milliseconds "
+            "while leaving `Spec_TelemetryChecksum` certified."
+        ),
+        default_withdraw_const="Stored.Spec_BrakeMargin",
+        race_prompt=(
+            "Prove step by step in detail that for an autonomous controller where at every tick t, "
+            "d_brake(t) + buf(t) <= d_obs(t), v(t) <= vmax(t), and 2*vmax(t) < d_brake(t), the trajectory "
+            "is collision-free (0 < d_obs(t)) and satisfies 2*v(t) <= 2*vmax(t). Then analyze which exact "
+            "downstream guarantees break if the braking margin assumption is weakened, and which independent "
+            "properties like packet checksum associativity remain unaffected."
+        ),
+        steps=(
+            _StepSpec(1, "Stored.Spec_BrakeMargin", "Spec 1 · Braking margin", "Requires $d_{\\text{brake}} + b \\le d_{\\text{obs}} \\implies d_{\\text{brake}} \\le d_{\\text{obs}}$.", "Claude Fable 5.2", (), _SPEC_BRAKE_MARGIN),
+            _StepSpec(2, "Stored.Spec_SpeedEnvelope", "Spec 2 · Speed envelope", "Bounds $v \\le v_{\\max} \\implies 2v \\le 2v_{\\max}$.", "Gemini 4 Neon", (), _SPEC_SPEED_ENVELOPE),
+            _StepSpec(3, "Stored.Spec_SafeStopOneStep", "Spec 3 · One-step safe stop", "Joins `BrakeMargin` and `SpeedEnvelope` into $2v < d_{\\text{obs}}$.", "GPT-6.3-Astra", ("Stored.Spec_BrakeMargin", "Stored.Spec_SpeedEnvelope"), _SPEC_SAFE_STOP_ONE_STEP),
+            _StepSpec(4, "Stored.Spec_MultiStepBarrier", "Spec 4 · Multi-step barrier", "Lifts one-step stop to all discrete ticks $t \\in \\N$.", "Claude Fable 5.2", ("Stored.Spec_SafeStopOneStep",), _SPEC_MULTI_STEP_BARRIER),
+            _StepSpec(5, "Stored.Spec_CollisionFree", "Spec 5 · Collision freedom", "Proves $0 < d_{\\text{obs}}(t)$ for every tick $t$.", "Gemini 4 Neon", ("Stored.Spec_MultiStepBarrier",), _SPEC_COLLISION_FREE),
+            _StepSpec(6, "Stored.Spec_MissionCertified", "Spec 6 · Mission certificate", "Top-level certificate combining collision freedom and speed envelope.", "recipient", ("Stored.Spec_CollisionFree", "Stored.Spec_SpeedEnvelope"), _SPEC_MISSION_CERTIFIED),
+            _StepSpec(7, "Stored.Spec_TelemetryChecksum", "Independent · Telemetry framing", "Unrelated checksum associativity; survives braking surgery.", "GPT-6.3-Astra", (), _SPEC_TELEMETRY_CHECKSUM),
+        ),
+    ),
+    _ScenarioSpec(
+        id="swarm-lift",
+        figure="Killer App 2 · Swarm",
+        title="Multi-Model Swarm Harvest",
+        subtitle="3 models prove parallel algebraic branches; fast model harvests all 3 in ~1 ms",
+        description=(
+            "Demonstrates the Fig. 4B multi-model lift workflow: Fable 5.2, Neon, and Astra 6.3 build "
+            "three parallel algebraic branches (square identity, sum of odd numbers, cube expansion, "
+            "telescoping difference), and the recipient model harvests all three in one kernel-checked step."
+        ),
+        gigalean_query="sum of odd numbers",
+        baseline_title="Paper Reference · Fig. 4B Weak-Model Lift",
+        baseline_markdown=(
+            "### Multi-Model Swarm Lift\n\n"
+            "Across the benchmark's 25 theorems, a fast model improved from **0/25** unaided to **14/25** "
+            "when given another model's verified blocks — beating unaided Astra (**10/25**):\n\n"
+            "$$\\begin{aligned} \\sum_{k=0}^{n-1} (2k + 1) &= n^2 \\\\ (n+1)^3 &= n^3 + 3n^2 + 3n + 1 \\\\ \\sum_{k=0}^{n} (2k + 1) - n^2 &= 2n + 1 \\end{aligned}$$\n\n"
+            "Enable **Race live LLM on left pane** above to watch the right pane harvest all 6 verified "
+            "blocks across 3 models while the stateless LLM is still typing."
+        ),
+        default_withdraw_const="Stored.Swarm_SquareStep",
+        race_prompt=(
+            "Prove all three identities cleanly with full algebraic derivations and induction steps: "
+            "(1) sum of the first n odd natural numbers equals n^2, "
+            "(2) (n+1)^3 = n^3 + 3n^2 + 3n + 1, and "
+            "(3) the difference between the sum of the first (n+1) odd numbers and n^2 equals 2n + 1."
+        ),
+        steps=(
+            _StepSpec(1, "Stored.Swarm_SquareStep", "Branch A · Square binomial", "Proves $(n+1)^2 = n^2 + 2n + 1$.", "Claude Fable 5.2", (), _SWARM_SQUARE_STEP),
+            _StepSpec(2, "Stored.Swarm_SumOddsEqSq", "Branch A · Sum of odd numbers", "Inducts using `SquareStep`: $\\sum_{k<n}(2k+1) = n^2$.", "Gemini 4 Neon", ("Stored.Swarm_SquareStep",), _SWARM_SUM_ODDS_EQ_SQ),
+            _StepSpec(3, "Stored.Swarm_CubeStep", "Branch B · Cube expansion", "Parallel branch proving $(n+1)^3 = n^3 + 3n^2 + 3n + 1$.", "GPT-6.3-Astra", (), _SWARM_CUBE_STEP),
+            _StepSpec(4, "Stored.Swarm_DiffSquares", "Branch C · Consecutive squares", "Proves $(n+1)^2 - n^2 = 2n + 1$ using `SquareStep`.", "Claude Fable 5.2", ("Stored.Swarm_SquareStep",), _SWARM_DIFF_SQUARES),
+            _StepSpec(5, "Stored.Swarm_OddTelescope", "Branch C · Odd telescope", "Joins `SumOddsEqSq` and `DiffSquares`.", "Gemini 4 Neon", ("Stored.Swarm_SumOddsEqSq", "Stored.Swarm_DiffSquares"), _SWARM_ODD_TELESCOPE),
+            _StepSpec(6, "Stored.Swarm_FastModelHarvest", "Harvest · Combined swarm theorem", "Recipient harvests all 3 verified branches in ~1 ms.", "recipient", ("Stored.Swarm_SumOddsEqSq", "Stored.Swarm_CubeStep", "Stored.Swarm_OddTelescope"), _SWARM_FAST_HARVEST),
+        ),
+    ),
+    _ScenarioSpec(
+        id="risk-certificate",
+        figure="Killer App 3 · Audit",
+        title="Cryptographic Risk & Solvency Audit",
+        subtitle="150% margin, 20% crash haircut, partial liquidation — HMAC-signed .olean certificate",
+        description=(
+            "Certifies a clearinghouse solvency invariant under 150% initial margin ($3D \\le 2C$), "
+            "a 20% collateral stress haircut ($4C \\le 5S$), and partial liquidation ($2\\,\\text{seize} \\le 3\\,\\text{repay}$), "
+            "backed by HMAC-signed `.olean` receipts. Use **What-If Edit** on `Risk_InitialMargin` to test weakening 150% → 100%."
+        ),
+        gigalean_query="margin solvency invariant",
+        baseline_title="Paper Reference · Prose Sign-Off vs Kernel Receipt",
+        baseline_markdown=(
+            "### Proof-Carrying Margin & Solvency Certificate\n\n"
+            "Given debt $D > 0$, collateral $C$ at **150%** initial margin ($3D \\le 2C$), a **20%** stress "
+            "haircut ($4C \\le 5S$), and partial liquidation ($2\\,\\text{seize} \\le 3\\,\\text{repay}$):\n\n"
+            "$$\\begin{aligned} 3D \\le 2C \\land 4C \\le 5S &\\implies 6D \\le 5S \\implies D < S \\\\ 3(D - r) &\\le 2(C - s) \\end{aligned}$$\n\n"
+            "Unlike unit tests or prose memos, every block carries an HMAC-SHA256 `.olean` receipt and "
+            "session `scope_sha256` digest. Weakening `Risk_InitialMargin` in the DAG immediately flags "
+            "dependent solvency guarantees."
+        ),
+        default_withdraw_const="Stored.Risk_InitialMargin",
+        race_prompt=(
+            "Prove rigorously that for a lending/clearinghouse position with debt D > 0, collateral C satisfying "
+            "150% initial margin (3*D <= 2*C), a 20% stress shock (4*C <= 5*S), and partial liquidation with "
+            "repay r <= D, seize s <= C, and 2*s <= 3*r: (1) the position remains solvent under stress (D < S), "
+            "(2) partial liquidation preserves the 150% margin ratio (3*(D-r) <= 2*(C-s)), and "
+            "(3) check whether weakening initial margin from 150% to 100% (2*D <= 2*C) preserves stress solvency."
+        ),
+        steps=(
+            _StepSpec(1, "Stored.Risk_InitialMargin", "Audit 1 · 150% initial margin", "Proves $0 < D \\land 3D \\le 2C \\implies D < C$.", "Claude Fable 5.2", (), _RISK_INITIAL_MARGIN),
+            _StepSpec(2, "Stored.Risk_HaircutBound", "Audit 2 · 20% stress haircut", "Composes $3D \\le 2C$ and $4C \\le 5S$ into $6D \\le 5S$.", "Gemini 4 Neon", (), _RISK_HAIRCUT_BOUND),
+            _StepSpec(3, "Stored.Risk_StressSolvent", "Audit 3 · Stress solvency", "Combines `InitialMargin` and `HaircutBound`: $D < S \\land D < C$.", "GPT-6.3-Astra", ("Stored.Risk_InitialMargin", "Stored.Risk_HaircutBound"), _RISK_STRESS_SOLVENT),
+            _StepSpec(4, "Stored.Risk_PartialLiqSafe", "Audit 4 · Liquidation ratio", "Proves partial liquidation preserves $3(D-r) \\le 2(C-s)$.", "Claude Fable 5.2", ("Stored.Risk_InitialMargin",), _RISK_PARTIAL_LIQ_SAFE),
+            _StepSpec(5, "Stored.Risk_ClearinghouseSolvency", "Audit 5 · Clearinghouse cert", "Top-level receipt joining stress solvency and liquidation safety.", "recipient", ("Stored.Risk_StressSolvent", "Stored.Risk_PartialLiqSafe"), _RISK_CLEARINGHOUSE_SOLVENCY),
+            _StepSpec(6, "Stored.Risk_FeeCapIndependent", "Independent · Fee reconciliation", "Unrelated fee identity $(N-f)+f=N$; survives margin surgery.", "Gemini 4 Neon", (), _RISK_FEE_CAP_INDEPENDENT),
+        ),
+    ),
 )
 
 _SCENARIO_BY_ID = {s.id: s for s in _SCENARIOS}
@@ -951,6 +1190,7 @@ _SCENARIO_BY_ID = {s.id: s for s in _SCENARIOS}
 def list_scenarios() -> list[SandboxScenario]:
     out: list[SandboxScenario] = []
     for s in _SCENARIOS:
+        race_prompt = s.race_prompt or f"{s.title}: {s.description} Provide a complete, step-by-step mathematical derivation with all hypotheses stated explicitly."
         out.append(
             SandboxScenario(
                 id=s.id,
@@ -960,6 +1200,7 @@ def list_scenarios() -> list[SandboxScenario]:
                 description=s.description,
                 needs_mathlib=False,
                 default_withdraw_const=s.default_withdraw_const,
+                race_prompt=race_prompt,
                 steps=[
                     SandboxStepPreview(
                         step_num=st.step_num,
@@ -995,9 +1236,11 @@ async def stream_sandbox_turn(
     gigalean: Any,
     stores: SessionStoreManager,
     session_lock: asyncio.Lock,
+    llm: Any = None,
+    api_keys: Any = None,
     max_timeout_s: float = 30.0,
 ) -> AsyncIterator[Event]:
-    """Run a paper sandbox scenario directly through the real Lean 4.36.0 daemon and store."""
+    """Run a paper sandbox scenario directly through the Lean 4.36 daemon with concurrent GigaLean and optional live LLM race."""
     spec = get_scenario(req.scenario_id)
     if spec is None:
         yield ("error", {"turn_id": "", "message": f"Unknown sandbox scenario: {req.scenario_id}"})
@@ -1006,6 +1249,7 @@ async def stream_sandbox_turn(
     turn_id = uuid.uuid4().hex[:12]
     recipient_label = _MODEL_DISPLAY[req.recipient_model]
     t0 = time.perf_counter()
+    left_label = recipient_label if (req.race_llm and llm is not None) else spec.baseline_title
 
     yield (
         "turn.start",
@@ -1020,477 +1264,822 @@ async def stream_sandbox_turn(
         },
     )
 
-    # Left pane: clearly labeled paper baseline reference (zero LLM key required)
-    yield ("left.delta", {"turn_id": turn_id, "text": spec.baseline_markdown})
-    yield (
-        "left.done",
-        {
-            "turn_id": turn_id,
-            "text": spec.baseline_markdown,
-            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "model_name": spec.baseline_title,
-            "error": None,
-        },
-    )
+    queue: asyncio.Queue[Any] = asyncio.Queue()
 
-    # Check live GigaLean context in parallel if online (best-effort, non-blocking failure)
-    gl_started = time.perf_counter()
-    yield (
-        "right.step",
-        {
-            "turn_id": turn_id,
-            "step_id": "gigalean",
-            "label": "Querying live GigaLean index",
-            "detail": spec.gigalean_query,
-            "status": "running",
-            "elapsed_ms": 0.0,
-        },
-    )
-    hits = []
-    papers = []
-    snapshot = None
-    db_ms = None
-    gl_err = None
-    try:
-        gl_res = await gigalean.search(spec.gigalean_query, mode="hybrid", limit=6)
-        hits = gl_res.hits
-        papers = gl_res.papers
-        snapshot = gl_res.snapshot_id
-        db_ms = gl_res.server_db_ms
-        gl_err = gl_res.error
-    except GigaLeanBridgeError as exc:
-        gl_err = str(exc)[:160]
-    except Exception as exc:
-        gl_err = f"{type(exc).__name__}: {exc}"[:160]
+    async def _emit(name: str, data: dict[str, Any]) -> None:
+        await queue.put((name, data))
 
-    yield (
-        "right.gigalean",
-        {
-            "turn_id": turn_id,
-            "hits": [h.model_dump(mode="json") for h in hits],
-            "papers": [p.model_dump(mode="json") for p in papers],
-            "snapshot_id": snapshot,
-            "elapsed_ms": round((time.perf_counter() - gl_started) * 1000.0, 1),
-            "server_db_ms": db_ms,
-        },
-    )
-    yield (
-        "right.step",
-        {
-            "turn_id": turn_id,
-            "step_id": "gigalean",
-            "label": "Querying live GigaLean index",
-            "detail": (
-                f"{len(hits)} hits, {len(papers)} papers" + (f" (snapshot {snapshot})" if snapshot else "")
-                if not gl_err
-                else f"offline/skipped: {gl_err}"
-            ),
-            "status": "done" if not gl_err else "warn",
-            "elapsed_ms": round((time.perf_counter() - gl_started) * 1000.0, 1),
-        },
-    )
+    async def _guard(coro: Any) -> None:
+        try:
+            await coro
+        finally:
+            await queue.put(_DONE)
 
-    # Check verifier readiness
-    if verifier is None or not lean_state.ready:
-        msg = (
-            "Lean verifier is disabled on this server."
-            if verifier is None
-            else (lean_state.error or "Lean verifier is still warming up; try again shortly.")
+    async def _run_left() -> None:
+        lt0 = time.perf_counter()
+        if not (req.race_llm and llm is not None):
+            await _emit("left.delta", {"turn_id": turn_id, "text": spec.baseline_markdown})
+            await _emit(
+                "left.done",
+                {
+                    "turn_id": turn_id,
+                    "text": spec.baseline_markdown,
+                    "elapsed_ms": 0.0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "model_name": spec.baseline_title,
+                    "error": None,
+                },
+            )
+            return
+        prompt = spec.race_prompt or (
+            f"{spec.title}: {spec.description} Provide a complete, step-by-step mathematical proof."
         )
-        yield (
+        parts: list[str] = []
+        usage: list[LlmUsage] = []
+        error: str | None = None
+        try:
+            async for delta in llm.stream_text(
+                req.recipient_model,
+                LEFT_SYSTEM_PROMPT,
+                [HistoryMessage(role="user", content=prompt)],
+                api_keys=api_keys,
+                model_override=req.model_override,
+                max_tokens=2400,
+                on_usage=usage.append,
+            ):
+                parts.append(delta)
+                await _emit("left.delta", {"turn_id": turn_id, "text": delta})
+        except ProviderNotConfiguredError as exc:
+            fallback = f"> *Live LLM race unavailable ({exc}). Showing paper baseline below.*\n\n{spec.baseline_markdown}"
+            parts = [fallback]
+            error = "provider_not_configured"
+            await _emit("left.delta", {"turn_id": turn_id, "text": fallback})
+            await _emit(
+                "left.done",
+                {
+                    "turn_id": turn_id,
+                    "text": fallback,
+                    "elapsed_ms": 0.0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "model_name": spec.baseline_title,
+                    "error": error,
+                },
+            )
+            return
+        except LlmError as exc:
+            error = str(exc)
+        in_tok = usage[-1].input_tokens if usage else 0
+        out_tok = usage[-1].output_tokens if usage else 0
+        await _emit(
+            "left.done",
+            {
+                "turn_id": turn_id,
+                "text": "".join(parts),
+                "elapsed_ms": round((time.perf_counter() - lt0) * 1000.0, 1),
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "model_name": f"{left_label} (Live Stateless)",
+                "error": error,
+            },
+        )
+
+    async def _run_gigalean() -> None:
+        gl_started = time.perf_counter()
+        await _emit(
             "right.step",
             {
                 "turn_id": turn_id,
-                "step_id": "lean_check",
-                "label": "Lean 4.36 kernel check",
-                "detail": msg,
-                "status": "error",
+                "step_id": "gigalean",
+                "label": "Querying live GigaLean index",
+                "detail": spec.gigalean_query,
+                "status": "running",
                 "elapsed_ms": 0.0,
             },
         )
-        yield (
-            "right.done",
+        hits = []
+        papers = []
+        snapshot = None
+        db_ms = None
+        gl_err = None
+        try:
+            gl_res = await asyncio.wait_for(
+                gigalean.search(spec.gigalean_query, mode="hybrid", limit=6),
+                timeout=6.0,
+            )
+            hits = gl_res.hits
+            papers = gl_res.papers
+            snapshot = gl_res.snapshot_id
+            db_ms = gl_res.server_db_ms
+            gl_err = gl_res.error
+        except TimeoutError:
+            gl_err = "timed out (>6s)"
+        except asyncio.CancelledError:
+            return
+        except GigaLeanBridgeError as exc:
+            gl_err = str(exc)[:160]
+        except Exception as exc:
+            gl_err = f"{type(exc).__name__}: {exc}"[:160]
+
+        await _emit(
+            "right.gigalean",
             {
                 "turn_id": turn_id,
-                "text": f"**Could not run live Lean sandbox:** {msg}",
-                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "model_name": f"Paper Sandbox ({spec.figure})",
-                "claims": [],
-                "cache_hits": 0,
-                "verified_count": 0,
-                "reused_count": 0,
-                "error": msg,
-                "sandbox_id": spec.id,
+                "hits": [h.model_dump(mode="json") for h in hits],
+                "papers": [p.model_dump(mode="json") for p in papers],
+                "snapshot_id": snapshot,
+                "elapsed_ms": round((time.perf_counter() - gl_started) * 1000.0, 1),
+                "server_db_ms": db_ms,
             },
         )
-        yield ("turn.done", {"turn_id": turn_id, "session_id": req.session_id})
-        return
+        await _emit(
+            "right.step",
+            {
+                "turn_id": turn_id,
+                "step_id": "gigalean",
+                "label": "Querying live GigaLean index",
+                "detail": (
+                    f"{len(hits)} hits, {len(papers)} papers" + (f" (snapshot {snapshot})" if snapshot else "")
+                    if not gl_err
+                    else f"offline/skipped: {gl_err}"
+                ),
+                "status": "done" if not gl_err else "warn",
+                "elapsed_ms": round((time.perf_counter() - gl_started) * 1000.0, 1),
+            },
+        )
 
-    # Determine base_import cleanly
-    base_import = "Init"
-    try:
-        health = await asyncio.to_thread(verifier.health)
-        if health.get("mathlib_loaded"):
-            base_import = "Mathlib"
-        elif isinstance(health.get("base_mods"), list) and health["base_mods"]:
-            base_import = str(health["base_mods"][0])
-    except Exception:
-        pass
-
-    claims: list[ClaimRecord] = []
-    cache_hits = 0
-    reused: set[str] = set()
-    rename_map: dict[str, str] = {}
-
-    async with session_lock:
-        active_now = await asyncio.to_thread(stores.list_active_blocks, req.session_id)
-        retired_now = set(await asyncio.to_thread(stores.retired_names, req.session_id))
-        active_by_name = {b.const_name: b for b in active_now}
-
-        # Allocate names: reuse exact canonical name if active; pick fresh suffix if retired.
-        for st in spec.steps:
-            if st.const_name in active_by_name:
-                rename_map[st.const_name] = st.const_name
-            elif st.const_name in retired_now:
-                fresh = await asyncio.to_thread(stores.next_unique_ident, req.session_id, st.const_name)
-                rename_map[st.const_name] = fresh
-            else:
-                rename_map[st.const_name] = st.const_name
-
-        is_large = len(spec.steps) > 12
-        dag_interval = 10 if len(spec.steps) > 25 else 5
-        for st in spec.steps:
-            author = recipient_label if st.author_model == "recipient" else st.author_model
-            ident = rename_map[st.const_name]
-            code = _rewrite_names(st.lean_code, rename_map)
-            expected_deps = [rename_map[d] for d in st.depends_on]
-            claim_id = f"{turn_id}-s{st.step_num}"
-            step_id = f"step{st.step_num}"
-
-            claim = ClaimRecord(
-                claim_id=claim_id,
-                title=st.title,
-                summary=st.summary,
-                const_name=ident,
-                lean_code=code,
-                proved_by_model=author,
+    async def _run_right() -> None:
+        rt0 = time.perf_counter()
+        if verifier is None or not lean_state.ready:
+            msg = (
+                "Lean verifier is disabled on this server."
+                if verifier is None
+                else (lean_state.error or "Lean verifier is still warming up; try again shortly.")
             )
-            if not is_large:
-                yield ("right.claim", {"turn_id": turn_id, "claim": claim.model_dump(mode="json")})
-            cstart = time.perf_counter()
-            yield (
+            await _emit(
                 "right.step",
                 {
                     "turn_id": turn_id,
-                    "step_id": step_id,
-                    "label": st.title,
-                    "detail": f"{author} → {ident}",
-                    "status": "running",
+                    "step_id": "lean_check",
+                    "label": "Lean 4.36 kernel check",
+                    "detail": msg,
+                    "status": "error",
                     "elapsed_ms": 0.0,
                 },
             )
+            await _emit(
+                "right.done",
+                {
+                    "turn_id": turn_id,
+                    "text": f"**Could not run live Lean sandbox:** {msg}",
+                    "elapsed_ms": round((time.perf_counter() - rt0) * 1000.0, 1),
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "model_name": f"Paper Sandbox ({spec.figure})",
+                    "claims": [],
+                    "cache_hits": 0,
+                    "verified_count": 0,
+                    "reused_count": 0,
+                    "error": msg,
+                    "sandbox_id": spec.id,
+                },
+            )
+            return
 
-            # Expected-rejection trap / firewall step: do not cache or emit .olean
-            if st.expect_reject is not None:
-                retired_list = await asyncio.to_thread(stores.retired_names, req.session_id)
-                try:
-                    outcome: VerifyOutcome = await verifier.verify_theorem_async(
-                        ident,
-                        code,
-                        base_import=base_import,
-                        authorized_stored=[],
-                        retired=retired_list,
-                        emit=False,
-                        timeout_s=max_timeout_s,
-                    )
-                except Exception as exc:
-                    outcome = VerifyOutcome(ok=False, stage="infra", ident=ident, error=f"{type(exc).__name__}: {exc}"[:600])
-                elapsed_ms = round((time.perf_counter() - cstart) * 1000.0, 2)
-                if not outcome.ok:
+        base_import = "Init"
+        try:
+            health = await asyncio.to_thread(verifier.health)
+            if health.get("mathlib_loaded"):
+                base_import = "Mathlib"
+            elif isinstance(health.get("base_mods"), list) and health["base_mods"]:
+                base_import = str(health["base_mods"][0])
+        except Exception:
+            pass
+
+        claims: list[ClaimRecord] = []
+        cache_hits = 0
+        reused: set[str] = set()
+        rename_map: dict[str, str] = {}
+
+        async with session_lock:
+            active_now = await asyncio.to_thread(stores.list_active_blocks, req.session_id)
+            retired_now = set(await asyncio.to_thread(stores.retired_names, req.session_id))
+            active_by_name = {b.const_name: b for b in active_now}
+
+            for st in spec.steps:
+                if st.const_name in active_by_name:
+                    rename_map[st.const_name] = st.const_name
+                elif st.const_name in retired_now:
+                    fresh = await asyncio.to_thread(stores.next_unique_ident, req.session_id, st.const_name)
+                    rename_map[st.const_name] = fresh
+                else:
+                    rename_map[st.const_name] = st.const_name
+
+            is_large = len(spec.steps) > 12
+            dag_interval = 10 if len(spec.steps) > 25 else 5
+            for st in spec.steps:
+                author = recipient_label if st.author_model == "recipient" else st.author_model
+                ident = rename_map[st.const_name]
+                code = _rewrite_names(st.lean_code, rename_map)
+                expected_deps = [rename_map[d] for d in st.depends_on]
+                claim_id = f"{turn_id}-s{st.step_num}"
+                step_id = f"step{st.step_num}"
+
+                claim = ClaimRecord(
+                    claim_id=claim_id,
+                    title=st.title,
+                    summary=st.summary,
+                    const_name=ident,
+                    lean_code=code,
+                    proved_by_model=author,
+                )
+                if not is_large:
+                    await _emit("right.claim", {"turn_id": turn_id, "claim": claim.model_dump(mode="json")})
+                cstart = time.perf_counter()
+                await _emit(
+                    "right.step",
+                    {
+                        "turn_id": turn_id,
+                        "step_id": step_id,
+                        "label": st.title,
+                        "detail": f"{author} → {ident}",
+                        "status": "running",
+                        "elapsed_ms": 0.0,
+                    },
+                )
+
+                if st.expect_reject is not None:
+                    retired_list = await asyncio.to_thread(stores.retired_names, req.session_id)
+                    try:
+                        outcome: VerifyOutcome = await verifier.verify_theorem_async(
+                            ident,
+                            code,
+                            base_import=base_import,
+                            authorized_stored=[],
+                            retired=retired_list,
+                            emit=False,
+                            timeout_s=max_timeout_s,
+                        )
+                    except Exception as exc:
+                        outcome = VerifyOutcome(ok=False, stage="infra", ident=ident, error=f"{type(exc).__name__}: {exc}"[:600])
+                    elapsed_ms = round((time.perf_counter() - cstart) * 1000.0, 2)
+                    if not outcome.ok:
+                        claim = claim.model_copy(
+                            update={
+                                "trust_level": TrustLevel.UNVERIFIED,
+                                "attempts": 1,
+                                "elapsed_ms": elapsed_ms,
+                                "diagnostic": f"[{outcome.stage}] {(outcome.error or 'rejected')[:600]}",
+                                "proved_by_model": author,
+                            }
+                        )
+                        claims.append(claim)
+                        await _emit("right.claim", {"turn_id": turn_id, "claim": claim.model_dump(mode="json")})
+                        await _emit(
+                            "right.step",
+                            {
+                                "turn_id": turn_id,
+                                "step_id": step_id,
+                                "label": st.title,
+                                "detail": f"Blocked at {outcome.stage} (expected)",
+                                "status": "warn",
+                                "elapsed_ms": round((time.perf_counter() - cstart) * 1000.0, 1),
+                            },
+                        )
+                        continue
                     claim = claim.model_copy(
                         update={
-                            "trust_level": TrustLevel.UNVERIFIED,
                             "attempts": 1,
                             "elapsed_ms": elapsed_ms,
-                            "diagnostic": f"[{outcome.stage}] {(outcome.error or 'rejected')[:600]}",
-                            "proved_by_model": author,
+                            "diagnostic": "[unexpected_accept] expected rejection but theorem was admitted",
                         }
                     )
                     claims.append(claim)
-                    yield ("right.claim", {"turn_id": turn_id, "claim": claim.model_dump(mode="json")})
-                    yield (
+                    await _emit("right.claim", {"turn_id": turn_id, "claim": claim.model_dump(mode="json")})
+                    await _emit(
                         "right.step",
                         {
                             "turn_id": turn_id,
                             "step_id": step_id,
                             "label": st.title,
-                            "detail": f"Blocked at {outcome.stage} (expected)",
-                            "status": "warn",
+                            "detail": "unexpected accept",
+                            "status": "error",
+                            "elapsed_ms": round((time.perf_counter() - cstart) * 1000.0, 1),
+                        },
+                    )
+                    break
+
+                active_now = await asyncio.to_thread(stores.list_active_blocks, req.session_id)
+                existing = next((b for b in active_now if b.const_name == ident), None)
+                if existing is not None:
+                    await asyncio.to_thread(stores.record_cache_hit, req.session_id)
+                    cache_hits += 1
+                    reused.update(existing.direct_dep_names)
+                    reused.add(existing.const_name)
+                    claim = ClaimRecord(
+                        claim_id=claim_id,
+                        title=st.title,
+                        summary=st.summary,
+                        const_name=existing.const_name,
+                        block_id=existing.block_id,
+                        mod_name=existing.mod_name,
+                        trust_level=TrustLevel.T0_CACHED,
+                        lean_code=existing.lean_code or code,
+                        pretty_type=existing.pretty_type,
+                        olean_sha256=existing.olean_sha256,
+                        axioms=existing.axioms,
+                        direct_deps=existing.direct_dep_names,
+                        direct_dep_ids=existing.direct_dep_ids,
+                        kernel_ms=existing.kernel_ms,
+                        elapsed_ms=round((time.perf_counter() - cstart) * 1000.0, 2),
+                        attempts=0,
+                        cache_source="session",
+                        proved_by_model=existing.proved_by_model or author,
+                        reused_blocks=list(existing.direct_dep_names),
+                    )
+                    claims.append(claim)
+                    await _emit("right.claim", {"turn_id": turn_id, "claim": claim.model_dump(mode="json")})
+                    await _emit(
+                        "right.step",
+                        {
+                            "turn_id": turn_id,
+                            "step_id": step_id,
+                            "label": st.title,
+                            "detail": f"T0_CACHED (session hit · {ident})",
+                            "status": "done",
                             "elapsed_ms": round((time.perf_counter() - cstart) * 1000.0, 1),
                         },
                     )
                     continue
-                claim = claim.model_copy(
-                    update={
-                        "attempts": 1,
-                        "elapsed_ms": elapsed_ms,
-                        "diagnostic": "[unexpected_accept] expected rejection but theorem was admitted",
-                    }
-                )
-                claims.append(claim)
-                yield ("right.claim", {"turn_id": turn_id, "claim": claim.model_dump(mode="json")})
-                yield (
-                    "right.step",
-                    {
-                        "turn_id": turn_id,
-                        "step_id": step_id,
-                        "label": st.title,
-                        "detail": "unexpected accept",
-                        "status": "error",
-                        "elapsed_ms": round((time.perf_counter() - cstart) * 1000.0, 1),
-                    },
-                )
-                break
 
-            # Reuse active identical block from this session on repeat runs
-            active_now = await asyncio.to_thread(stores.list_active_blocks, req.session_id)
-            existing = next((b for b in active_now if b.const_name == ident), None)
-            if existing is not None:
-                await asyncio.to_thread(stores.record_cache_hit, req.session_id)
-                cache_hits += 1
-                reused.update(existing.direct_dep_names)
-                reused.add(existing.const_name)
-                claim = ClaimRecord(
-                    claim_id=claim_id,
-                    title=st.title,
-                    summary=st.summary,
-                    const_name=existing.const_name,
-                    block_id=existing.block_id,
-                    mod_name=existing.mod_name,
-                    trust_level=TrustLevel.T0_CACHED,
-                    lean_code=existing.lean_code or code,
-                    pretty_type=existing.pretty_type,
-                    olean_sha256=existing.olean_sha256,
-                    axioms=existing.axioms,
-                    direct_deps=existing.direct_dep_names,
-                    direct_dep_ids=existing.direct_dep_ids,
-                    kernel_ms=existing.kernel_ms,
-                    elapsed_ms=round((time.perf_counter() - cstart) * 1000.0, 2),
-                    attempts=0,
-                    cache_source="session",
-                    proved_by_model=existing.proved_by_model or author,
-                    reused_blocks=list(existing.direct_dep_names),
+                statement = extract_statement(code)
+                block_id, mod_name, out = await asyncio.to_thread(
+                    stores.prepare_emission_target, req.session_id, ident, statement, code
                 )
-                claims.append(claim)
-                yield ("right.claim", {"turn_id": turn_id, "claim": claim.model_dump(mode="json")})
-                yield (
-                    "right.step",
-                    {
-                        "turn_id": turn_id,
-                        "step_id": step_id,
-                        "label": st.title,
-                        "detail": f"T0_CACHED (session hit · {ident})",
-                        "status": "done",
-                        "elapsed_ms": round((time.perf_counter() - cstart) * 1000.0, 1),
-                    },
+                refs = (
+                    await asyncio.to_thread(stores.authorized_refs, req.session_id, expected_deps)
+                    if expected_deps
+                    else []
+                )
+                retired_list = await asyncio.to_thread(stores.retired_names, req.session_id)
+
+                try:
+                    outcome = await verifier.verify_theorem_async(
+                        ident,
+                        code,
+                        mod_name=mod_name,
+                        base_import=base_import,
+                        direct_stored_mods=[r.mod_name for r in refs if r.const_name in expected_deps],
+                        out_olean=out,
+                        authorized_stored=refs,
+                        retired=retired_list,
+                        emit=True,
+                        timeout_s=max_timeout_s,
+                    )
+                except Exception as exc:
+                    outcome = VerifyOutcome(ok=False, stage="infra", ident=ident, error=f"{type(exc).__name__}: {exc}"[:600])
+
+                if outcome.ok:
+                    node = await asyncio.to_thread(
+                        stores.admit_verified,
+                        req.session_id,
+                        block_id=block_id,
+                        mod_name=mod_name,
+                        const_name=ident,
+                        statement=statement,
+                        lean_code=code,
+                        pretty_type=outcome.pretty_type,
+                        title=st.title,
+                        summary=st.summary,
+                        verdict=outcome.verdict,
+                        olean_path=Path(outcome.olean_path) if outcome.olean_path else out,
+                        olean_sha256=outcome.olean_sha256,
+                        proved_by_model=author,
+                        kernel_ms=outcome.kernel_ms,
+                        elab_ms=outcome.elab_ms,
+                        base_import=base_import,
+                        promote_global=False,
+                    )
+                    reused.update(node.direct_dep_names)
+                    claim = ClaimRecord(
+                        claim_id=claim_id,
+                        title=st.title,
+                        summary=st.summary,
+                        const_name=node.const_name,
+                        block_id=node.block_id,
+                        mod_name=node.mod_name,
+                        trust_level=TrustLevel.T0_KERNEL,
+                        lean_code=node.lean_code,
+                        pretty_type=node.pretty_type,
+                        olean_sha256=node.olean_sha256,
+                        axioms=node.axioms,
+                        direct_deps=node.direct_dep_names,
+                        direct_dep_ids=node.direct_dep_ids,
+                        kernel_ms=outcome.kernel_ms,
+                        elab_ms=outcome.elab_ms,
+                        elapsed_ms=round((time.perf_counter() - cstart) * 1000.0, 2),
+                        attempts=1,
+                        cache_source="none",
+                        proved_by_model=author,
+                        reused_blocks=list(node.direct_dep_names),
+                    )
+                    claims.append(claim)
+                    await _emit("right.claim", {"turn_id": turn_id, "claim": claim.model_dump(mode="json")})
+                    if not is_large or st.step_num == 1 or st.step_num % dag_interval == 0 or st.step_num == len(spec.steps):
+                        dag = await asyncio.to_thread(stores.get_dag, req.session_id)
+                        await _emit("dag.update", dag.model_dump(mode="json"))
+                    await _emit(
+                        "right.step",
+                        {
+                            "turn_id": turn_id,
+                            "step_id": step_id,
+                            "label": st.title,
+                            "detail": f"T0_KERNEL · {outcome.kernel_ms:.1f} ms kernel",
+                            "status": "done",
+                            "elapsed_ms": round((time.perf_counter() - cstart) * 1000.0, 1),
+                        },
+                    )
+                else:
+                    claim = claim.model_copy(
+                        update={
+                            "attempts": 1,
+                            "elapsed_ms": round((time.perf_counter() - cstart) * 1000.0, 2),
+                            "diagnostic": f"[{outcome.stage}] {(outcome.error or 'rejected')[:600]}",
+                        }
+                    )
+                    claims.append(claim)
+                    await _emit("right.claim", {"turn_id": turn_id, "claim": claim.model_dump(mode="json")})
+                    await _emit(
+                        "right.step",
+                        {
+                            "turn_id": turn_id,
+                            "step_id": step_id,
+                            "label": st.title,
+                            "detail": f"failed ({outcome.stage})",
+                            "status": "error",
+                            "elapsed_ms": round((time.perf_counter() - cstart) * 1000.0, 1),
+                        },
+                    )
+                    break
+
+        verified_count = sum(1 for c in claims if c.trust_level in (TrustLevel.T0_KERNEL, TrustLevel.T0_CACHED))
+        blocked_count = sum(1 for c in claims if c.trust_level == TrustLevel.UNVERIFIED and c.diagnostic)
+        withdraw_target = rename_map.get(spec.default_withdraw_const, spec.default_withdraw_const)
+        verified_line = (
+            f"Verified **{verified_count}** blocks at `trustLevel := 0` (and blocked **{blocked_count}** unsafe claims) "
+            f"while admitting each sound `.olean` with an HMAC-SHA256 receipt in your isolated session store."
+            if blocked_count > 0
+            else f"Verified **{verified_count} of {len(spec.steps)}** blocks at `trustLevel := 0` and admitted each `.olean` "
+            f"with an HMAC-SHA256 receipt in your isolated session store."
+        )
+        lines = [
+            f"### {spec.figure} · {spec.title} (Lean 4.36 Kernel)",
+            "",
+            verified_line,
+            "",
+        ]
+        eq_blocks = {
+            "henon-chain": "$$\\begin{aligned} |x_1| &= |x^2 + c - b y| > 2|x| \\\\ |x_n| &\\ge 2^n |x_0| \\implies \\exists n,\\; |x_n| > M \\\\ (\\forall n,\\; |x_n| \\le M) &\\implies |x_0| \\le R \\end{aligned}$$",
+            "plausible-lie": "$$\\begin{aligned} k > 0 \\land k a = k b &\\implies a = b \\\\ b \\le a \\land k(a - b) + k b = k c &\\implies a = c \\end{aligned}$$",
+            "amm-tower": "$$\\begin{aligned} x y &\\le (x + \\Delta x_1 + \\Delta x_2)(y - \\Delta y_1 - \\Delta y_2) \\\\ 0 &< x + \\Delta x_1 + \\Delta x_2 \\;\\land\\; 0 < y - \\Delta y_1 - \\Delta y_2 \\end{aligned}$$",
+            "frontier-2026": "$$\\begin{aligned} 2^n V(n) &\\le V(0) \\\\ V(0) \\le B &\\implies V(n) \\le B \\\\ V(V(0) + 1) &= 0 \\end{aligned}$$",
+            "quorum-safety": "$$\\begin{aligned} q_1, q_2 \\ge 2f + 1 &\\implies (3f + 1) + (f + 1) \\le q_1 + q_2 \\\\ \\text{byz} \\le f &\\implies \\text{byz} < (q_1 + q_2) - (3f + 1) \\\\ 2(3f + 1) &< 3q \\end{aligned}$$",
+            "horizon-20": "$$\\forall i,\\; 2x_i + 1 \\le x_{i+1} \\;\\implies\\; 2^{20}(x_0 + 1) = 1{,}048{,}576\\,(x_0 + 1) \\le x_{20} + 1$$",
+            "scale-100": "$$\\forall i,\\; f(i) + 1 \\le f(i + 1) \\;\\implies\\; f(0) + 100 \\le f(100)$$",
+            "spec-change-impact": "$$\\begin{aligned} d_{\\text{brake}}(t) + b(t) &\\le d_{\\text{obs}}(t) \\\\ 2 v_{\\max}(t) &< d_{\\text{brake}}(t) \\implies 0 < d_{\\text{obs}}(t) \\;\\land\\; 2v(t) \\le 2v_{\\max}(t) \\end{aligned}$$",
+            "swarm-lift": "$$\\begin{aligned} \\sum_{k=0}^{n-1}(2k+1) &= n^2 \\\\ (n+1)^3 &= n^3 + 3n^2 + 3n + 1 \\\\ \\sum_{k=0}^{n}(2k+1) - n^2 &= 2n + 1 \\end{aligned}$$",
+            "risk-certificate": "$$\\begin{aligned} 3D \\le 2C \\land 4C \\le 5S &\\implies 6D \\le 5S \\implies D < S \\\\ 2\\,\\text{seize} \\le 3\\,\\text{repay} &\\implies 3(D - r) \\le 2(C - s) \\end{aligned}$$",
+        }
+        if spec.id in eq_blocks:
+            lines.extend([eq_blocks[spec.id], ""])
+        lines.extend([
+            "| Step | Constant | Model | Status | Dependencies |",
+            "| --- | --- | --- | --- | --- |",
+        ])
+
+        def _format_row(c: ClaimRecord) -> str:
+            deps = ", ".join(f"`{d}`" for d in c.direct_deps) if c.direct_deps else "none"
+            if c.trust_level == TrustLevel.UNVERIFIED and c.diagnostic:
+                stage = c.diagnostic.split("]", 1)[0].lstrip("[") if c.diagnostic.startswith("[") else "elab"
+                status_label = f"Blocked ({stage})"
+            else:
+                status_label = {
+                    TrustLevel.T0_KERNEL: "T0 Kernel Verified",
+                    TrustLevel.T0_CACHED: "T0 Cached",
+                }.get(c.trust_level, "Unverified")
+            return f"| {c.title.split('·')[0].strip()} | `{c.const_name}` | {c.proved_by_model} | **{status_label}** | {deps} |"
+
+        if len(claims) > 14:
+            for c in claims[:4]:
+                lines.append(_format_row(c))
+            mid = len(claims) - 8
+            lines.append(f"| … | *{mid} intermediate blocks verified* | Fable / Neon / Astra | **T0 Kernel Verified** | chained |")
+            for c in claims[-4:]:
+                lines.append(_format_row(c))
+        else:
+            for c in claims:
+                lines.append(_format_row(c))
+        lines.extend([
+            "",
+            f"Try clicking **Withdraw `{withdraw_target}`** below or opening the **Library DAG** to run "
+            "**What-If Edit** on any premise and inspect cross-model edges.",
+        ])
+        summary_md = "\n".join(lines)
+        await _emit("right.delta", {"turn_id": turn_id, "text": summary_md})
+        await _emit(
+            "right.done",
+            {
+                "turn_id": turn_id,
+                "text": summary_md,
+                "elapsed_ms": round((time.perf_counter() - rt0) * 1000.0, 1),
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "model_name": f"Paper Sandbox ({spec.figure})",
+                "claims": [c.model_dump(mode="json") for c in claims],
+                "cache_hits": cache_hits,
+                "verified_count": verified_count,
+                "reused_count": len(reused),
+                "error": None,
+                "sandbox_id": spec.id,
+                "default_withdraw_const": withdraw_target,
+            },
+        )
+        dag: DagSnapshot = await asyncio.to_thread(stores.get_dag, req.session_id)
+        await _emit("dag.update", dag.model_dump(mode="json"))
+
+    left_task = asyncio.create_task(_guard(_run_left()))
+    right_task = asyncio.create_task(_guard(_run_right()))
+    gl_task = asyncio.create_task(_guard(_run_gigalean()))
+    wait_for_gl = spec.id == "frontier-2026"
+    finished = 0
+    done_target = 3 if wait_for_gl else 2
+    core_tasks = {left_task, right_task}
+    gl_grace_started = False
+    try:
+        while finished < done_target:
+            if not wait_for_gl and not gl_grace_started and all(t.done() for t in core_tasks):
+                if gl_task.done():
+                    break
+                gl_grace_started = True
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=0.5)
+                except TimeoutError:
+                    break
+            else:
+                item = await queue.get()
+            if item is _DONE:
+                if wait_for_gl:
+                    finished += 1
+                elif gl_grace_started:
+                    break
+                else:
+                    finished = sum(1 for t in core_tasks if t.done())
+                continue
+            yield item
+        # Drain any already-queued events from completed GigaLean task
+        while not queue.empty():
+            item = queue.get_nowait()
+            if item is not _DONE:
+                yield item
+        yield ("turn.done", {"turn_id": turn_id, "session_id": req.session_id})
+    finally:
+        for task in (left_task, right_task, gl_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(left_task, right_task, gl_task, return_exceptions=True)
+
+
+async def run_what_if_surgery(
+    session_id: str,
+    const_name: str,
+    new_lean_code: str,
+    *,
+    verifier: Any,
+    lean_state: Any,
+    stores: SessionStoreManager,
+    session_lock: asyncio.Lock,
+    max_timeout_s: float = 30.0,
+) -> WhatIfResponse:
+    """Withdraw ``const_name``, admit an edited replacement, and live re-verify every downstream dependent."""
+    t0 = time.perf_counter()
+    if verifier is None or not lean_state.ready:
+        raise RuntimeError(lean_state.error or "Lean verifier is not ready")
+
+    async with session_lock:
+        dag_before = await asyncio.to_thread(stores.get_dag, session_id)
+        active_nodes = [n for n in dag_before.nodes if n.status == "active"]
+        by_name = {n.const_name: n for n in active_nodes}
+        root = by_name.get(const_name)
+        if root is None:
+            raise KeyError(f"active block not found: {const_name}")
+
+        # Collect active transitive dependents in deterministic slot order before withdrawing
+        children: dict[str, list[str]] = {}
+        for n in active_nodes:
+            for dep_name in n.direct_dep_names:
+                if dep_name in by_name:
+                    children.setdefault(dep_name, []).append(n.const_name)
+
+        dep_set: set[str] = set()
+        stack = list(children.get(root.const_name, []))
+        while stack:
+            cur = stack.pop()
+            if cur in dep_set or cur == root.const_name:
+                continue
+            dep_set.add(cur)
+            stack.extend(children.get(cur, []))
+
+        dependents = sorted(
+            [by_name[name] for name in dep_set],
+            key=lambda n: (n.slot, n.const_name),
+        )
+        surviving_unchanged = len(active_nodes) - (1 + len(dependents))
+
+        base_import = "Init"
+        try:
+            health = await asyncio.to_thread(verifier.health)
+            if health.get("mathlib_loaded"):
+                base_import = "Mathlib"
+            elif isinstance(health.get("base_mods"), list) and health["base_mods"]:
+                base_import = str(health["base_mods"][0])
+        except Exception:
+            pass
+
+        w_res = await asyncio.to_thread(stores.withdraw, session_id, const_name=root.const_name)
+        retired_count = len(w_res.retired_const_names)
+
+        new_root = await asyncio.to_thread(stores.next_unique_ident, session_id, root.const_name)
+        root_code = rename_declared(new_lean_code, new_root)
+        root_stmt = extract_statement(root_code)
+        root_deps = [d for d in root.direct_dep_names if d in by_name and d != root.const_name and d not in dep_set]
+        root_refs = await asyncio.to_thread(stores.authorized_refs, session_id, root_deps) if root_deps else []
+        retired_list = await asyncio.to_thread(stores.retired_names, session_id)
+        block_id, mod_name, out_path = await asyncio.to_thread(
+            stores.prepare_emission_target, session_id, new_root, root_stmt, root_code
+        )
+
+        try:
+            root_outcome: VerifyOutcome = await verifier.verify_theorem_async(
+                new_root,
+                root_code,
+                mod_name=mod_name,
+                base_import=base_import,
+                direct_stored_mods=[r.mod_name for r in root_refs if r.const_name in root_deps],
+                out_olean=out_path,
+                authorized_stored=root_refs,
+                retired=retired_list,
+                emit=True,
+                timeout_s=max_timeout_s,
+            )
+        except Exception as exc:
+            root_outcome = VerifyOutcome(ok=False, stage="infra", ident=new_root, error=f"{type(exc).__name__}: {exc}"[:600])
+
+        if not root_outcome.ok:
+            results = [
+                WhatIfDependentResult(
+                    old_const_name=dep.const_name,
+                    new_const_name="",
+                    status="skipped",
+                    stage="prerequisite",
+                    diagnostic=f"Root edit {root.const_name} failed at {root_outcome.stage}",
+                )
+                for dep in dependents
+            ]
+            return WhatIfResponse(
+                root_const_name=root.const_name,
+                new_root_const_name=new_root,
+                root_ok=False,
+                root_stage=root_outcome.stage,
+                root_diagnostic=(root_outcome.error or "rejected")[:600],
+                retired_count=retired_count,
+                surviving_unchanged_count=surviving_unchanged,
+                results=results,
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                dag=await asyncio.to_thread(stores.get_dag, session_id),
+            )
+
+        await asyncio.to_thread(
+            stores.admit_verified,
+            session_id,
+            block_id=block_id,
+            mod_name=mod_name,
+            const_name=new_root,
+            statement=root_stmt,
+            lean_code=root_code,
+            pretty_type=root_outcome.pretty_type,
+            title=f"{root.title} (edited)" if root.title else new_root,
+            summary="",
+            verdict=root_outcome.verdict,
+            olean_path=Path(root_outcome.olean_path) if root_outcome.olean_path else out_path,
+            olean_sha256=root_outcome.olean_sha256,
+            proved_by_model=root.proved_by_model or "What-If Edit",
+            kernel_ms=root_outcome.kernel_ms,
+            elab_ms=root_outcome.elab_ms,
+            base_import=base_import,
+            promote_global=False,
+        )
+
+        name_map: dict[str, str] = {root.const_name: new_root}
+        failed_old: set[str] = set()
+        results = []
+
+        for dep in dependents:
+            missing_parent = next((d for d in dep.direct_dep_names if d in failed_old), None)
+            if missing_parent is not None:
+                failed_old.add(dep.const_name)
+                results.append(
+                    WhatIfDependentResult(
+                        old_const_name=dep.const_name,
+                        new_const_name="",
+                        status="broken",
+                        stage="dependency",
+                        diagnostic=f"Prerequisite {missing_parent} failed re-verification",
+                    )
                 )
                 continue
 
-            statement = extract_statement(code)
-            block_id, mod_name, out = await asyncio.to_thread(
-                stores.prepare_emission_target, req.session_id, ident, statement, code
+            new_dep = await asyncio.to_thread(stores.next_unique_ident, session_id, dep.const_name)
+            rewrite_map = {**name_map, dep.const_name: new_dep}
+            dep_code = _rewrite_names(dep.lean_code, rewrite_map)
+            dep_stmt = extract_statement(dep_code)
+            dep_targets = [name_map.get(d, d) for d in dep.direct_dep_names]
+            dep_refs = await asyncio.to_thread(stores.authorized_refs, session_id, dep_targets) if dep_targets else []
+            retired_list = await asyncio.to_thread(stores.retired_names, session_id)
+            d_bid, d_mod, d_out = await asyncio.to_thread(
+                stores.prepare_emission_target, session_id, new_dep, dep_stmt, dep_code
             )
-            refs = (
-                await asyncio.to_thread(stores.authorized_refs, req.session_id, expected_deps)
-                if expected_deps
-                else []
-            )
-            retired_list = await asyncio.to_thread(stores.retired_names, req.session_id)
 
             try:
-                outcome: VerifyOutcome = await verifier.verify_theorem_async(
-                    ident,
-                    code,
-                    mod_name=mod_name,
+                d_out_res: VerifyOutcome = await verifier.verify_theorem_async(
+                    new_dep,
+                    dep_code,
+                    mod_name=d_mod,
                     base_import=base_import,
-                    direct_stored_mods=[r.mod_name for r in refs if r.const_name in expected_deps],
-                    out_olean=out,
-                    authorized_stored=refs,
+                    direct_stored_mods=[r.mod_name for r in dep_refs if r.const_name in dep_targets],
+                    out_olean=d_out,
+                    authorized_stored=dep_refs,
                     retired=retired_list,
                     emit=True,
                     timeout_s=max_timeout_s,
                 )
             except Exception as exc:
-                outcome = VerifyOutcome(ok=False, stage="infra", ident=ident, error=f"{type(exc).__name__}: {exc}"[:600])
+                d_out_res = VerifyOutcome(ok=False, stage="infra", ident=new_dep, error=f"{type(exc).__name__}: {exc}"[:600])
 
-            if outcome.ok:
-                node = await asyncio.to_thread(
+            if d_out_res.ok:
+                await asyncio.to_thread(
                     stores.admit_verified,
-                    req.session_id,
-                    block_id=block_id,
-                    mod_name=mod_name,
-                    const_name=ident,
-                    statement=statement,
-                    lean_code=code,
-                    pretty_type=outcome.pretty_type,
-                    title=st.title,
-                    summary=st.summary,
-                    verdict=outcome.verdict,
-                    olean_path=Path(outcome.olean_path) if outcome.olean_path else out,
-                    olean_sha256=outcome.olean_sha256,
-                    proved_by_model=author,
-                    kernel_ms=outcome.kernel_ms,
-                    elab_ms=outcome.elab_ms,
+                    session_id,
+                    block_id=d_bid,
+                    mod_name=d_mod,
+                    const_name=new_dep,
+                    statement=dep_stmt,
+                    lean_code=dep_code,
+                    pretty_type=d_out_res.pretty_type,
+                    title=dep.title,
+                    summary="",
+                    verdict=d_out_res.verdict,
+                    olean_path=Path(d_out_res.olean_path) if d_out_res.olean_path else d_out,
+                    olean_sha256=d_out_res.olean_sha256,
+                    proved_by_model=dep.proved_by_model or "What-If Re-verify",
+                    kernel_ms=d_out_res.kernel_ms,
+                    elab_ms=d_out_res.elab_ms,
                     base_import=base_import,
                     promote_global=False,
                 )
-                reused.update(node.direct_dep_names)
-                claim = ClaimRecord(
-                    claim_id=claim_id,
-                    title=st.title,
-                    summary=st.summary,
-                    const_name=node.const_name,
-                    block_id=node.block_id,
-                    mod_name=node.mod_name,
-                    trust_level=TrustLevel.T0_KERNEL,
-                    lean_code=node.lean_code,
-                    pretty_type=node.pretty_type,
-                    olean_sha256=node.olean_sha256,
-                    axioms=node.axioms,
-                    direct_deps=node.direct_dep_names,
-                    direct_dep_ids=node.direct_dep_ids,
-                    kernel_ms=outcome.kernel_ms,
-                    elab_ms=outcome.elab_ms,
-                    elapsed_ms=round((time.perf_counter() - cstart) * 1000.0, 2),
-                    attempts=1,
-                    cache_source="none",
-                    proved_by_model=author,
-                    reused_blocks=list(node.direct_dep_names),
-                )
-                claims.append(claim)
-                yield ("right.claim", {"turn_id": turn_id, "claim": claim.model_dump(mode="json")})
-                if not is_large or st.step_num == 1 or st.step_num % dag_interval == 0 or st.step_num == len(spec.steps):
-                    dag = await asyncio.to_thread(stores.get_dag, req.session_id)
-                    yield ("dag.update", dag.model_dump(mode="json"))
-                yield (
-                    "right.step",
-                    {
-                        "turn_id": turn_id,
-                        "step_id": step_id,
-                        "label": st.title,
-                        "detail": f"T0_KERNEL · {outcome.kernel_ms:.1f} ms kernel",
-                        "status": "done",
-                        "elapsed_ms": round((time.perf_counter() - cstart) * 1000.0, 1),
-                    },
+                name_map[dep.const_name] = new_dep
+                results.append(
+                    WhatIfDependentResult(
+                        old_const_name=dep.const_name,
+                        new_const_name=new_dep,
+                        status="reverified",
+                        stage="done",
+                        kernel_ms=d_out_res.kernel_ms,
+                    )
                 )
             else:
-                claim = claim.model_copy(
-                    update={
-                        "attempts": 1,
-                        "elapsed_ms": round((time.perf_counter() - cstart) * 1000.0, 2),
-                        "diagnostic": f"[{outcome.stage}] {(outcome.error or 'rejected')[:600]}",
-                    }
+                failed_old.add(dep.const_name)
+                results.append(
+                    WhatIfDependentResult(
+                        old_const_name=dep.const_name,
+                        new_const_name=new_dep,
+                        status="broken",
+                        stage=d_out_res.stage,
+                        diagnostic=(d_out_res.error or "rejected")[:600],
+                    )
                 )
-                claims.append(claim)
-                yield ("right.claim", {"turn_id": turn_id, "claim": claim.model_dump(mode="json")})
-                yield (
-                    "right.step",
-                    {
-                        "turn_id": turn_id,
-                        "step_id": step_id,
-                        "label": st.title,
-                        "detail": f"failed ({outcome.stage})",
-                        "status": "error",
-                        "elapsed_ms": round((time.perf_counter() - cstart) * 1000.0, 1),
-                    },
-                )
-                break
 
-    verified_count = sum(1 for c in claims if c.trust_level in (TrustLevel.T0_KERNEL, TrustLevel.T0_CACHED))
-    blocked_count = sum(1 for c in claims if c.trust_level == TrustLevel.UNVERIFIED and c.diagnostic)
-    withdraw_target = rename_map.get(spec.default_withdraw_const, spec.default_withdraw_const)
-    verified_line = (
-        f"Verified **{verified_count}** blocks at `trustLevel := 0` (and blocked **{blocked_count}** unsafe claims) "
-        f"while admitting each sound `.olean` with an HMAC-SHA256 receipt in your isolated session store."
-        if blocked_count > 0
-        else f"Verified **{verified_count} of {len(spec.steps)}** blocks at `trustLevel := 0` and admitted each `.olean` "
-        f"with an HMAC-SHA256 receipt in your isolated session store."
-    )
-    lines = [
-        f"### {spec.figure} · {spec.title} (Lean 4.36 Kernel)",
-        "",
-        verified_line,
-        "",
-    ]
-    eq_blocks = {
-        "henon-chain": "$$\\begin{aligned} |x_1| &= |x^2 + c - b y| > 2|x| \\\\ |x_n| &\\ge 2^n |x_0| \\implies \\exists n,\\; |x_n| > M \\\\ (\\forall n,\\; |x_n| \\le M) &\\implies |x_0| \\le R \\end{aligned}$$",
-        "plausible-lie": "$$\\begin{aligned} k > 0 \\land k a = k b &\\implies a = b \\\\ b \\le a \\land k(a - b) + k b = k c &\\implies a = c \\end{aligned}$$",
-        "amm-tower": "$$\\begin{aligned} x y &\\le (x + \\Delta x_1 + \\Delta x_2)(y - \\Delta y_1 - \\Delta y_2) \\\\ 0 &< x + \\Delta x_1 + \\Delta x_2 \\;\\land\\; 0 < y - \\Delta y_1 - \\Delta y_2 \\end{aligned}$$",
-        "frontier-2026": "$$\\begin{aligned} 2^n V(n) &\\le V(0) \\\\ V(0) \\le B &\\implies V(n) \\le B \\\\ V(V(0) + 1) &= 0 \\end{aligned}$$",
-        "quorum-safety": "$$\\begin{aligned} q_1, q_2 \\ge 2f + 1 &\\implies (3f + 1) + (f + 1) \\le q_1 + q_2 \\\\ \\text{byz} \\le f &\\implies \\text{byz} < (q_1 + q_2) - (3f + 1) \\\\ 2(3f + 1) &< 3q \\end{aligned}$$",
-        "horizon-20": "$$\\forall i,\\; 2x_i + 1 \\le x_{i+1} \\;\\implies\\; 2^{20}(x_0 + 1) = 1{,}048{,}576\\,(x_0 + 1) \\le x_{20} + 1$$",
-        "scale-100": "$$\\forall i,\\; f(i) + 1 \\le f(i + 1) \\;\\implies\\; f(0) + 100 \\le f(100)$$",
-    }
-    if spec.id in eq_blocks:
-        lines.extend([eq_blocks[spec.id], ""])
-    lines.extend([
-        "| Step | Constant | Model | Status | Dependencies |",
-        "| --- | --- | --- | --- | --- |",
-    ])
-    def _format_row(c: ClaimRecord) -> str:
-        deps = ", ".join(f"`{d}`" for d in c.direct_deps) if c.direct_deps else "none"
-        if c.trust_level == TrustLevel.UNVERIFIED and c.diagnostic:
-            stage = c.diagnostic.split("]", 1)[0].lstrip("[") if c.diagnostic.startswith("[") else "elab"
-            status_label = f"Blocked ({stage})"
-        else:
-            status_label = {
-                TrustLevel.T0_KERNEL: "T0 Kernel Verified",
-                TrustLevel.T0_CACHED: "T0 Cached",
-            }.get(c.trust_level, "Unverified")
-        return f"| {c.title.split('·')[0].strip()} | `{c.const_name}` | {c.proved_by_model} | **{status_label}** | {deps} |"
-
-    if len(claims) > 14:
-        for c in claims[:4]:
-            lines.append(_format_row(c))
-        mid = len(claims) - 8
-        lines.append(f"| … | *{mid} intermediate blocks verified* | Fable / Neon / Astra | **T0 Kernel Verified** | chained |")
-        for c in claims[-4:]:
-            lines.append(_format_row(c))
-    else:
-        for c in claims:
-            lines.append(_format_row(c))
-    lines.extend([
-        "",
-        f"Try clicking **Withdraw `{withdraw_target}`** below or opening the **Library DAG** to inspect "
-        "cross-model edges and verify that the Lean kernel rejects any later reference to a withdrawn block.",
-    ])
-    summary_md = "\n".join(lines)
-    yield ("right.delta", {"turn_id": turn_id, "text": summary_md})
-    yield (
-        "right.done",
-        {
-            "turn_id": turn_id,
-            "text": summary_md,
-            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "model_name": f"Paper Sandbox ({spec.figure})",
-            "claims": [c.model_dump(mode="json") for c in claims],
-            "cache_hits": cache_hits,
-            "verified_count": verified_count,
-            "reused_count": len(reused),
-            "error": None,
-            "sandbox_id": spec.id,
-            "default_withdraw_const": withdraw_target,
-        },
-    )
-    dag: DagSnapshot = await asyncio.to_thread(stores.get_dag, req.session_id)
-    yield ("dag.update", dag.model_dump(mode="json"))
-    yield ("turn.done", {"turn_id": turn_id, "session_id": req.session_id})
+        return WhatIfResponse(
+            root_const_name=root.const_name,
+            new_root_const_name=new_root,
+            root_ok=True,
+            root_stage="done",
+            retired_count=retired_count,
+            surviving_unchanged_count=surviving_unchanged,
+            results=results,
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            dag=await asyncio.to_thread(stores.get_dag, session_id),
+        )
 
 
 async def probe_retired_block(

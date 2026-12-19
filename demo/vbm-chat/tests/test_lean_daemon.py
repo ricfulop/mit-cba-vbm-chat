@@ -242,9 +242,12 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
         "quorum-safety",
         "horizon-20",
         "scale-100",
+        "spec-change-impact",
+        "swarm-lift",
+        "risk-certificate",
     }
 
-    # Verify every theorem and expected rejection across all 10 scenarios through the real Lean 4.36 daemon
+    # Verify every theorem and expected rejection across all 13 scenarios through the real Lean 4.36 daemon
     for sc_idx, sc_summary in enumerate(scenarios, 1):
         spec = get_scenario(sc_summary.id)
         assert spec is not None
@@ -358,6 +361,40 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
         )
     )
     assert res.blocked is True and res.stage in ("firewall", "elab", "audit"), res
+
+    # Test real run_what_if_surgery on risk-certificate (weakening 150% -> 100% margin)
+    from backend.models import SandboxRunRequest
+    from backend.paper_sandbox import run_what_if_surgery, stream_sandbox_turn
+    from backend.gigalean import GigaLeanBridge
+
+    wi_cfg = replace(pool.settings, data_dir=tmp_path / "whatif_data", gigalean_offline=True)
+    wi_stores = SessionStoreManager(wi_cfg)
+    wi_sid = "sandbox-whatif-1"
+    wi_lock = asyncio.Lock()
+    wi_giga = GigaLeanBridge(wi_cfg)
+
+    async def _run_wi():
+        req = SandboxRunRequest(session_id=wi_sid, scenario_id="risk-certificate", recipient_model="astra")
+        async for _ev, _data in stream_sandbox_turn(
+            req, verifier=pool, lean_state=LeanState(ready=True), gigalean=wi_giga, stores=wi_stores, session_lock=wi_lock
+        ):
+            pass
+        resp = await run_what_if_surgery(
+            wi_sid,
+            "Stored.Risk_InitialMargin",
+            "theorem Stored.Risk_InitialMargin (debt coll : Nat) (hpos : 0 < debt) (hm : 2 * debt ≤ 2 * coll) : debt < coll := by omega",
+            verifier=pool,
+            lean_state=LeanState(ready=True),
+            stores=wi_stores,
+            session_lock=wi_lock,
+        )
+        await wi_giga.close()
+        return resp
+
+    wi_res = asyncio.run(_run_wi())
+    assert wi_res.root_ok is False and wi_res.root_stage == "elab", wi_res
+    assert wi_res.retired_count == 4 and wi_res.surviving_unchanged_count == 2
+    assert all(r.status == "skipped" for r in wi_res.results)
 
 
 def test_parallel_and_recovery(settings):

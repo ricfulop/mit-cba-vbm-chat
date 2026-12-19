@@ -1880,6 +1880,73 @@ code {
   margin-bottom: 9px;
 }
 
+.empty-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 9px;
+}
+
+.empty-section-head .empty-section-label {
+  margin-bottom: 0;
+}
+
+.race-toggle {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.dag-inspector-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.whatif-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--accent-cyan-border);
+  background: var(--bg-subtle);
+}
+
+.whatif-result {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+  font-size: 11.5px;
+}
+
+.whatif-summary {
+  color: var(--text-primary);
+}
+
+.whatif-row {
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  font-size: 11px;
+  word-break: break-word;
+}
+
+.whatif-row--reverified {
+  border-left: 3px solid var(--accent-emerald);
+  background: var(--bg-surface);
+}
+
+.whatif-row--broken {
+  border-left: 3px solid var(--accent-red);
+  background: var(--accent-red-bg);
+}
+
 .sandbox-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));

@@ -76,6 +76,14 @@ export function probeRetiredBlock(sessionId, constName) {
   });
 }
 
+export function runWhatIfSurgery(sessionId, payload) {
+  return fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/what-if`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, ...payload }),
+  });
+}
+
 export function searchGigaLean({
   q,
   mode = "hybrid",
@@ -224,15 +232,15 @@ export async function streamChat(payload, apiKeys, onEvent, signal) {
 }
 
 /**
- * Parse and dispatch SSE frames from POST /api/sandbox/run (zero API key required).
+ * Parse and dispatch SSE frames from POST /api/sandbox/run (zero API key required unless race_llm uses BYOK).
  */
-export async function streamSandboxRun(payload, onEvent, signal) {
+export async function streamSandboxRun(payload, apiKeys, onEvent, signal) {
+  const headers = buildHeaders(apiKeys || {}, true);
+  headers.Accept = "text/event-stream";
+
   const response = await fetch("/api/sandbox/run", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-    },
+    headers,
     body: JSON.stringify(payload),
     signal,
   });

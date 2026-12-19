@@ -185,7 +185,13 @@
         </div>
 
         <div class="empty-section-block">
-          <div class="empty-section-label">Try Live Without API Keys (Lean 4.36 Kernel)</div>
+          <div class="empty-section-head">
+            <div class="empty-section-label">Try Live Without API Keys (Lean 4.36 Kernel)</div>
+            <label class="checkbox-control race-toggle" title="Stream a live stateless LLM on the left pane to race against VBM + Lean 4.36 on the right">
+              <input type="checkbox" id="sandbox-race-toggle">
+              <span>Race live LLM on left pane</span>
+            </label>
+          </div>
           <div id="sandbox-grid" class="sandbox-grid" aria-label="Interactive paper sandboxes">
             <div class="starter-skeleton">Loading paper sandboxes…</div>
           </div>
@@ -203,7 +209,7 @@
       <div id="comparison-bar" class="comparison-bar hidden" aria-label="Session verification telemetry">
         <div class="comp-stat"><span class="comp-label">Stateless</span><strong id="comp-left-ms" class="mono">—</strong></div>
         <div class="comp-divider"></div>
-        <div class="comp-stat"><span class="comp-label">VBM v8</span><strong id="comp-right-ms" class="mono">—</strong></div>
+        <div class="comp-stat"><span class="comp-label">VBM v8</span><strong id="comp-right-ms" class="mono">—</strong><span id="comp-speedup" class="badge badge--emerald hidden"></span></div>
         <div class="comp-divider"></div>
         <div class="comp-stat"><span class="comp-label">Active T0</span><strong id="comp-active" class="mono">0</strong></div>
         <div class="comp-stat"><span class="comp-label">By model</span><strong id="comp-models" class="mono">—</strong></div>

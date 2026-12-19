@@ -494,7 +494,7 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
 /**
  * Render the selected DAG node details into `inspectorEl`.
  */
-export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw, onProbeRetired) {
+export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw, onProbeRetired, onWhatIf) {
   if (!inspectorEl) return;
   const nodes = dag?.nodes || [];
   const node = nodes.find((n) => n.block_id === selectedNodeId);
@@ -529,10 +529,25 @@ export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw,
       : "Self-contained (0 Stored deps)";
 
   const actionHtml = active
-    ? `<button type="button" class="claim-btn claim-btn--withdraw" data-dag-withdraw="${escapeHtml(node.const_name)}">Withdraw</button>`
+    ? `<div class="dag-inspector-actions">
+         ${onWhatIf ? `<button type="button" class="claim-btn" data-dag-whatif-toggle>What-If Edit</button>` : ""}
+         <button type="button" class="claim-btn claim-btn--withdraw" data-dag-withdraw="${escapeHtml(node.const_name)}">Withdraw</button>
+       </div>`
     : onProbeRetired
     ? `<button type="button" class="claim-btn" data-dag-probe="${escapeHtml(node.const_name)}">Test Kernel Rejection</button>`
     : "";
+
+  const whatIfHtml =
+    active && onWhatIf
+      ? `<div class="whatif-editor hidden" id="whatif-editor">
+           <label class="field-label" for="whatif-code">Edit premise &amp; re-verify downstream cone live in Lean 4.36</label>
+           <textarea id="whatif-code" class="text-input mono code-textarea" rows="5"></textarea>
+           <div class="form-actions">
+             <button type="button" class="primary-btn btn-sm" id="whatif-run-btn">Run What-If Surgery (Lean 4)</button>
+           </div>
+           <div class="whatif-result hidden" id="whatif-result"></div>
+         </div>`
+      : "";
 
   inspectorEl.classList.remove("hidden");
   inspectorEl.innerHTML = `
@@ -548,6 +563,7 @@ export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw,
       ${actionHtml}
     </div>
     <div class="dag-probe-slot hidden" id="dag-probe-slot"></div>
+    ${whatIfHtml}
     ${
       node.pretty_type
         ? `<pre class="claim-code">${escapeHtml(node.pretty_type)}</pre>`
@@ -580,6 +596,23 @@ export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw,
   if (probeBtn && probeSlot && onProbeRetired) {
     probeBtn.addEventListener("click", () => {
       onProbeRetired(node.const_name, probeBtn, probeSlot);
+    });
+  }
+
+  const wiToggle = inspectorEl.querySelector("[data-dag-whatif-toggle]");
+  const wiEditor = inspectorEl.querySelector("#whatif-editor");
+  const wiCode = inspectorEl.querySelector("#whatif-code");
+  const wiRunBtn = inspectorEl.querySelector("#whatif-run-btn");
+  const wiResult = inspectorEl.querySelector("#whatif-result");
+  if (wiToggle && wiEditor && wiCode && wiRunBtn && wiResult && onWhatIf) {
+    wiCode.value = node.lean_code || "";
+    wiToggle.addEventListener("click", () => {
+      const hidden = wiEditor.classList.contains("hidden");
+      wiEditor.classList.toggle("hidden", !hidden);
+      wiToggle.textContent = hidden ? "Close What-If" : "What-If Edit";
+    });
+    wiRunBtn.addEventListener("click", () => {
+      onWhatIf(node.const_name, wiCode.value, wiRunBtn, wiResult);
     });
   }
 }

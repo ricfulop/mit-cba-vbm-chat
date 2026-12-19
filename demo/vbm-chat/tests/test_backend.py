@@ -1289,6 +1289,9 @@ def test_paper_results_and_sandbox_endpoints(env):
         "quorum-safety",
         "horizon-20",
         "scale-100",
+        "spec-change-impact",
+        "swarm-lift",
+        "risk-certificate",
     }
 
     # Run withdrawal-diamond sandbox via SSE (with FakeVerifier)
@@ -1349,6 +1352,49 @@ def test_paper_results_and_sandbox_endpoints(env):
         json={"session_id": "sandbox-api-01", "scenario_id": "does-not-exist"},
     )
     assert unk.status_code == 200 and "error" in names(parse_sse(unk.text))
+
+    # Race live LLM mode streams FakeLlm on left pane concurrently with right Lean verification
+    rc = c.post(
+        "/api/sandbox/run",
+        json={
+            "session_id": "sandbox-race-01",
+            "scenario_id": "swarm-lift",
+            "recipient_model": "astra",
+            "race_llm": True,
+        },
+    )
+    assert rc.status_code == 200
+    rc_ev = parse_sse(rc.text)
+    rc_left = last(rc_ev, "left.done")
+    rc_right = last(rc_ev, "right.done")
+    assert rc_right["verified_count"] == 6
+    assert "Live Stateless" in rc_left["model_name"] and rc_left["output_tokens"] > 0
+
+    # What-If surgery: safe edit reverifies downstream cone; broken edit rejects root & keeps unaffected
+    wi_ok = c.post(
+        "/api/sessions/sandbox-race-01/what-if",
+        json={
+            "session_id": "sandbox-race-01",
+            "const_name": "Stored.Swarm_SquareStep",
+            "new_lean_code": "theorem Stored.Swarm_SquareStep (n : Nat) : (n + 1) * (n + 1) = n * n + 2 * n + 1 := by omega",
+        },
+    )
+    assert wi_ok.status_code == 200
+    wj = wi_ok.json()
+    assert wj["root_ok"] is True and wj["retired_count"] == 5 and wj["surviving_unchanged_count"] == 1
+    assert all(r["status"] == "reverified" for r in wj["results"])
+
+    wi_bad = c.post(
+        "/api/sessions/sandbox-race-01/what-if",
+        json={
+            "session_id": "sandbox-race-01",
+            "const_name": "Stored.Swarm_CubeStep",
+            "new_lean_code": "theorem Stored.Swarm_CubeStep (n : Nat) : True := by sorry",
+        },
+    )
+    assert wi_bad.status_code == 200
+    wb = wi_bad.json()
+    assert wb["root_ok"] is False and wb["root_stage"] == "firewall"
 
 
 def test_vendored_katex_assets_served(env):

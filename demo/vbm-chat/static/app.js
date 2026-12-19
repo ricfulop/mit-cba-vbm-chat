@@ -11,6 +11,7 @@ import {
   fetchStarters,
   fetchStats,
   probeRetiredBlock,
+  runWhatIfSurgery,
   searchGigaLean,
   streamChat,
   streamSandboxRun,
@@ -79,11 +80,13 @@ const dom = {
   modelDotAstra: $("model-dot-astra"),
 
   emptyState: $("empty-state"),
+  sandboxRaceToggle: $("sandbox-race-toggle"),
   sandboxGrid: $("sandbox-grid"),
   startersGrid: $("starters-grid"),
   comparisonBar: $("comparison-bar"),
   compLeftMs: $("comp-left-ms"),
   compRightMs: $("comp-right-ms"),
+  compSpeedup: $("comp-speedup"),
   compActive: $("comp-active"),
   compModels: $("comp-models"),
   compTransfers: $("comp-transfers"),
@@ -159,6 +162,7 @@ const pendingRenderFrames = new Map();
 const pendingUiFrames = new Map();
 const expandedClaims = new Set();
 const expandedClaimLists = new Set();
+let raceToggleUserChanged = false;
 let warmupPollTimer = null;
 let warmupAttempts = 0;
 
@@ -259,6 +263,14 @@ function updateModelDots() {
   dom.modelDotNeon.classList.toggle("is-ready", neonSrv.ready || Boolean(state.apiKeys.gemini));
   dom.modelDotFable.classList.toggle("is-ready", fableSrv.ready || Boolean(state.apiKeys.anthropic));
   dom.modelDotAstra.classList.toggle("is-ready", astraSrv.ready || Boolean(state.apiKeys.openai));
+  if (!raceToggleUserChanged && dom.sandboxRaceToggle) {
+    const anyReady =
+      neonSrv.ready ||
+      fableSrv.ready ||
+      astraSrv.ready ||
+      Boolean(state.apiKeys.gemini || state.apiKeys.anthropic || state.apiKeys.openai);
+    dom.sandboxRaceToggle.checked = anyReady;
+  }
 }
 
 function scheduleWarmupPoll() {
@@ -403,6 +415,18 @@ function updatePaneHeaders() {
   // Update session comparison telemetry bar
   dom.compLeftMs.textContent = state.totals.leftMs > 0 ? formatMs(state.totals.leftMs) : "—";
   dom.compRightMs.textContent = state.totals.rightMs > 0 ? formatMs(state.totals.rightMs) : "—";
+  if (dom.compSpeedup) {
+    if (
+      state.totals.leftMs > 500 &&
+      state.totals.rightMs > 0 &&
+      state.totals.leftMs > state.totals.rightMs * 1.5
+    ) {
+      dom.compSpeedup.textContent = `${(state.totals.leftMs / state.totals.rightMs).toFixed(1)}× faster`;
+      dom.compSpeedup.classList.remove("hidden");
+    } else {
+      dom.compSpeedup.classList.add("hidden");
+    }
+  }
   dom.compActive.textContent = String(activeBlocks);
   dom.compCache.textContent = String(cacheHits);
   dom.compWithdrawn.textContent = String(state.dag?.withdrawn_count || 0);
@@ -1242,6 +1266,60 @@ async function handleProbeRetired(constName, buttonEl, slotEl) {
   }
 }
 
+async function handleWhatIf(constName, newCode, btnEl, resultEl) {
+  const trimmed = (newCode || "").trim();
+  if (!trimmed) return;
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = "Running Surgery…";
+  }
+  resultEl.classList.remove("hidden");
+  resultEl.innerHTML = '<span class="streaming-placeholder"><span class="spinner"></span>Withdrawing premise and re-verifying downstream cone in Lean 4.36…</span>';
+
+  try {
+    const res = await runWhatIfSurgery(state.sessionId, {
+      const_name: constName,
+      new_lean_code: trimmed,
+    });
+    if (res.dag) {
+      applyDagUpdate(res.dag);
+    }
+    const revCount = (res.results || []).filter((r) => r.status === "reverified").length;
+    const brkCount = (res.results || []).filter((r) => r.status === "broken").length;
+    const skipCount = (res.results || []).filter((r) => r.status === "skipped").length;
+    const rowsHtml = (res.results || [])
+      .map((r) => {
+        const cls = r.status === "reverified" ? "whatif-row--reverified" : "whatif-row--broken";
+        const detail = r.status === "reverified"
+          ? `→ <code>${escapeHtml(r.new_const_name)}</code> (${escapeHtml(formatMs(r.kernel_ms ?? 0))})`
+          : `[${escapeHtml(r.stage || r.status)}] ${escapeHtml((r.diagnostic || "").slice(0, 180))}`;
+        return `<div class="whatif-row ${cls}"><code>${escapeHtml(r.old_const_name)}</code> · <strong>${escapeHtml(r.status)}</strong> · ${detail}</div>`;
+      })
+      .join("");
+    resultEl.innerHTML = `
+      <div class="whatif-summary">
+        <strong>${res.root_ok ? "Root edited &amp; verified" : `Root rejected (${escapeHtml(res.root_stage)})`}</strong>
+        · ${escapeHtml(formatMs(res.elapsed_ms))} · retired ${res.retired_count} · reverified ${revCount} · broken ${brkCount}${skipCount ? ` · skipped ${skipCount}` : ""} · unaffected ${res.surviving_unchanged_count}
+      </div>
+      ${res.root_diagnostic ? `<div class="claim-diagnostic">${escapeHtml(res.root_diagnostic)}</div>` : ""}
+      ${rowsHtml}
+    `;
+    showToast(
+      res.root_ok
+        ? `What-If complete in ${formatMs(res.elapsed_ms)}: ${revCount} reverified, ${brkCount} broken, ${res.surviving_unchanged_count} unaffected`
+        : `Edited premise rejected at ${res.root_stage} in ${formatMs(res.elapsed_ms)}`,
+      res.root_ok && brkCount === 0 ? "success" : "warn"
+    );
+  } catch (err) {
+    resultEl.innerHTML = `<div class="turn-error">${escapeHtml(err.message)}</div>`;
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = "Run What-If Surgery (Lean 4)";
+    }
+  }
+}
+
 /* ---------- DAG View ---------- */
 
 function applyDagUpdate(dag) {
@@ -1259,7 +1337,7 @@ function renderDagView() {
     state.selectedDagNodeId = nodeId;
     renderDagView();
   });
-  renderDagInspector(dom.dagInspector, dag, state.selectedDagNodeId, handleWithdraw, handleProbeRetired);
+  renderDagInspector(dom.dagInspector, dag, state.selectedDagNodeId, handleWithdraw, handleProbeRetired, handleWhatIf);
 
   const scopePrefix = dag?.scope_sha256 ? dag.scope_sha256.slice(0, 12) : "—";
   dom.dagScopeHash.textContent = `scope: ${scopePrefix}`;
@@ -1524,7 +1602,10 @@ async function runSandboxScenario(scenario, recipientModel = "neon") {
         scenario_id: scenario.id,
         recipient_model: recipientModel,
         use_global_cache: false,
+        race_llm: Boolean(dom.sandboxRaceToggle?.checked),
+        model_override: getActiveModelOverride(),
       },
+      state.apiKeys,
       handleEvent,
       controller.signal
     );
@@ -1842,6 +1923,10 @@ function bindEvents() {
 
   dom.verifiedOnlyCheckbox.addEventListener("change", () => {
     state.verifiedOnly = dom.verifiedOnlyCheckbox.checked;
+  });
+
+  dom.sandboxRaceToggle?.addEventListener("change", () => {
+    raceToggleUserChanged = true;
   });
 
   document.querySelectorAll(".mobile-tab").forEach((btn) => {

@@ -305,6 +305,7 @@ class SandboxScenario(BaseModel):
     description: str
     needs_mathlib: bool = False
     default_withdraw_const: str = ""
+    race_prompt: str = ""
     steps: list[SandboxStepPreview] = Field(default_factory=list)
 
 
@@ -313,6 +314,8 @@ class SandboxRunRequest(BaseModel):
     scenario_id: str = Field(..., min_length=1, max_length=64)
     recipient_model: ModelId = ModelId.NEON
     use_global_cache: bool = False
+    race_llm: bool = False
+    model_override: str | None = None
 
     @field_validator("session_id")
     @classmethod
@@ -320,6 +323,48 @@ class SandboxRunRequest(BaseModel):
         if not SESSION_ID_RE.fullmatch(value):
             raise ValueError("session_id must be 8-64 chars of [A-Za-z0-9_-]")
         return value
+
+
+class WhatIfRequest(BaseModel):
+    session_id: str
+    const_name: str = Field(..., min_length=1, max_length=160)
+    new_lean_code: str = Field(..., min_length=1, max_length=16_000)
+
+    @field_validator("session_id")
+    @classmethod
+    def _check_session_id(cls, value: str) -> str:
+        if not SESSION_ID_RE.fullmatch(value):
+            raise ValueError("session_id must be 8-64 chars of [A-Za-z0-9_-]")
+        return value
+
+    @field_validator("const_name")
+    @classmethod
+    def _check_const_name(cls, value: str) -> str:
+        if not STORED_IDENT_RE.fullmatch(value):
+            raise ValueError("const_name must be a valid Stored.* identifier")
+        return value
+
+
+class WhatIfDependentResult(BaseModel):
+    old_const_name: str
+    new_const_name: str
+    status: Literal["reverified", "broken", "skipped"]
+    stage: str = ""
+    diagnostic: str | None = None
+    kernel_ms: float | None = None
+
+
+class WhatIfResponse(BaseModel):
+    root_const_name: str
+    new_root_const_name: str
+    root_ok: bool
+    root_stage: str
+    root_diagnostic: str | None = None
+    retired_count: int
+    surviving_unchanged_count: int
+    results: list[WhatIfDependentResult] = Field(default_factory=list)
+    elapsed_ms: float
+    dag: DagSnapshot
 
 
 class ProbeRetiredRequest(BaseModel):
