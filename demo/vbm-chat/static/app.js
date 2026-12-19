@@ -156,7 +156,9 @@ const dom = {
 // Track per-turn DOM elements, rAF render schedulers, and warm-up polling
 const turnEls = new Map();
 const pendingRenderFrames = new Map();
+const pendingUiFrames = new Map();
 const expandedClaims = new Set();
+const expandedClaimLists = new Set();
 let warmupPollTimer = null;
 let warmupAttempts = 0;
 
@@ -816,6 +818,31 @@ function renderGigaLeanEvidence(turn) {
   ].join("");
 }
 
+function scheduleStepsRender(turnId) {
+  const key = `steps:${turnId}`;
+  if (pendingUiFrames.has(key)) return;
+  const rafId = requestAnimationFrame(() => {
+    pendingUiFrames.delete(key);
+    const turn = state.turns.find((t) => t.turnId === turnId);
+    if (!turn) return;
+    renderSteps(turn);
+  });
+  pendingUiFrames.set(key, rafId);
+}
+
+function scheduleClaimsRender(turnId) {
+  const key = `claims:${turnId}`;
+  if (pendingUiFrames.has(key)) return;
+  const rafId = requestAnimationFrame(() => {
+    pendingUiFrames.delete(key);
+    const turn = state.turns.find((t) => t.turnId === turnId);
+    if (!turn) return;
+    renderClaims(turn);
+    scrollPaneToBottom(dom.rightTurns);
+  });
+  pendingUiFrames.set(key, rafId);
+}
+
 function renderClaims(turn) {
   const refs = turnEls.get(turn.turnId);
   if (!refs) return;
@@ -826,6 +853,45 @@ function renderClaims(turn) {
   }
 
   refs.rightClaims.innerHTML = "";
+  const isLarge = claims.length > 12;
+  const isExpanded = expandedClaimLists.has(turn.turnId);
+
+  if (isLarge && isExpanded) {
+    const collapseBtn = document.createElement("button");
+    collapseBtn.type = "button";
+    collapseBtn.className = "claims-collapse-btn";
+    collapseBtn.textContent = "Collapse middle blocks";
+    collapseBtn.addEventListener("click", () => {
+      expandedClaimLists.delete(turn.turnId);
+      renderClaims(turn);
+    });
+    refs.rightClaims.appendChild(collapseBtn);
+    for (const claim of claims) {
+      refs.rightClaims.appendChild(buildClaimCard(turn, claim));
+    }
+    return;
+  }
+
+  if (isLarge && !isExpanded) {
+    for (const claim of claims.slice(0, 4)) {
+      refs.rightClaims.appendChild(buildClaimCard(turn, claim));
+    }
+    const hiddenCount = claims.length - 8;
+    const expandBtn = document.createElement("button");
+    expandBtn.type = "button";
+    expandBtn.className = "claims-collapse-btn";
+    expandBtn.textContent = `Show all ${claims.length} blocks (+${hiddenCount} hidden)`;
+    expandBtn.addEventListener("click", () => {
+      expandedClaimLists.add(turn.turnId);
+      renderClaims(turn);
+    });
+    refs.rightClaims.appendChild(expandBtn);
+    for (const claim of claims.slice(-4)) {
+      refs.rightClaims.appendChild(buildClaimCard(turn, claim));
+    }
+    return;
+  }
+
   for (const claim of claims) {
     const card = buildClaimCard(turn, claim);
     refs.rightClaims.appendChild(card);
@@ -1317,7 +1383,7 @@ function makeStreamEventHandler(turn, turnElsMap) {
 
       case "right.step": {
         upsertStep(turn, data);
-        renderSteps(turn);
+        scheduleStepsRender(turn.turnId);
         break;
       }
 
@@ -1330,8 +1396,7 @@ function makeStreamEventHandler(turn, turnElsMap) {
       case "right.claim": {
         if (data.claim) {
           upsertClaim(turn, data.claim);
-          renderClaims(turn);
-          scrollPaneToBottom(dom.rightTurns);
+          scheduleClaimsRender(turn.turnId);
         }
         break;
       }
@@ -1667,6 +1732,7 @@ async function handleNewChat() {
 
   turnEls.clear();
   expandedClaims.clear();
+  expandedClaimLists.clear();
   dom.leftTurns.innerHTML = "";
   dom.rightTurns.innerHTML = "";
   dom.comparisonBar.classList.add("hidden");

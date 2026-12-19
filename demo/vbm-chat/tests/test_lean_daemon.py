@@ -240,9 +240,11 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
         "amm-tower",
         "frontier-2026",
         "quorum-safety",
+        "horizon-20",
+        "scale-100",
     }
 
-    # Verify every theorem and expected rejection across all 8 scenarios through the real Lean 4.36 daemon
+    # Verify every theorem and expected rejection across all 10 scenarios through the real Lean 4.36 daemon
     for sc_idx, sc_summary in enumerate(scenarios, 1):
         spec = get_scenario(sc_summary.id)
         assert spec is not None
@@ -261,7 +263,7 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
                     assert not rej.ok and rej.stage == st.expect_reject, f"{st.const_name}: expected reject@{st.expect_reject}, got {rej}"
                     continue
                 dep_blocks = [blocks[d] for d in st.depends_on]
-                slot = sc_idx * 100 + idx
+                slot = sc_idx * 200 + idx
                 block_id = f"blk_{slot:016x}"
                 mod = mod_name_for_block_id(block_id)
                 out = store.olean_path_for(block_id)
@@ -329,12 +331,22 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
                     "Stored.Amm_ReservesPos",
                 ]
 
+            if spec.id == "horizon-20":
+                report = store.withdraw("Stored.Horizon20_S10", family_id="chat")
+                assert len(report.retired_const_names) == 11
+                assert report.surviving_active_count == 9
+
+            if spec.id == "scale-100":
+                report = store.withdraw("Stored.Scale100_S050", family_id="chat")
+                assert len(report.retired_const_names) == 51
+                assert report.surviving_active_count == 49
+
     # Test real probe_retired_block against SessionStoreManager + real Lean daemon
     cfg = replace(pool.settings, data_dir=tmp_path / "probe_data")
     stores = SessionStoreManager(cfg)
     sid = "sandbox-probe-1"
     with IncrementalVbmStore(stores.session_dir(sid) / "store.db", stores.session_dir(sid)) as store:
-        admit(pool, store, 901, "Stored.WithdrawDemo_PremiseL", "(a b : Nat) (h : a ≤ b) : a + 1 ≤ b + 1 := Nat.succ_le_succ h")
+        admit(pool, store, 9001, "Stored.WithdrawDemo_PremiseL", "(a b : Nat) (h : a ≤ b) : a + 1 ≤ b + 1 := Nat.succ_le_succ h")
     stores.withdraw(sid, const_name="Stored.WithdrawDemo_PremiseL")
     res = asyncio.run(
         probe_retired_block(

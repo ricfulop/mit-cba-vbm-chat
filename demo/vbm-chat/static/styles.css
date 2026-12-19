@@ -1395,11 +1395,46 @@ code {
   border-radius: var(--radius-md);
   background: var(--bg-code);
   min-height: 220px;
+  max-height: 440px;
   overflow: auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
   padding: 12px;
+}
+
+.dag-compact-meta {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  margin-bottom: 10px;
+  text-align: center;
+}
+
+.right-steps-body {
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.claims-collapse-btn {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.claims-collapse-btn:hover {
+  border-color: var(--accent-sky);
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }
 
 .dag-empty {
@@ -1407,6 +1442,7 @@ code {
   color: var(--text-muted);
   font-size: 13px;
   padding: 20px;
+  margin: 48px auto;
   max-width: 380px;
 }
 

@@ -159,6 +159,84 @@ function computeLayeredLayout(nodes, edges) {
   return { width, height, positions };
 }
 
+/**
+ * Compact serpentine layout for large graphs (>14 blocks) so 20- and 100-step
+ * chains remain readable and interactive inside the DAG drawer.
+ */
+function computeSerpentineLayout(nodes, edges) {
+  const byId = new Map(nodes.map((n) => [n.block_id, n]));
+  const inDegree = new Map();
+  const children = new Map();
+
+  for (const n of nodes) {
+    inDegree.set(n.block_id, 0);
+    children.set(n.block_id, []);
+  }
+  for (const e of edges) {
+    if (!byId.has(e.source_id) || !byId.has(e.target_id)) continue;
+    children.get(e.source_id).push(e.target_id);
+    inDegree.set(e.target_id, (inDegree.get(e.target_id) || 0) + 1);
+  }
+
+  const ready = nodes
+    .filter((n) => (inDegree.get(n.block_id) || 0) === 0)
+    .sort((a, b) => (a.slot || 0) - (b.slot || 0));
+  const ordered = [];
+  const seen = new Set();
+
+  while (ready.length > 0) {
+    const cur = ready.shift();
+    if (seen.has(cur.block_id)) continue;
+    seen.add(cur.block_id);
+    ordered.push(cur);
+    const nextReady = [];
+    for (const cid of children.get(cur.block_id) || []) {
+      const deg = (inDegree.get(cid) || 1) - 1;
+      inDegree.set(cid, deg);
+      if (deg === 0) {
+        nextReady.push(byId.get(cid));
+      }
+    }
+    if (nextReady.length > 0) {
+      ready.push(...nextReady);
+      ready.sort((a, b) => (a.slot || 0) - (b.slot || 0));
+    }
+  }
+  for (const n of [...nodes].sort((a, b) => (a.slot || 0) - (b.slot || 0))) {
+    if (!seen.has(n.block_id)) ordered.push(n);
+  }
+
+  const COLS = 5;
+  const NODE_W = 126;
+  const NODE_H = 40;
+  const GAP_X = 14;
+  const GAP_Y = 22;
+  const PAD_X = 16;
+  const PAD_Y = 16;
+  const rows = Math.ceil(ordered.length / COLS);
+  const width = PAD_X * 2 + COLS * NODE_W + (COLS - 1) * GAP_X;
+  const height = PAD_Y * 2 + rows * NODE_H + Math.max(0, rows - 1) * GAP_Y;
+
+  const positions = new Map();
+  for (let idx = 0; idx < ordered.length; idx += 1) {
+    const node = ordered[idx];
+    const row = Math.floor(idx / COLS);
+    const rawCol = idx % COLS;
+    const col = row % 2 === 0 ? rawCol : COLS - 1 - rawCol;
+    positions.set(node.block_id, {
+      x: PAD_X + col * (NODE_W + GAP_X),
+      y: PAD_Y + row * (NODE_H + GAP_Y),
+      w: NODE_W,
+      h: NODE_H,
+      row,
+      col,
+      node,
+    });
+  }
+
+  return { width, height, positions, compact: true };
+}
+
 function svgEl(tag, attrs = {}) {
   const el = document.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -181,7 +259,10 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
     return;
   }
 
-  const { width, height, positions } = computeLayeredLayout(nodes, edges);
+  const isCompact = nodes.length > 14;
+  const { width, height, positions } = isCompact
+    ? computeSerpentineLayout(nodes, edges)
+    : computeLayeredLayout(nodes, edges);
 
   const svg = svgEl("svg", {
     class: "dag-svg",
@@ -201,8 +282,8 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
       viewBox: "0 0 10 10",
       refX: 8,
       refY: 5,
-      markerWidth: 6,
-      markerHeight: 6,
+      markerWidth: isCompact ? 5 : 6,
+      markerHeight: isCompact ? 5 : 6,
       orient: "auto-start-reverse",
     });
     marker.appendChild(svgEl("path", { d: "M 0 1.5 L 8.5 5 L 0 8.5 z", fill: color }));
@@ -221,12 +302,33 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
     const dst = positions.get(e.target_id);
     if (!src || !dst) continue;
 
-    const x1 = src.x + src.w / 2;
-    const y1 = src.y + src.h;
-    const x2 = dst.x + dst.w / 2;
-    const y2 = dst.y - 2;
-    const midY = (y1 + y2) / 2;
-    const midX = (x1 + x2) / 2;
+    let pathD;
+    let midX;
+    let midY;
+    if (isCompact && src.row === dst.row && Math.abs(src.col - dst.col) === 1) {
+      const goingRight = dst.col > src.col;
+      const x1 = goingRight ? src.x + src.w : src.x;
+      const x2 = goingRight ? dst.x - 1 : dst.x + dst.w + 1;
+      const y = src.y + src.h / 2;
+      pathD = `M ${x1} ${y} L ${x2} ${y}`;
+      midX = (x1 + x2) / 2;
+      midY = y;
+    } else if (isCompact && dst.row === src.row + 1 && src.col === dst.col) {
+      const x = src.x + src.w / 2;
+      const y1 = src.y + src.h;
+      const y2 = dst.y - 2;
+      pathD = `M ${x} ${y1} L ${x} ${y2}`;
+      midX = x;
+      midY = (y1 + y2) / 2;
+    } else {
+      const x1 = src.x + src.w / 2;
+      const y1 = src.y + src.h;
+      const x2 = dst.x + dst.w / 2;
+      const y2 = dst.y - 2;
+      midY = (y1 + y2) / 2;
+      midX = (x1 + x2) / 2;
+      pathD = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+    }
 
     const isWithdrawn =
       src.node.status !== "active" || dst.node.status !== "active";
@@ -246,10 +348,10 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
       : "url(#arrow-active)";
 
     const path = svgEl("path", {
-      d: `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`,
+      d: pathD,
       fill: "none",
       stroke,
-      "stroke-width": isCross ? 2.0 : 1.6,
+      "stroke-width": isCompact ? 1.4 : isCross ? 2.0 : 1.6,
       "stroke-opacity": isWithdrawn ? 0.55 : isCross ? 0.92 : 0.72,
       "marker-end": marker,
     });
@@ -258,7 +360,7 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
     }
     edgesGroup.appendChild(path);
 
-    if (isCross) {
+    if (isCross && !isCompact) {
       const label = `${srcModel} → ${dstModel}`;
       const pillW = Math.max(66, label.length * 6.1 + 10);
       edgesGroup.appendChild(
@@ -306,8 +408,8 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
       y,
       width: w,
       height: h,
-      rx: 9,
-      ry: 9,
+      rx: isCompact ? 7 : 9,
+      ry: isCompact ? 7 : 9,
       fill: active ? "var(--bg-surface)" : "var(--accent-red-bg)",
       stroke: selected
         ? "var(--accent-sky)"
@@ -326,23 +428,23 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
     const dotColor = active ? modelAccentColor(modelTag) : "var(--accent-red)";
     g.appendChild(
       svgEl("circle", {
-        cx: x + 14,
-        cy: y + 21,
-        r: 4,
+        cx: x + (isCompact ? 10 : 14),
+        cy: y + (isCompact ? 14 : 21),
+        r: isCompact ? 3.2 : 4,
         fill: dotColor,
       })
     );
 
     // Constant short name
     const titleEl = svgEl("text", {
-      x: x + 25,
-      y: y + 25,
+      x: x + (isCompact ? 18 : 25),
+      y: y + (isCompact ? 17.5 : 25),
       fill: "var(--text-primary)",
       "font-family": "var(--font-mono)",
-      "font-size": 11.5,
+      "font-size": isCompact ? 10.2 : 11.5,
       "font-weight": 600,
     });
-    titleEl.textContent = truncateText(shortConstName(node.const_name), 22);
+    titleEl.textContent = truncateText(shortConstName(node.const_name), isCompact ? 15 : 22);
     g.appendChild(titleEl);
 
     // Subtitle: model + kernel time / status
@@ -354,13 +456,13 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
       metaParts.push("withdrawn");
     }
     const subEl = svgEl("text", {
-      x: x + 14,
-      y: y + 45,
+      x: x + (isCompact ? 10 : 14),
+      y: y + (isCompact ? 31.5 : 45),
       fill: "var(--text-muted)",
       "font-family": "var(--font-sans)",
-      "font-size": 10.5,
+      "font-size": isCompact ? 9.2 : 10.5,
     });
-    subEl.textContent = truncateText(metaParts.join(" · ") || node.mod_name || "", 28);
+    subEl.textContent = truncateText(metaParts.join(" · ") || node.mod_name || "", isCompact ? 20 : 28);
     g.appendChild(subEl);
 
     const handleSelect = () => onSelectNode(node.block_id);
@@ -377,6 +479,15 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
   svg.appendChild(nodesGroup);
 
   container.innerHTML = "";
+  if (isCompact) {
+    const activeCount = nodes.filter((n) => n.status === "active").length;
+    const withdrawnCount = nodes.length - activeCount;
+    const crossCount = countCrossModelTransfers(dag);
+    const meta = document.createElement("div");
+    meta.className = "dag-compact-meta";
+    meta.textContent = `${nodes.length} blocks · ${activeCount} active · ${withdrawnCount} withdrawn · ${crossCount} cross-model edges · Click any block to inspect or withdraw`;
+    container.appendChild(meta);
+  }
   container.appendChild(svg);
 }
 

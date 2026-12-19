@@ -1287,6 +1287,8 @@ def test_paper_results_and_sandbox_endpoints(env):
         "amm-tower",
         "frontier-2026",
         "quorum-safety",
+        "horizon-20",
+        "scale-100",
     }
 
     # Run withdrawal-diamond sandbox via SSE (with FakeVerifier)
