@@ -2,7 +2,7 @@
  * Pure SVG layered DAG renderer for VBM session proof library.
  */
 
-import { escapeHtml, formatMs } from "./render.js";
+import { escapeHtml, formatMs } from "./render.js?v=20261219b";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 

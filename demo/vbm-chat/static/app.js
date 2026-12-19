@@ -21,10 +21,10 @@ import {
   streamSandboxRun,
   verifyClaim,
   withdrawBlock,
-} from "./api.js";
-import { initAutopilot, openAutopilotDrawer, renderAutopilotChallenges } from "./autopilot.js";
-import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js";
-import { renderPaperTab } from "./paper.js";
+} from "./api.js?v=20261219b";
+import { initAutopilot, openAutopilotDrawer, renderAutopilotChallenges } from "./autopilot.js?v=20261219b";
+import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219b";
+import { renderPaperTab } from "./paper.js?v=20261219b";
 import {
   escapeHtml,
   formatCompactNumber,
@@ -35,13 +35,13 @@ import {
   safeUrl,
   tierBadgeClass,
   trustMeta,
-} from "./render.js";
+} from "./render.js?v=20261219b";
 import {
   checkBridgeHealth,
   normalizeBridgeUrl,
   runLocalBridgeChatTurn,
   streamSandboxLeftViaBridge,
-} from "./local_bridge.js";
+} from "./local_bridge.js?v=20261219b";
 import {
   MODE_HINTS,
   MODEL_LABELS,
@@ -63,7 +63,7 @@ import {
   saveSessionTurns,
   saveTheme,
   state,
-} from "./state.js";
+} from "./state.js?v=20261219b";
 
 const $ = (id) => document.getElementById(id);
 

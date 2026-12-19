@@ -7,14 +7,14 @@ import {
   streamAutopilot,
   streamAutopilotContinue,
   streamAutopilotExplain,
-} from "./api.js";
+} from "./api.js?v=20261219b";
 import {
   escapeHtml,
   formatCompactNumber,
   formatMs,
   renderInlineRichSafe,
   renderRichContent,
-} from "./render.js";
+} from "./render.js?v=20261219b";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const TEAM_COLORS = [
