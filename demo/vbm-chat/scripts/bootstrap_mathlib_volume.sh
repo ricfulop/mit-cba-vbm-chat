@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "$(id -u)" -eq 0 ]]; then
+  mkdir -p /data
+  chown vbm:vbm /data
+  exec runuser -u vbm -- /usr/bin/env \
+    ELAN_HOME="/opt/elan" \
+    PATH="/opt/elan/bin:${PATH}" \
+    VBM_V8_SYSROOT="${VBM_V8_SYSROOT:-/opt/elan/toolchains/leanprover--lean4---v4.36.0}" \
+    "$0" "$@"
+fi
+
+export ELAN_HOME="${ELAN_HOME:-/opt/elan}"
+export PATH="/opt/elan/bin:${PATH}"
+export HOME="/data/mathlib_home"
+export XDG_CACHE_HOME="/data/mathlib_cache"
+export TMPDIR="/data/mathlib_tmp"
+
+ROOT="/data/mathlib_root"
+DEV8_DST="${ROOT}/inference/dev8/lean"
+CHAT_DST="${ROOT}/demo/vbm-chat/lean"
+
+echo "[bootstrap_mathlib] Preparing directories on /data..."
+rm -rf "${ROOT}" "${HOME}" "${XDG_CACHE_HOME}" "${TMPDIR}"
+mkdir -p "${HOME}" "${XDG_CACHE_HOME}" "${TMPDIR}" "${ROOT}/inference/dev8" "${ROOT}/demo/vbm-chat"
+
+cp -a /app/inference/dev8/lean "${DEV8_DST}"
+cp -a /app/demo/vbm-chat/lean "${CHAT_DST}"
+rm -rf "${DEV8_DST}/.lake" "${CHAT_DST}/.lake" "${CHAT_DST}/.lean_path"
+
+cd "${CHAT_DST}"
+cp lakefile.mathlib.toml lakefile.toml
+
+echo "[bootstrap_mathlib] Running lake update..."
+lake update
+
+echo "[bootstrap_mathlib] Fetching Mathlib 4.36.0 prebuilt .olean cache..."
+lake exe cache get
+
+echo "[bootstrap_mathlib] Building vbm-chat-verifier..."
+lake build vbm-chat-verifier
+lake env printenv LEAN_PATH > .lean_path
+
+echo "[bootstrap_mathlib] Cleaning download caches and .git metadata..."
+rm -rf "${XDG_CACHE_HOME}" "${TMPDIR}" "${HOME}" "${CHAT_DST}/.lake/packages"/*/.git
+
+date -u +%Y-%m-%dT%H:%M:%SZ > "${CHAT_DST}/.ready"
+echo "[bootstrap_mathlib] Done! Ready marker written to ${CHAT_DST}/.ready"
+df -h /data

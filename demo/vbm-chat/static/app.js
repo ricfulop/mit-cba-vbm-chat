@@ -21,10 +21,10 @@ import {
   streamSandboxRun,
   verifyClaim,
   withdrawBlock,
-} from "./api.js?v=20261219b";
-import { initAutopilot, openAutopilotDrawer, renderAutopilotChallenges } from "./autopilot.js?v=20261219b";
-import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219b";
-import { renderPaperTab } from "./paper.js?v=20261219b";
+} from "./api.js?v=20261219c";
+import { initAutopilot, openAutopilotDrawer, refreshAutopilotModeHint, renderAutopilotChallenges } from "./autopilot.js?v=20261219c";
+import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219c";
+import { renderPaperTab } from "./paper.js?v=20261219c";
 import {
   escapeHtml,
   formatCompactNumber,
@@ -35,13 +35,13 @@ import {
   safeUrl,
   tierBadgeClass,
   trustMeta,
-} from "./render.js?v=20261219b";
+} from "./render.js?v=20261219c";
 import {
   checkBridgeHealth,
   normalizeBridgeUrl,
   runLocalBridgeChatTurn,
   streamSandboxLeftViaBridge,
-} from "./local_bridge.js?v=20261219b";
+} from "./local_bridge.js?v=20261219c";
 import {
   MODE_HINTS,
   MODEL_LABELS,
@@ -63,7 +63,7 @@ import {
   saveSessionTurns,
   saveTheme,
   state,
-} from "./state.js?v=20261219b";
+} from "./state.js?v=20261219c";
 
 const $ = (id) => document.getElementById(id);
 
@@ -269,6 +269,22 @@ const dom = {
   healthGlSnapshot: $("health-gl-snapshot"),
   healthSessionId: $("health-session-id"),
 
+  bridgeToggleBtn: $("bridge-toggle-btn"),
+  bridgeDot: $("bridge-dot"),
+  emptyBridgeBtn: $("empty-bridge-btn"),
+  footerBridgeLink: $("footer-bridge-link"),
+  workspaceBridgeLink: $("workspace-bridge-link"),
+  bridgeModal: $("bridge-modal"),
+  bridgeModalCloseBtn: $("bridge-modal-close-btn"),
+  bridgeModalCmdCode: $("bridge-modal-cmd-code"),
+  bridgeModalCopyCmdBtn: $("bridge-modal-copy-cmd-btn"),
+  bridgeModalUrl: $("bridge-modal-url"),
+  bridgeModalToken: $("bridge-modal-token"),
+  bridgeModalEnabled: $("bridge-modal-enabled"),
+  bridgeModalStatus: $("bridge-modal-status"),
+  bridgeModalTestBtn: $("bridge-modal-test-btn"),
+  bridgeModalLocalCode: $("bridge-modal-local-code"),
+  bridgeModalCopyLocalBtn: $("bridge-modal-copy-local-btn"),
   toastContainer: $("toast-container"),
 };
 
@@ -308,7 +324,7 @@ function applyTheme(theme) {
 let publishTargetSessionId = "";
 
 function closeTopStackedModal() {
-  for (const el of [dom.publishModal, dom.trustModal, dom.exportModal]) {
+  for (const el of [dom.bridgeModal, dom.publishModal, dom.trustModal, dom.exportModal]) {
     if (el && !el.classList.contains("hidden")) {
       el.classList.add("hidden");
       return true;
@@ -318,6 +334,7 @@ function closeTopStackedModal() {
 }
 
 function closeAllOverlays() {
+  dom.bridgeModal?.classList.add("hidden");
   dom.publishModal?.classList.add("hidden");
   dom.trustModal?.classList.add("hidden");
   dom.exportModal?.classList.add("hidden");
@@ -631,7 +648,26 @@ function openExplorerDrawer(initialQuery = "") {
 
 function bridgeCommandText() {
   const origin = window.location.origin;
-  return `curl -sSL ${origin}/api/local-bridge/script -o vbm_local_bridge.py && python3 vbm_local_bridge.py --allow-origin ${origin}`;
+  return `curl -fsSL ${origin}/api/local-bridge/install.sh | bash`;
+}
+
+function bridgeLocalComputeText() {
+  return (dom.bridgeModalLocalCode?.textContent || "").trim() || [
+    "git clone https://github.com/ricfulop/mit-cba-vbm-chat.git && cd mit-cba-vbm-chat",
+    "./demo/vbm-chat/scripts/build_lean.sh",
+    "cd demo/vbm-chat && VBM_CHAT_ALLOW_LOCAL_CLI=1 VBM_CHAT_LEAN_WORKERS=4 uvicorn backend.app:app --port 8080",
+  ].join("\n");
+}
+
+function openBridgeModal() {
+  closeAllOverlays();
+  if (dom.bridgeModalCmdCode) dom.bridgeModalCmdCode.textContent = bridgeCommandText();
+  if (dom.bridgeModalUrl) dom.bridgeModalUrl.value = state.localBridge.url;
+  if (dom.bridgeModalToken) dom.bridgeModalToken.value = state.localBridge.token;
+  if (dom.bridgeModalEnabled) dom.bridgeModalEnabled.checked = state.localBridge.enabled;
+  renderBridgeStatus();
+  dom.backdrop.classList.remove("hidden");
+  dom.bridgeModal?.classList.remove("hidden");
 }
 
 function isBridgeReadyForModel(modelId) {
@@ -654,28 +690,39 @@ function shouldUseLocalBridge(modelId) {
 }
 
 function renderBridgeStatus() {
-  if (!dom.settingBridgeStatus) return;
   const b = state.localBridge;
+  let text = "Disconnected";
+  let isReady = false;
   if (b.connected) {
     const ready = Object.entries(b.models || {})
       .filter(([, meta]) => meta?.ready)
       .map(([id]) => MODEL_LABELS[id] || id);
-    dom.settingBridgeStatus.textContent = ready.length
+    text = ready.length
       ? `Connected · ${ready.join(", ")}`
       : "Connected · no CLIs detected";
-    dom.settingBridgeStatus.classList.toggle("mini-status--ready", ready.length > 0);
+    isReady = ready.length > 0;
   } else if (b.error) {
-    dom.settingBridgeStatus.textContent = b.error.slice(0, 60);
-    dom.settingBridgeStatus.classList.remove("mini-status--ready");
-  } else {
-    dom.settingBridgeStatus.textContent = "Disconnected";
-    dom.settingBridgeStatus.classList.remove("mini-status--ready");
+    text = b.error.slice(0, 60);
+  }
+  for (const el of [dom.settingBridgeStatus, dom.bridgeModalStatus]) {
+    if (!el) continue;
+    el.textContent = text;
+    el.classList.toggle("mini-status--ready", isReady);
+  }
+  if (dom.bridgeDot) {
+    dom.bridgeDot.className = isReady
+      ? "status-dot status-dot--emerald"
+      : b.connected
+        ? "status-dot status-dot--amber"
+        : "status-dot status-dot--muted";
   }
 }
 
-async function testBridgeConnection({ silent = false } = {}) {
-  const rawUrl = silent ? state.localBridge.url : dom.settingBridgeUrl.value.trim();
-  const token = silent ? state.localBridge.token : dom.settingBridgeToken.value.trim();
+async function testBridgeConnection({ silent = false, source = "settings" } = {}) {
+  const urlEl = source === "modal" ? dom.bridgeModalUrl : dom.settingBridgeUrl;
+  const tokEl = source === "modal" ? dom.bridgeModalToken : dom.settingBridgeToken;
+  const rawUrl = silent ? state.localBridge.url : (urlEl?.value.trim() || "");
+  const token = silent ? state.localBridge.token : (tokEl?.value.trim() || "");
   try {
     const res = await checkBridgeHealth({ url: rawUrl, token });
     state.localBridge = {
@@ -687,8 +734,14 @@ async function testBridgeConnection({ silent = false } = {}) {
       models: res.models || {},
       error: "",
     };
-    if (!silent && dom.settingBridgeEnabled) dom.settingBridgeEnabled.checked = true;
-    if (!silent && dom.settingBridgeUrl) dom.settingBridgeUrl.value = res.origin;
+    if (!silent) {
+      if (dom.settingBridgeEnabled) dom.settingBridgeEnabled.checked = true;
+      if (dom.settingBridgeUrl) dom.settingBridgeUrl.value = res.origin;
+      if (dom.settingBridgeToken) dom.settingBridgeToken.value = token;
+      if (dom.bridgeModalEnabled) dom.bridgeModalEnabled.checked = true;
+      if (dom.bridgeModalUrl) dom.bridgeModalUrl.value = res.origin;
+      if (dom.bridgeModalToken) dom.bridgeModalToken.value = token;
+    }
     saveLocalBridge(state.localBridge);
     updateModelDots();
     renderHealthSnapshotInSettings();
@@ -863,6 +916,7 @@ function renderStatsPill() {
   if (state.verifyMode === "fast" && dom.modeHint) {
     dom.modeHint.textContent = getModeHint("fast", `${compactDecls} lemmas`);
   }
+  refreshAutopilotModeHint();
 
   const tipParts = [
     `Snapshot: ${s.snapshot_id || "live"}`,
@@ -2636,6 +2690,49 @@ function bindEvents() {
 
   dom.corpusPill.addEventListener("click", () => openExplorerDrawer());
   dom.explorerToggleBtn.addEventListener("click", () => openExplorerDrawer());
+  dom.bridgeToggleBtn?.addEventListener("click", () => openBridgeModal());
+  dom.emptyBridgeBtn?.addEventListener("click", () => openBridgeModal());
+  dom.footerBridgeLink?.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    openBridgeModal();
+  });
+  dom.workspaceBridgeLink?.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    openBridgeModal();
+  });
+  dom.bridgeModalCloseBtn?.addEventListener("click", () => {
+    dom.bridgeModal?.classList.add("hidden");
+    if ([dom.autopilotDrawer, dom.paperDrawer, dom.dagDrawer, dom.explorerDrawer, dom.settingsModal, dom.trustModal, dom.publishModal, dom.exportModal].every((e) => !e || e.classList.contains("hidden"))) {
+      dom.backdrop.classList.add("hidden");
+    }
+  });
+  dom.bridgeModalCopyCmdBtn?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(bridgeCommandText());
+      showToast("Copied 1-command bridge installer", "success");
+    } catch {
+      showToast("Copy failed — select the command text manually", "warn");
+    }
+  });
+  dom.bridgeModalCopyLocalBtn?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(bridgeLocalComputeText());
+      showToast("Copied local compute setup commands", "success");
+    } catch {
+      showToast("Copy failed — select the command text manually", "warn");
+    }
+  });
+  dom.bridgeModalTestBtn?.addEventListener("click", () => {
+    testBridgeConnection({ silent: false, source: "modal" });
+  });
+  dom.bridgeModalEnabled?.addEventListener("change", () => {
+    const enabled = Boolean(dom.bridgeModalEnabled.checked);
+    state.localBridge = { ...state.localBridge, enabled };
+    if (dom.settingBridgeEnabled) dom.settingBridgeEnabled.checked = enabled;
+    saveLocalBridge(state.localBridge);
+    updateModelDots();
+  });
+
   dom.autopilotToggleBtn?.addEventListener("click", () => openAutopilotDrawer());
   dom.emptyAutopilotBtn?.addEventListener("click", () => openAutopilotDrawer());
   dom.autopilotCloseBtn?.addEventListener("click", closeAllOverlays);

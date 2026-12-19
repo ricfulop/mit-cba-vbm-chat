@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "$(id -u)" -eq 0 ]]; then
+  mkdir -p /data
+  chown vbm:vbm /data
+  chown -R vbm:vbm /data/sessions /data/global 2>/dev/null || true
+  exec runuser -u vbm -- /usr/bin/env \
+    ELAN_HOME="${ELAN_HOME:-/opt/elan}" \
+    PATH="${PATH}" \
+    VBM_V8_SYSROOT="${VBM_V8_SYSROOT:-/opt/elan/toolchains/leanprover--lean4---v4.36.0}" \
+    VBM_V8_PYTHON="${VBM_V8_PYTHON:-/app/inference/dev8/python}" \
+    VBM_CHAT_DATA_DIR="${VBM_CHAT_DATA_DIR:-/data}" \
+    VBM_CHAT_HOST="${VBM_CHAT_HOST:-0.0.0.0}" \
+    VBM_CHAT_PORT="${VBM_CHAT_PORT:-8080}" \
+    VBM_CHAT_BASE_MODS="${VBM_CHAT_BASE_MODS:-Init}" \
+    VBM_CHAT_LEAN_WORKERS="${VBM_CHAT_LEAN_WORKERS:-4}" \
+    VBM_CHAT_LEAN_STARTUP_TIMEOUT_S="${VBM_CHAT_LEAN_STARTUP_TIMEOUT_S:-240}" \
+    VBM_CHAT_LEAN_HEALTH_TTL_S="${VBM_CHAT_LEAN_HEALTH_TTL_S:-10}" \
+    VBM_CHAT_RSS_LIMIT_GIB="${VBM_CHAT_RSS_LIMIT_GIB:-8}" \
+    VBM_CHAT_RATE_LIMIT_RPM="${VBM_CHAT_RATE_LIMIT_RPM:-60}" \
+    VBM_CHAT_STATS_TTL_S="${VBM_CHAT_STATS_TTL_S:-300}" \
+    VBM_CHAT_SEARCH_CACHE_TTL_S="${VBM_CHAT_SEARCH_CACHE_TTL_S:-300}" \
+    VBM_CHAT_TRUST_PROXY_HEADERS="${VBM_CHAT_TRUST_PROXY_HEADERS:-1}" \
+    VBM_CHAT_USE_GLOBAL_CACHE="${VBM_CHAT_USE_GLOBAL_CACHE:-1}" \
+    GEMINI_API_KEY="${GEMINI_API_KEY:-}" \
+    ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" \
+    OPENAI_API_KEY="${OPENAI_API_KEY:-}" \
+    "$0" "$@"
+fi
+
+MATHLIB_LEAN_DIR="/data/mathlib_root/demo/vbm-chat/lean"
+if [[ -f "${MATHLIB_LEAN_DIR}/.ready" && -f "${MATHLIB_LEAN_DIR}/.lean_path" && -x "${MATHLIB_LEAN_DIR}/.lake/build/bin/vbm-chat-verifier" ]]; then
+  echo "[fly_entrypoint] Activating Mathlib 4 from /data/mathlib_root"
+  export VBM_CHAT_LEAN_DIR="${MATHLIB_LEAN_DIR}"
+  export VBM_CHAT_LEAN_BIN="${MATHLIB_LEAN_DIR}/.lake/build/bin/vbm-chat-verifier"
+  export VBM_CHAT_BASE_MODS="Mathlib"
+else
+  echo "[fly_entrypoint] Mathlib volume not ready; booting with VBM_CHAT_BASE_MODS=${VBM_CHAT_BASE_MODS:-Init}"
+  export VBM_CHAT_BASE_MODS="${VBM_CHAT_BASE_MODS:-Init}"
+fi
+
+cd /app/demo/vbm-chat
+exec uvicorn backend.app:app \
+  --host 0.0.0.0 \
+  --port "${VBM_CHAT_PORT:-8080}" \
+  --proxy-headers \
+  --forwarded-allow-ips="*" \
+  --timeout-keep-alive 30 \
+  --backlog 2048

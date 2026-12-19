@@ -7,14 +7,15 @@ import {
   streamAutopilot,
   streamAutopilotContinue,
   streamAutopilotExplain,
-} from "./api.js?v=20261219b";
+  verifyClaim,
+} from "./api.js?v=20261219c";
 import {
   escapeHtml,
   formatCompactNumber,
   formatMs,
   renderInlineRichSafe,
   renderRichContent,
-} from "./render.js?v=20261219b";
+} from "./render.js?v=20261219c";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const TEAM_COLORS = [
@@ -43,6 +44,7 @@ const PHASE_LABEL = {
   decomposing: "Decomposing",
   llm_generating: "Generating Lean 4",
   lean_verifying: "Kernel checking",
+  fast_scanning: "Fast scanning",
   outside_reviewing: "Outside review",
   idle: "Idle",
 };
@@ -67,6 +69,7 @@ const ap = {
   runId: "",
   selectedChallengeId: "henon-radius",
   mode: "kernel_demo",
+  verificationMode: "verify",
   xAxis: "w",
   challenge: null,
   teams: new Map(),
@@ -306,15 +309,32 @@ function syncModeUI() {
     btn.classList.toggle("is-active", active);
     btn.setAttribute("aria-checked", active ? "true" : "false");
   });
+  document.querySelectorAll("[data-ap-verify]").forEach((btn) => {
+    const active = btn.dataset.apVerify === ap.verificationMode;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-checked", active ? "true" : "false");
+  });
   if (ap.dom.apModeHint) {
-    if (ap.mode === "kernel_demo") {
-      ap.dom.apModeHint.textContent = "Runs real Lean 4.36 kernel, .olean admission, stalls & withdrawals with zero API keys";
+    const declCount = ap.state?.stats?.decl_count;
+    const declLabel = declCount ? `${formatCompactNumber(declCount)} lemmas` : "live corpus";
+    const mathlibLoaded = Boolean(ap.state?.health?.lean?.mathlib_loaded);
+    const verifyLabel = mathlibLoaded
+      ? "Full Lean 4 + Mathlib 4 kernel check & .olean admission (T0)"
+      : "Full Lean 4.36 kernel check & .olean admission (T0)";
+    if (ap.verificationMode === "fast") {
+      ap.dom.apModeHint.textContent = `Fast: GigaLean ${declLabel} & VBM cache, no fresh kernel wait (T3/T5)`;
+    } else if (ap.mode === "kernel_demo") {
+      ap.dom.apModeHint.textContent = `Verify: ${verifyLabel} · zero API keys`;
     } else if (anyModelReady()) {
-      ap.dom.apModeHint.textContent = "Live autonomous multi-model proof search via your CLI subscription or API key";
+      ap.dom.apModeHint.textContent = `Verify: ${verifyLabel} · live LLM via CLI or API key`;
     } else {
-      ap.dom.apModeHint.textContent = "No LLM ready yet — add an API key in Settings, run local CLI, or use Zero-Key Kernel Demo";
+      ap.dom.apModeHint.textContent = "No LLM ready yet — add an API key, install Local Bridge, or use Zero-Key Kernel Demo";
     }
   }
+}
+
+export function refreshAutopilotModeHint() {
+  syncModeUI();
 }
 
 function syncRunButtons() {
@@ -418,6 +438,7 @@ export function openAutopilotDrawer(challengeId = "") {
   ap.callbacks.closeAllOverlays();
   ap.dom.backdrop.classList.remove("hidden");
   ap.dom.autopilotDrawer.classList.remove("hidden");
+  syncModeUI();
   renderAutopilotChallenges();
   renderLivePanels();
 }
@@ -428,6 +449,7 @@ function renderKpis() {
   const totalW = teams.reduce((acc, t) => acc + (t.effective_work_w || 0), 0);
   const totalIn = teams.reduce((acc, t) => acc + (t.input_tokens || 0), 0);
   const totalT0 = teams.reduce((acc, t) => acc + (t.verified_count || 0), 0);
+  const totalFast = teams.reduce((acc, t) => acc + (t.fast_checked_count || 0), 0);
   const totalRef = teams.reduce((acc, t) => acc + (t.refreshes || 0), 0);
   const totalRev = teams.reduce((acc, t) => acc + (t.outside_reviews || 0), 0);
   const totalWd = teams.reduce((acc, t) => acc + (t.withdrawals || 0), 0);
@@ -452,7 +474,11 @@ function renderKpis() {
   ap.dom.apKpiW.textContent = totalW ? `${formatCompactNumber(totalW)}` : "0";
   ap.dom.apKpiWSub.textContent = totalIn ? `vs ${formatCompactNumber(totalIn)} prompt` : "generated tok";
   ap.dom.apKpiBest.textContent = bestText;
-  ap.dom.apKpiT0.textContent = String(totalT0);
+  ap.dom.apKpiT0.textContent = totalFast > 0 ? `${totalT0} · ${totalFast}` : String(totalT0);
+  const t0Sub = ap.dom.apKpiT0?.parentElement?.querySelector(".ap-kpi-sub");
+  if (t0Sub) {
+    t0Sub.textContent = totalFast > 0 ? "T0 · fast scan" : "admitted";
+  }
   ap.dom.apKpiRefresh.textContent = String(totalRef);
   ap.dom.apKpiReview.textContent = String(totalRev);
   ap.dom.apKpiWithdraw.textContent = String(totalWd);
@@ -665,6 +691,22 @@ function renderTeamsGrid() {
   });
 }
 
+function verifiedBadgeForEvent(ev, meta) {
+  if (ev.action === "verified") {
+    if (ev.trust_level === "T0_CACHED") {
+      return { glyph: "✓", label: "T0 Cache", cls: "ap-badge--cyan", trust: "T0_CACHED" };
+    }
+    if (ev.trust_level === "T3_STATIC") {
+      return { glyph: "≈", label: "T3 Fast", cls: "ap-badge--amber", trust: "T3_STATIC" };
+    }
+    if (ev.trust_level === "UNVERIFIED") {
+      return { glyph: "○", label: "Draft", cls: "ap-badge--neutral", trust: "UNVERIFIED" };
+    }
+    return { glyph: "✓", label: "T0 Verified", cls: "ap-badge--emerald", trust: "T0_KERNEL" };
+  }
+  return meta;
+}
+
 function renderFeed() {
   const feed = ap.dom.apFeed;
   if (!feed) return;
@@ -675,15 +717,20 @@ function renderFeed() {
   const items = [...ap.events].reverse().slice(0, 120);
   feed.innerHTML = items
     .map((ev) => {
-      const meta = LEVER_META[ev.action] || { glyph: "•", label: ev.action, cls: "ap-badge--neutral" };
+      const baseMeta = LEVER_META[ev.action] || { glyph: "•", label: ev.action, cls: "ap-badge--neutral" };
+      const meta = verifiedBadgeForEvent(ev, baseMeta);
       const badgeEl = meta.trust
         ? `<button type="button" class="ap-badge ${meta.cls} trust-clickable" data-trust-explainer="${meta.trust}" title="What does ${meta.label} mean?">${meta.glyph} ${escapeHtml(meta.label)}</button>`
         : `<span class="ap-badge ${meta.cls}">${meta.glyph} ${escapeHtml(meta.label)}</span>`;
+      const isNonT0 = ev.action === "verified" && (ev.trust_level === "T3_STATIC" || ev.trust_level === "UNVERIFIED");
+      const upgradeBtn = isNonT0 && ev.lean_code
+        ? `<button type="button" class="ghost-btn btn-sm ap-verify-btn" data-ap-upgrade-seq="${ev.seq}">Verify in Lean 4 (T0)</button>`
+        : "";
       const codeBlock = ev.lean_code
         ? `<details class="ap-ev-code"><summary>Lean 4 code${ev.const_name ? ` (${escapeHtml(ev.const_name)})` : ""}</summary><pre class="code-pre"><code>${escapeHtml(ev.lean_code)}</code></pre></details>`
         : "";
       const metricTag = ev.metric_value != null ? `<span class="ap-badge ap-badge--emerald mono">L=${ev.metric_value}</span>` : "";
-      const kmTag = ev.kernel_ms != null ? `<span class="mono ap-ev-ms">${escapeHtml(formatMs(ev.kernel_ms))}</span>` : "";
+      const kmTag = ev.kernel_ms != null && ev.kernel_ms > 0 ? `<span class="mono ap-ev-ms">${escapeHtml(formatMs(ev.kernel_ms))}</span>` : "";
       return `
         <div class="ap-ev-item">
           <div class="ap-ev-top">
@@ -693,6 +740,7 @@ function renderFeed() {
             ${ev.model ? `<span class="ap-model-pill">${escapeHtml(ev.model.replace("Gemini 4 ", "").replace("Claude ", "").replace("GPT-6.3-", ""))}</span>` : ""}
             ${metricTag}
             ${kmTag}
+            ${upgradeBtn}
           </div>
           <div class="ap-ev-title">${renderInlineRichSafe(ev.title || "")}</div>
           ${ev.detail ? `<div class="ap-ev-detail">${renderInlineRichSafe(ev.detail)}</div>` : ""}
@@ -787,6 +835,7 @@ async function startRun() {
     challenge_id: challengeId,
     custom_problem: challengeId === "custom" ? customProblem : "",
     mode: ap.mode,
+    verification_mode: ap.verificationMode,
     team_count: teamCount,
     max_rounds: maxRounds,
     max_work_tokens: Math.max(32000, teamCount * 16000),
@@ -839,6 +888,7 @@ async function continueRun() {
     add_subgoal_statement: (ap.dom.apAddSgStmt?.value || "").trim(),
     models: getSelectedModels(),
     reviewer_model: ap.dom.apReviewerModel?.value || "fable",
+    verification_mode: ap.verificationMode,
     model_overrides: { ...ap.state.modelOverrides },
   };
 
@@ -1058,6 +1108,57 @@ export function initAutopilot({ dom, state, callbacks }) {
       ap.mode = next;
       syncModeUI();
     });
+  });
+
+  document.querySelectorAll("[data-ap-verify]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      ap.verificationMode = btn.dataset.apVerify === "fast" ? "fast" : "verify";
+      syncModeUI();
+    });
+  });
+
+  dom.apFeed?.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest?.("[data-ap-upgrade-seq]");
+    if (!btn) return;
+    const seq = Number(btn.dataset.apUpgradeSeq);
+    const entry = ap.events.find((e) => e.seq === seq);
+    const team = entry ? ap.teams.get(entry.team_id) : null;
+    if (!entry || !entry.lean_code || !team?.session_id) return;
+    btn.disabled = true;
+    btn.textContent = "Verifying…";
+    try {
+      const res = await verifyClaim(
+        {
+          session_id: team.session_id,
+          title: entry.title || entry.const_name || "Autoresearch lemma",
+          const_name: entry.const_name || "",
+          lean_code: entry.lean_code,
+          use_global_cache: Boolean(ap.state.useGlobalCache),
+        },
+        ap.state.apiKeys
+      );
+      if (res?.claim && (res.claim.trust_level === "T0_KERNEL" || res.claim.trust_level === "T0_CACHED")) {
+        entry.trust_level = res.claim.trust_level;
+        entry.kernel_ms = res.claim.kernel_ms ?? res.claim.elapsed_ms ?? entry.kernel_ms;
+        entry.const_name = res.claim.const_name || entry.const_name;
+        entry.detail = `Upgraded to ${res.claim.trust_level} via Lean 4.36 kernel`;
+        if (res.dag) {
+          team.verified_count = res.dag.active_count;
+          team.withdrawn_count = res.dag.withdrawn_count;
+        }
+        ap.callbacks.showToast(`Kernel verified ${entry.const_name}`, "success");
+        renderLivePanels();
+      } else {
+        const msg = res?.claim?.diagnostic || res?.error || "Kernel rejected candidate";
+        ap.callbacks.showToast(msg, "error");
+        btn.disabled = false;
+        btn.textContent = "Retry Verify (T0)";
+      }
+    } catch (err) {
+      ap.callbacks.showToast(err.message || "Kernel verification failed", "error");
+      btn.disabled = false;
+      btn.textContent = "Retry Verify (T0)";
+    }
   });
 
   document.querySelectorAll("[data-ap-xaxis]").forEach((btn) => {

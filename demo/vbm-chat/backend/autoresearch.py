@@ -34,6 +34,7 @@ from .models import (
     AutopilotStatus,
     AutopilotSubgoal,
     AutopilotTeamSummary,
+    AutopilotVerifyMode,
     AutopilotWorkPoint,
     BlockNode,
     DagSnapshot,
@@ -56,6 +57,7 @@ from .orchestrator import (
 )
 from .prompts import _LEAN_RULES
 from .store_manager import (
+    GlobalCacheConflict,
     SessionStoreManager,
     declared_ident,
     extract_statement,
@@ -65,6 +67,8 @@ from .store_manager import (
 Event = tuple[str, dict[str, Any]]
 _DONE = object()
 _STORED_REF_RE = re.compile(r"(?<![\w.])(Stored\.[A-Za-z0-9_]+)(?![\w.])")
+_FAST_BAD_SORRY_RE = re.compile(r"\b(?:sorry|admit)\b")
+_FAST_BAD_AXIOM_RE = re.compile(r"(?m)^\s*(?:private\s+|protected\s+)?axiom\b")
 
 _MODEL_DISPLAY = {
     ModelId.NEON: "Gemini 4 Neon",
@@ -895,6 +899,9 @@ class _TeamState:
     steering_notes: list[str] = field(default_factory=list)
     model_by_const: dict[str, str] = field(default_factory=dict)
     verified_count: int = 0
+    fast_checked_count: int = 0
+    cache_hits: int = 0
+    verification_mode: AutopilotVerifyMode = AutopilotVerifyMode.VERIFY
 
 
 @dataclass
@@ -907,6 +914,7 @@ class _RunState:
     base_import: str
     gl_hits: list[GigaLeanHit]
     teams: list[_TeamState]
+    verification_mode: AutopilotVerifyMode = AutopilotVerifyMode.VERIFY
     seq_counter: int = 0
     elapsed_offset_ms: float = 0.0
     events: list[AutopilotEventLog] = field(default_factory=list)
@@ -926,6 +934,9 @@ def _team_summary(ts: _TeamState) -> AutopilotTeamSummary:
         input_tokens=ts.input_tokens,
         rounds=ts.rounds,
         verified_count=ts.verified_count,
+        fast_checked_count=ts.fast_checked_count,
+        cache_hits=ts.cache_hits,
+        verification_mode=ts.verification_mode,
         withdrawn_count=ts.withdrawn_count,
         cross_model_relays=ts.cross_model_relays,
         best_metric=ts.best_metric,
@@ -1225,6 +1236,150 @@ class AutopilotEngine:
         ts.model_by_const[node.const_name] = proved_by_model
         return outcome, node, relayed_from
 
+    async def _fast_check_and_reuse(
+        self,
+        ts: _TeamState,
+        *,
+        desired_ident: str,
+        title: str,
+        summary: str,
+        raw_code: str,
+        proved_by_model: str,
+        on_fast_start: Callable[[str], Awaitable[None]] | None = None,
+    ) -> tuple[VerifyOutcome, BlockNode | None, list[str], str]:
+        """Fast mode: reuse cached T0 blocks or run GigaLean T3 static scan with zero fresh Lean kernel wait."""
+        code = strip_comments(raw_code).strip()
+        if not _has_single_theorem(code):
+            return (
+                VerifyOutcome(
+                    ok=False, stage="syntax", ident=desired_ident,
+                    error="Lean source must contain exactly one theorem declaration.",
+                ),
+                None,
+                [],
+                "UNVERIFIED",
+            )
+        if len(code) > MAX_CODE_CHARS:
+            return (
+                VerifyOutcome(
+                    ok=False, stage="syntax", ident=desired_ident,
+                    error="Lean source exceeds maximum allowed size.",
+                ),
+                None,
+                [],
+                "UNVERIFIED",
+            )
+        base_ident = desired_ident or declared_ident(code) or title or "Lemma"
+        ident = await asyncio.to_thread(self.stores.next_unique_ident, ts.session_id, base_ident)
+        code = rename_declared(code, ident)
+        statement = extract_statement(code)
+
+        # Check VBM T0 cache first (session + global zero-dep store).
+        found = await asyncio.to_thread(
+            self.stores.lookup_cached, ts.session_id, code=code, use_global=True
+        )
+        if found is not None:
+            node, source = found
+            materialized = node
+            if source == "global":
+                try:
+                    materialized = await asyncio.to_thread(
+                        self.stores.materialize_global_block, ts.session_id, node
+                    )
+                except GlobalCacheConflict:
+                    materialized = None
+            if materialized is not None:
+                ts.cache_hits += 1
+                ts.model_by_const[materialized.const_name] = proved_by_model
+                return (
+                    VerifyOutcome(
+                        ok=True,
+                        stage="cache",
+                        ident=materialized.const_name,
+                        pretty_type=materialized.pretty_type or materialized.statement or statement,
+                        kernel_ms=0.0,
+                        elapsed_ms=0.0,
+                    ),
+                    materialized,
+                    [],
+                    "T0_CACHED",
+                )
+
+        if on_fast_start is not None:
+            await on_fast_start(ident)
+
+        # Static scan via GigaLean (T3) when available, with local regex fallback.
+        t_scan = time.perf_counter()
+        audited_by_gigalean = False
+        if self.gigalean is not None and callable(getattr(self.gigalean, "audit_lean", None)):
+            try:
+                audit = await self.gigalean.audit_lean(code)
+                if audit is not None and (audit.ok or audit.sorry_lines or audit.axioms):
+                    audited_by_gigalean = bool(audit.ok)
+                    if not audit.sorry_free or audit.sorry_lines:
+                        return (
+                            VerifyOutcome(
+                                ok=False, stage="static_scan", ident=ident,
+                                error="Static scan rejected proof: contains sorry.",
+                                elapsed_ms=round((time.perf_counter() - t_scan) * 1000.0, 2),
+                            ),
+                            None,
+                            [],
+                            "UNVERIFIED",
+                        )
+                    if not audit.axiom_free or audit.axioms:
+                        return (
+                            VerifyOutcome(
+                                ok=False, stage="static_scan", ident=ident,
+                                error="Static scan rejected proof: declares custom axioms.",
+                                elapsed_ms=round((time.perf_counter() - t_scan) * 1000.0, 2),
+                            ),
+                            None,
+                            [],
+                            "UNVERIFIED",
+                        )
+            except (GigaLeanBridgeError, Exception):
+                audited_by_gigalean = False
+
+        if _FAST_BAD_SORRY_RE.search(code):
+            return (
+                VerifyOutcome(
+                    ok=False, stage="static_scan", ident=ident,
+                    error="Fast scan rejected proof: contains sorry/admit.",
+                    elapsed_ms=round((time.perf_counter() - t_scan) * 1000.0, 2),
+                ),
+                None,
+                [],
+                "UNVERIFIED",
+            )
+        if _FAST_BAD_AXIOM_RE.search(code):
+            return (
+                VerifyOutcome(
+                    ok=False, stage="static_scan", ident=ident,
+                    error="Fast scan rejected proof: declares custom axiom.",
+                    elapsed_ms=round((time.perf_counter() - t_scan) * 1000.0, 2),
+                ),
+                None,
+                [],
+                "UNVERIFIED",
+            )
+
+        ts.fast_checked_count += 1
+        trust_lvl = "T3_STATIC" if audited_by_gigalean else "UNVERIFIED"
+        return (
+            VerifyOutcome(
+                ok=True,
+                stage="static_scan",
+                ident=ident,
+                pretty_type=statement,
+                kernel_ms=0.0,
+                elapsed_ms=round((time.perf_counter() - t_scan) * 1000.0, 2),
+            ),
+            None,
+            [],
+            trust_lvl,
+        )
+
     @staticmethod
     def _sync_store_counts(stores: SessionStoreManager, ts: _TeamState) -> None:
         dag = stores.get_dag(ts.session_id)
@@ -1248,12 +1403,18 @@ class AutopilotEngine:
         problem = req.custom_problem.strip() or challenge_base.problem
         challenge = challenge_base.model_copy(update={"problem": problem})
 
-        v_err = self._verifier_problem()
-        if v_err:
-            yield ("error", {"message": v_err})
-            return
-
-        mathlib, base_import = await self._lean_env()
+        v_mode = req.verification_mode
+        if v_mode == AutopilotVerifyMode.VERIFY:
+            v_err = self._verifier_problem()
+            if v_err:
+                yield ("error", {"message": v_err})
+                return
+            mathlib, base_import = await self._lean_env()
+        else:
+            try:
+                mathlib, base_import = await self._lean_env()
+            except Exception:
+                mathlib, base_import = False, "Init"
         run_id = uuid.uuid4().hex[:8]
         t0 = time.perf_counter()
 
@@ -1314,6 +1475,7 @@ class AutopilotEngine:
             stall_floor: StallFloor = StallFloor.NONE,
             const_name: str = "",
             lean_code: str = "",
+            trust_level: str = "",
             metric_value: float | None = None,
             kernel_ms: float | None = None,
         ) -> None:
@@ -1331,6 +1493,7 @@ class AutopilotEngine:
                 detail=detail,
                 const_name=const_name,
                 lean_code=lean_code,
+                trust_level=trust_level,
                 metric_value=metric_value,
                 effective_work_w=ts.effective_work_w,
                 kernel_ms=kernel_ms,
@@ -1481,6 +1644,7 @@ class AutopilotEngine:
                     model_ids=rotated,
                     frontier=[sg.model_copy(deep=True) for sg in seed_subgoals],
                     best_metric=None,
+                    verification_mode=v_mode,
                 )
             )
         if req.include_solo_baseline:
@@ -1500,6 +1664,7 @@ class AutopilotEngine:
                     model_ids=[solo_model],
                     frontier=[sg.model_copy(deep=True) for sg in seed_subgoals],
                     best_metric=None,
+                    verification_mode=v_mode,
                 )
             )
 
@@ -1512,6 +1677,7 @@ class AutopilotEngine:
             base_import=base_import,
             gl_hits=list(gl_hits),
             teams=teams,
+            verification_mode=v_mode,
         )
         self._store_run(run_state)
 
@@ -1520,6 +1686,7 @@ class AutopilotEngine:
             {
                 "run_id": run_id,
                 "mode": req.mode.value,
+                "verification_mode": v_mode.value,
                 "challenge": challenge.model_dump(mode="json"),
                 "mathlib_loaded": mathlib,
                 "gigalean_hits": [h.model_dump(mode="json") for h in gl_hits],
@@ -1583,6 +1750,7 @@ class AutopilotEngine:
             "autopilot.done",
             {
                 "run_id": run_id,
+                "verification_mode": v_mode.value,
                 "elapsed_ms": elapsed_ms,
                 "winner_team_id": winner.team_id if winner else None,
                 "winner_label": winner.label if winner else None,
@@ -1601,10 +1769,13 @@ class AutopilotEngine:
         if run is None:
             yield ("error", {"message": "Run session expired or not found; start a new run."})
             return
-        v_err = self._verifier_problem()
-        if v_err:
-            yield ("error", {"message": v_err})
-            return
+        v_mode = req.verification_mode or run.verification_mode
+        if v_mode == AutopilotVerifyMode.VERIFY:
+            v_err = self._verifier_problem()
+            if v_err:
+                yield ("error", {"message": v_err})
+                return
+        run.verification_mode = v_mode
 
         candidate_models = list(req.models or run.last_req.models)
         ready = self._ready_models(candidate_models, api_keys)
@@ -1630,6 +1801,7 @@ class AutopilotEngine:
                 "reviewer_model": reviewer_model,
                 "model_overrides": merged_overrides,
                 "mode": AutopilotMode.LIVE,
+                "verification_mode": v_mode,
             }
         )
         run.last_req = eff_req
@@ -1685,6 +1857,7 @@ class AutopilotEngine:
             stall_floor: StallFloor = StallFloor.NONE,
             const_name: str = "",
             lean_code: str = "",
+            trust_level: str = "",
             metric_value: float | None = None,
             kernel_ms: float | None = None,
         ) -> None:
@@ -1701,6 +1874,7 @@ class AutopilotEngine:
                 detail=detail,
                 const_name=const_name,
                 lean_code=lean_code,
+                trust_level=trust_level,
                 metric_value=metric_value,
                 effective_work_w=ts.effective_work_w,
                 kernel_ms=kernel_ms,
@@ -1749,6 +1923,7 @@ class AutopilotEngine:
             elif req.models and ts.is_solo:
                 ts.model_ids = [ready[0]]
             ts.status = AutopilotStatus.RUNNING
+            ts.verification_mode = v_mode
             if sg_title or sg_stmt or note:
                 ts.solved = False
             if note:
@@ -1768,6 +1943,7 @@ class AutopilotEngine:
             "autopilot.resumed",
             {
                 "run_id": run.run_id,
+                "verification_mode": v_mode.value,
                 "extra_rounds": req.extra_rounds,
                 "extra_work_tokens": req.extra_work_tokens,
                 "steering_note": note,
@@ -1859,6 +2035,7 @@ class AutopilotEngine:
             "autopilot.done",
             {
                 "run_id": run.run_id,
+                "verification_mode": v_mode.value,
                 "elapsed_ms": total_elapsed,
                 "winner_team_id": winner.team_id if winner else None,
                 "winner_label": winner.label if winner else None,
@@ -2179,16 +2356,31 @@ class AutopilotEngine:
             if act.kind == "fail":
                 ts.effective_work_w += act.w_tokens
                 ts.input_tokens += act.in_tokens
-                outcome, _, _ = await self._verify_and_admit(
-                    ts,
-                    desired_ident=act.ident,
-                    title=act.title,
-                    summary=act.detail,
-                    raw_code=act.lean_code,
-                    proved_by_model=m_label,
-                    base_import=base_import,
-                    emit_on_success=False,
-                )
+                if ts.verification_mode == AutopilotVerifyMode.FAST:
+                    outcome, _, _, _ = await self._fast_check_and_reuse(
+                        ts,
+                        desired_ident=act.ident,
+                        title=act.title,
+                        summary=act.detail,
+                        raw_code=act.lean_code,
+                        proved_by_model=m_label,
+                    )
+                    if outcome.ok:
+                        outcome = VerifyOutcome(
+                            ok=False, stage="static_scan", ident=act.ident,
+                            error=act.detail or "Known dead end skipped in Fast mode (run Verify for Lean kernel diagnostic).",
+                        )
+                else:
+                    outcome, _, _ = await self._verify_and_admit(
+                        ts,
+                        desired_ident=act.ident,
+                        title=act.title,
+                        summary=act.detail,
+                        raw_code=act.lean_code,
+                        proved_by_model=m_label,
+                        base_import=base_import,
+                        emit_on_success=False,
+                    )
                 diag = _clip(outcome.error or act.detail, 260)
                 ts.dead_ends.append(f"R{act.round_num} {act.ident}: [{outcome.stage}] {diag}")
                 ts.scratchpad.append(diag)
@@ -2212,17 +2404,28 @@ class AutopilotEngine:
             # prove
             ts.effective_work_w += act.w_tokens
             ts.input_tokens += act.in_tokens
-            outcome, node, relayed_from = await self._verify_and_admit(
-                ts,
-                desired_ident=act.ident,
-                title=act.title,
-                summary=act.detail,
-                raw_code=act.lean_code,
-                proved_by_model=m_label,
-                base_import=base_import,
-                emit_on_success=True,
-            )
-            if not outcome.ok or node is None:
+            if ts.verification_mode == AutopilotVerifyMode.FAST:
+                outcome, node, relayed_from, trust_lvl = await self._fast_check_and_reuse(
+                    ts,
+                    desired_ident=act.ident,
+                    title=act.title,
+                    summary=act.detail,
+                    raw_code=act.lean_code,
+                    proved_by_model=m_label,
+                )
+            else:
+                outcome, node, relayed_from = await self._verify_and_admit(
+                    ts,
+                    desired_ident=act.ident,
+                    title=act.title,
+                    summary=act.detail,
+                    raw_code=act.lean_code,
+                    proved_by_model=m_label,
+                    base_import=base_import,
+                    emit_on_success=True,
+                )
+                trust_lvl = "T0_KERNEL"
+            if not outcome.ok or (ts.verification_mode == AutopilotVerifyMode.VERIFY and node is None):
                 diag = _clip(outcome.error or "kernel rejected theorem", 260)
                 ts.dead_ends.append(f"R{act.round_num} {act.ident}: [{outcome.stage}] {diag}")
                 await emit_event(
@@ -2234,7 +2437,9 @@ class AutopilotEngine:
                 await emit_team(ts)
                 continue
 
-            await asyncio.to_thread(self._sync_store_counts, self.stores, ts)
+            if node is not None:
+                await asyncio.to_thread(self._sync_store_counts, self.stores, ts)
+            ev_const = node.const_name if node is not None else outcome.ident
             metric_val: float | None = None
             if challenge.goal_kind == "bound_tighten" and extractor is not None:
                 metric_val = extractor(outcome.pretty_type)
@@ -2244,24 +2449,35 @@ class AutopilotEngine:
                 for sg in ts.frontier:
                     if sg.id == act.subgoal_id:
                         sg.status = SubgoalStatus.VERIFIED
-                        sg.verified_const_name = node.const_name
+                        sg.verified_const_name = ev_const
                         sg.proved_by_model = m_label
                         sg.metric_value = metric_val
                         sg.attempts += 1
 
             ts.last_stall_floor = StallFloor.NONE
+            if node is not None:
+                ev_detail = act.detail + (f" · deps: {', '.join(node.direct_dep_names)}" if node.direct_dep_names else "")
+                if trust_lvl == "T0_CACHED":
+                    ev_detail = f"T0 VBM cache hit · {ev_detail}"
+            else:
+                ev_detail = (
+                    f"Fast scan (T3 · no fresh Lean kernel wait) · {act.detail}"
+                    if trust_lvl == "T3_STATIC"
+                    else f"Fast draft (unverified · no fresh Lean kernel wait) · {act.detail}"
+                )
             await emit_event(
                 ts,
                 action=LeverAction.VERIFIED,
                 model=m_label,
                 title=act.title,
-                detail=act.detail + (f" · deps: {', '.join(node.direct_dep_names)}" if node.direct_dep_names else ""),
-                const_name=node.const_name,
+                detail=ev_detail,
+                const_name=ev_const,
                 lean_code=act.lean_code,
+                trust_level=trust_lvl,
                 metric_value=metric_val,
                 kernel_ms=outcome.kernel_ms,
             )
-            if relayed_from:
+            if relayed_from and node is not None:
                 ts.cross_model_relays += len(relayed_from)
                 await emit_event(
                     ts,
@@ -2281,17 +2497,27 @@ class AutopilotEngine:
             await emit_work_point(ts, LeverAction.SOLVED if ts.solved else LeverAction.VERIFIED)
             if ts.solved:
                 ts.status = AutopilotStatus.SOLVED
+                solved_detail = (
+                    (
+                        f"Certified {challenge.metric_label}: {ts.best_metric:g}"
+                        if challenge.goal_kind == "bound_tighten" and ts.best_metric is not None
+                        else f"All {len(ts.frontier)} subgoals verified in Lean 4.36."
+                    )
+                    if node is not None
+                    else (
+                        f"Fast-checked {challenge.metric_label}: {ts.best_metric:g} (no fresh Lean kernel wait)"
+                        if challenge.goal_kind == "bound_tighten" and ts.best_metric is not None
+                        else f"All {len(ts.frontier)} subgoals fast-checked (no fresh Lean kernel wait)."
+                    )
+                )
                 await emit_event(
                     ts,
                     action=LeverAction.SOLVED,
                     model=m_label,
                     title=f"{ts.label} solved {challenge.title}",
-                    detail=(
-                        f"Certified {challenge.metric_label}: {ts.best_metric:g}"
-                        if challenge.goal_kind == "bound_tighten" and ts.best_metric is not None
-                        else f"All {len(ts.frontier)} subgoals verified in Lean 4.36."
-                    ),
-                    const_name=node.const_name,
+                    detail=solved_detail,
+                    const_name=ev_const,
+                    trust_level=trust_lvl,
                     metric_value=ts.best_metric,
                 )
                 await emit_team(ts)
@@ -2425,6 +2651,14 @@ class AutopilotEngine:
                     detail=f"Checking {v_ident} ({ref_count} .olean dep(s))",
                 )
 
+            async def _on_fast(v_ident: str) -> None:
+                await emit_activity(
+                    ts,
+                    phase="fast_scanning",
+                    model="GigaLean",
+                    detail=f"Fast checking {v_ident} (VBM cache + static scan)",
+                )
+
             if not lean_code:
                 consecutive_fails += 1
                 ts.dead_ends.append(f"R{ts.rounds}: empty lean_code")
@@ -2436,19 +2670,34 @@ class AutopilotEngine:
                 )
                 await emit_work_point(ts, LeverAction.REJECTED)
             else:
-                outcome, node, relayed_from = await self._verify_and_admit(
-                    ts,
-                    desired_ident=ident,
-                    title=title,
-                    summary=notes,
-                    raw_code=lean_code,
-                    proved_by_model=worker_label,
-                    base_import=base_import,
-                    emit_on_success=True,
-                    on_verify_start=_on_verify,
-                )
-                if outcome.ok and node is not None:
-                    await asyncio.to_thread(self._sync_store_counts, self.stores, ts)
+                if ts.verification_mode == AutopilotVerifyMode.FAST:
+                    outcome, node, relayed_from, trust_lvl = await self._fast_check_and_reuse(
+                        ts,
+                        desired_ident=ident,
+                        title=title,
+                        summary=notes,
+                        raw_code=lean_code,
+                        proved_by_model=worker_label,
+                        on_fast_start=_on_fast,
+                    )
+                else:
+                    outcome, node, relayed_from = await self._verify_and_admit(
+                        ts,
+                        desired_ident=ident,
+                        title=title,
+                        summary=notes,
+                        raw_code=lean_code,
+                        proved_by_model=worker_label,
+                        base_import=base_import,
+                        emit_on_success=True,
+                        on_verify_start=_on_verify,
+                    )
+                    trust_lvl = "T0_KERNEL"
+                if outcome.ok and (ts.verification_mode == AutopilotVerifyMode.FAST or node is not None):
+                    if node is not None:
+                        await asyncio.to_thread(self._sync_store_counts, self.stores, ts)
+                    ev_const = node.const_name if node is not None else outcome.ident
+                    ev_lean = node.lean_code if node is not None else lean_code
                     consecutive_fails = 0
                     refreshes_since_progress = 0
                     ts.last_stall_floor = StallFloor.NONE
@@ -2469,22 +2718,30 @@ class AutopilotEngine:
                             )
                         ):
                             active_sg.status = SubgoalStatus.VERIFIED
-                            active_sg.verified_const_name = node.const_name
+                            active_sg.verified_const_name = ev_const
                             active_sg.proved_by_model = worker_label
                             active_sg.metric_value = metric_val
 
+                    if node is not None:
+                        ev_detail = notes + (f" · deps: {', '.join(node.direct_dep_names)}" if node.direct_dep_names else "")
+                        if trust_lvl == "T0_CACHED":
+                            ev_detail = f"T0 VBM cache hit · {ev_detail}" if notes else "T0 VBM cache hit"
+                    else:
+                        tag = "Fast scan (T3 · no fresh Lean kernel wait)" if trust_lvl == "T3_STATIC" else "Fast draft (unverified · no fresh Lean kernel wait)"
+                        ev_detail = f"{tag} · {notes}" if notes else tag
                     await emit_event(
                         ts,
                         action=LeverAction.VERIFIED,
                         model=worker_label,
                         title=title,
-                        detail=notes + (f" · deps: {', '.join(node.direct_dep_names)}" if node.direct_dep_names else ""),
-                        const_name=node.const_name,
-                        lean_code=node.lean_code,
+                        detail=ev_detail,
+                        const_name=ev_const,
+                        lean_code=ev_lean,
+                        trust_level=trust_lvl,
                         metric_value=metric_val,
                         kernel_ms=outcome.kernel_ms,
                     )
-                    if relayed_from:
+                    if relayed_from and node is not None:
                         ts.cross_model_relays += len(relayed_from)
                         await emit_event(
                             ts,
@@ -2503,17 +2760,27 @@ class AutopilotEngine:
                     await emit_work_point(ts, LeverAction.SOLVED if ts.solved else LeverAction.VERIFIED)
                     if ts.solved:
                         ts.status = AutopilotStatus.SOLVED
+                        solved_detail = (
+                            (
+                                f"Kernel-certified {challenge.metric_label}: {ts.best_metric:g}"
+                                if challenge.goal_kind == "bound_tighten" and ts.best_metric is not None
+                                else f"All {len(ts.frontier)} subgoals kernel-verified."
+                            )
+                            if node is not None
+                            else (
+                                f"Fast-checked {challenge.metric_label}: {ts.best_metric:g} (no fresh Lean kernel wait)"
+                                if challenge.goal_kind == "bound_tighten" and ts.best_metric is not None
+                                else f"All {len(ts.frontier)} subgoals fast-checked (no fresh Lean kernel wait)."
+                            )
+                        )
                         await emit_event(
                             ts,
                             action=LeverAction.SOLVED,
                             model=worker_label,
                             title=f"{ts.label} solved {challenge.title}",
-                            detail=(
-                                f"Kernel-certified {challenge.metric_label}: {ts.best_metric:g}"
-                                if challenge.goal_kind == "bound_tighten" and ts.best_metric is not None
-                                else f"All {len(ts.frontier)} subgoals kernel-verified."
-                            ),
-                            const_name=node.const_name,
+                            detail=solved_detail,
+                            const_name=ev_const,
+                            trust_level=trust_lvl,
                             metric_value=ts.best_metric,
                         )
                         await emit_activity(ts, phase="idle", model=worker_label, detail="Solved")

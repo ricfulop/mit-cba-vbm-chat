@@ -497,3 +497,195 @@ def test_build_topological_lean_bundle_orders_deps():
     bundle = build_topological_lean_bundle(dag, title="Topo Test")
     assert bundle.index("theorem Stored.Parent") < bundle.index("theorem Stored.Child")
     assert "abc123" in bundle
+
+
+def test_autopilot_fast_mode_skips_lean_kernel_and_reuses_cache(tmp_path: Path):
+    class _SpyVerifier(_FakeVerifier):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def verify_theorem_async(self, *args: Any, **kwargs: Any) -> VerifyOutcome:
+            self.calls += 1
+            return await super().verify_theorem_async(*args, **kwargs)
+
+    class _FastGl(_FakeGigaLean):
+        def __init__(self) -> None:
+            self.audits = 0
+
+        async def audit_lean(self, lean_code: str) -> StaticAuditResult:
+            self.audits += 1
+            if "sorry" in lean_code:
+                return StaticAuditResult(ok=True, sorry_free=False, sorry_lines=[1], axiom_free=True)
+            return StaticAuditResult(ok=True, sorry_free=True, axiom_free=True)
+
+    spy = _SpyVerifier()
+    gl = _FastGl()
+    app = create_app(_make_settings(tmp_path / "fast"), spy, gl, _FakeAutopilotLlm(configured=False))
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/autopilot/stream",
+            json={
+                "challenge_id": "henon-radius",
+                "mode": "kernel_demo",
+                "verification_mode": "fast",
+                "team_count": 1,
+                "include_solo_baseline": False,
+            },
+        )
+        assert r.status_code == 200
+        events = _parse_sse(r.text)
+        start = next(p for n, p in events if n == "autopilot.start")
+        done = next(p for n, p in events if n == "autopilot.done")
+        assert start["verification_mode"] == "fast"
+        assert done["verification_mode"] == "fast"
+        assert spy.calls == 0
+        assert gl.audits > 0
+        verified_evs = [p for n, p in events if n == "autopilot.event" and p["action"] == "verified"]
+        assert verified_evs
+        assert all(ev["trust_level"] in {"T3_STATIC", "T0_CACHED", "UNVERIFIED"} for ev in verified_evs)
+        assert done["teams"][0]["fast_checked_count"] > 0
+
+    # Also test direct _fast_check_and_reuse rejects `sorry` and reuses cached T0 blocks
+    import asyncio
+    from backend.autoresearch import _TeamState
+    from backend.models import AutopilotVerifyMode
+
+    async def _check_cache_and_sorry() -> None:
+        engine = app.state.autopilot
+        sid = "sess_fast_cache_01"
+        cached_code = "theorem Stored.CachedAdd (a b : Nat) : a + b = b + a := Nat.add_comm a b"
+        cached_stmt = "∀ (a b : Nat), a + b = b + a"
+        blk_id, mod_name, out_olean = app.state.stores.prepare_emission_target(
+            sid, "Stored.CachedAdd", cached_stmt, cached_code
+        )
+        out_olean.parent.mkdir(parents=True, exist_ok=True)
+        out_olean.write_bytes(b"olean")
+        sha = hashlib.sha256(b"olean").hexdigest()
+        node = app.state.stores.admit_verified(
+            sid,
+            block_id=blk_id,
+            mod_name=mod_name,
+            const_name="Stored.CachedAdd",
+            statement=cached_stmt,
+            lean_code=cached_code,
+            pretty_type=cached_stmt,
+            title="Cached add",
+            summary="",
+            verdict={"ok": True, "decl_name": "Stored.CachedAdd", "axioms": [], "deps": []},
+            olean_path=out_olean,
+            olean_sha256=sha,
+            proved_by_model="test",
+            kernel_ms=1.0,
+            elab_ms=1.0,
+            base_import="Init",
+            promote_global=False,
+        )
+        ts = _TeamState(
+            team_id="t1", label="Team 1", session_id=sid, is_solo=False,
+            strategy_basin="Fast", model_ids=[ModelId.NEON], frontier=[], best_metric=None,
+            verification_mode=AutopilotVerifyMode.FAST,
+        )
+        bad_out, bad_node, _, bad_trust = await engine._fast_check_and_reuse(
+            ts, desired_ident="Stored.BadSorry", title="Bad", summary="",
+            raw_code="theorem Stored.BadSorry : True := by sorry", proved_by_model="Neon",
+        )
+        assert bad_out.ok is False and bad_node is None and bad_trust == "UNVERIFIED"
+
+        hit_out, hit_node, _, hit_trust = await engine._fast_check_and_reuse(
+            ts, desired_ident="Stored.CachedAdd", title="Cached add", summary="",
+            raw_code="theorem Stored.CachedAdd (a b : Nat) : a + b = b + a := Nat.add_comm a b",
+            proved_by_model="Neon",
+        )
+        assert hit_out.ok is True
+        assert hit_node is not None and hit_node.const_name == node.const_name
+        assert hit_trust == "T0_CACHED"
+        assert ts.cache_hits == 1
+        assert spy.calls == 0
+
+    (tmp_path / "cached.olean").write_bytes(b"olean")
+    asyncio.run(_check_cache_and_sorry())
+
+
+def test_autopilot_fast_to_verify_continue(tmp_path: Path):
+    class _SpyVerifier(_FakeVerifier):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def verify_theorem_async(self, *args: Any, **kwargs: Any) -> VerifyOutcome:
+            self.calls += 1
+            return await super().verify_theorem_async(*args, **kwargs)
+
+    class _ShortLlm(_FakeAutopilotLlm):
+        async def complete_json(
+            self, model: ModelId, system_prompt: str, user_prompt: str, *,
+            api_keys: Any = None, model_override: str | None = None, max_tokens: int = 2000,
+        ) -> tuple[dict[str, Any], LlmUsage]:
+            self.attempt_count += 1
+            if "USER STEERING" in user_prompt or self.attempt_count >= 2:
+                return (
+                    {
+                        "title": "Tight escape R*=6",
+                        "ident": "Stored.Henon_EscapeR6",
+                        "lean_code": (
+                            "theorem Stored.Henon_EscapeR6 (x y b c : Int) (hb : b.natAbs ≤ 4) "
+                            "(hc : c.natAbs ≤ 12) (hy : y.natAbs ≤ x.natAbs) (hx : 6 < x.natAbs) : "
+                            "x.natAbs < (x * x + c - b * y).natAbs := by omega"
+                        ),
+                        "notes": "Solved R*=6",
+                    },
+                    LlmUsage(input_tokens=100, output_tokens=50, model_name="fake", elapsed_ms=1.0),
+                )
+            return (
+                {
+                    "title": "Wide escape R=24",
+                    "ident": "Stored.Henon_EscapeR24",
+                    "lean_code": (
+                        "theorem Stored.Henon_EscapeR24 (x y b c : Int) (hb : b.natAbs ≤ 4) "
+                        "(hc : c.natAbs ≤ 12) (hy : y.natAbs ≤ x.natAbs) (hx : 24 < x.natAbs) : "
+                        "x.natAbs < (x * x + c - b * y).natAbs := by omega"
+                    ),
+                    "notes": "Initial bound",
+                },
+                LlmUsage(input_tokens=80, output_tokens=40, model_name="fake", elapsed_ms=1.0),
+            )
+
+    spy = _SpyVerifier()
+    app = create_app(_make_settings(tmp_path / "f2v"), spy, _FakeGigaLean(), _ShortLlm(configured=True))
+    with TestClient(app) as client:
+        r1 = client.post(
+            "/api/autopilot/stream",
+            json={
+                "challenge_id": "henon-radius",
+                "mode": "live",
+                "verification_mode": "fast",
+                "team_count": 1,
+                "max_rounds": 1,
+                "include_solo_baseline": False,
+            },
+        )
+        assert r1.status_code == 200
+        d1 = next(p for n, p in _parse_sse(r1.text) if n == "autopilot.done")
+        assert d1["verification_mode"] == "fast"
+        assert spy.calls == 0
+
+        r2 = client.post(
+            "/api/autopilot/continue",
+            json={
+                "run_id": d1["run_id"],
+                "extra_rounds": 2,
+                "extra_work_tokens": 12000,
+                "steering_note": "Prove tight R*=6 in Lean kernel",
+                "verification_mode": "verify",
+            },
+        )
+        assert r2.status_code == 200
+        ev2 = _parse_sse(r2.text)
+        resumed = next(p for n, p in ev2 if n == "autopilot.resumed")
+        d2 = next(p for n, p in ev2 if n == "autopilot.done")
+        assert resumed["verification_mode"] == "verify"
+        assert d2["verification_mode"] == "verify"
+        assert spy.calls >= 1
+        assert any(
+            n == "autopilot.event" and p["action"] == "verified" and p["trust_level"] == "T0_KERNEL"
+            for n, p in ev2
+        )

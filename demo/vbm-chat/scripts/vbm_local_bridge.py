@@ -574,7 +574,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     for item in args.allow_origin:
         raw_origins.extend(part.strip() for part in item.split(",") if part.strip())
     if not raw_origins:
-        raw_origins = ["http://127.0.0.1:8080", "http://localhost:8080"]
+        raw_origins = [
+            "https://vbm.gigalean.org",
+            "https://gigalean-vbm.fly.dev",
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
+        ]
 
     server = create_server(safe_host, args.port, allowed_origins=raw_origins, token=args.token or None)
     host_disp = f"[{safe_host}]" if ":" in safe_host else safe_host

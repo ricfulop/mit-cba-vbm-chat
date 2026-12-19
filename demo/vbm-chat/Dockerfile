@@ -55,13 +55,14 @@ COPY --chown=vbm:vbm inference/dev8/lean /app/inference/dev8/lean
 COPY --chown=vbm:vbm inference/dev8/python /app/inference/dev8/python
 COPY --chown=vbm:vbm demo/vbm-chat /app/demo/vbm-chat
 
-RUN chmod +x /app/demo/vbm-chat/scripts/build_lean.sh
+RUN chmod +x /app/demo/vbm-chat/scripts/build_lean.sh /app/demo/vbm-chat/scripts/fly_entrypoint.sh /app/demo/vbm-chat/scripts/bootstrap_mathlib_volume.sh
 
 # Build vbm-chat-verifier (and fetch prebuilt Mathlib 4.36.0 .olean cache when WITH_MATHLIB=1)
 USER vbm
 RUN rm -rf /app/demo/vbm-chat/lean/.lake /app/demo/vbm-chat/lean/.lean_path /app/inference/dev8/lean/.lake \
     && if [ "${WITH_MATHLIB}" = "1" ]; then \
-      ./demo/vbm-chat/scripts/build_lean.sh --mathlib; \
+      ./demo/vbm-chat/scripts/build_lean.sh --mathlib \
+      && rm -rf /home/vbm/.cache/mathlib /app/demo/vbm-chat/lean/.lake/packages/*/.git; \
     else \
       ./demo/vbm-chat/scripts/build_lean.sh; \
     fi
@@ -79,11 +80,11 @@ ENV VBM_CHAT_BASE_MODS=Init \
 FROM variant-${WITH_MATHLIB} AS final
 
 WORKDIR /app/demo/vbm-chat
-USER vbm
+USER root
 
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
   CMD curl -fsS http://127.0.0.1:8080/api/health || exit 1
 
-CMD ["uvicorn", "backend.app:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips=*", "--timeout-keep-alive", "30", "--backlog", "2048"]
+CMD ["/app/demo/vbm-chat/scripts/fly_entrypoint.sh"]

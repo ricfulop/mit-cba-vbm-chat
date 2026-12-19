@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import json
 import logging
 import os
+import re
 import secrets
 import time
 from typing import Any
@@ -374,6 +375,58 @@ def create_app(
             media_type="text/x-python; charset=utf-8",
             headers={
                 "Content-Disposition": 'attachment; filename="vbm_local_bridge.py"',
+                "Cache-Control": "public, max-age=300",
+            },
+        )
+
+    _SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.-]+(?::[0-9]{1,5})?$")
+
+    @app.get("/api/local-bridge/install.sh")
+    async def local_bridge_install_sh(request: Request) -> PlainTextResponse:
+        raw_proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip().lower()
+        proto = raw_proto if raw_proto in {"http", "https"} else "https"
+        raw_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+        if raw_host and _SAFE_HOST_RE.fullmatch(raw_host):
+            origin = f"{proto}://{raw_host}"
+        else:
+            origin = "https://vbm.gigalean.org"
+        script = "\n".join([
+            "#!/usr/bin/env bash",
+            "set -euo pipefail",
+            "",
+            f'ORIGIN="{origin}"',
+            'DEST="${HOME}/.local/bin/vbm_local_bridge.py"',
+            'mkdir -p "${HOME}/.local/bin"',
+            "",
+            'if ! command -v python3 >/dev/null 2>&1; then',
+            '  echo "error: python3 is required to run VBM Local CLI Bridge" >&2',
+            '  exit 1',
+            'fi',
+            "",
+            'echo "Installing VBM Local CLI Bridge from ${ORIGIN} ..."',
+            'curl -fsSL "${ORIGIN}/api/local-bridge/script" -o "${DEST}"',
+            'chmod +x "${DEST}"',
+            "",
+            'DETECTED=()',
+            'for cli in agy claude codex; do',
+            '  if command -v "${cli}" >/dev/null 2>&1; then',
+            '    DETECTED+=("${cli}")',
+            '  fi',
+            'done',
+            'if [ "${#DETECTED[@]}" -gt 0 ]; then',
+            '  echo "Detected CLI subscriptions: ${DETECTED[*]}"',
+            'else',
+            '  echo "No CLI tools (agy, claude, codex) found in PATH yet — install & log in to use subscription models."',
+            'fi',
+            "",
+            'exec python3 "${DEST}" --allow-origin "${ORIGIN}" "$@"',
+            "",
+        ])
+        return PlainTextResponse(
+            content=script,
+            media_type="text/x-shellscript; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="install-vbm-bridge.sh"',
                 "Cache-Control": "public, max-age=300",
             },
         )

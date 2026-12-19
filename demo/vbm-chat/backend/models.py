@@ -111,7 +111,7 @@ class StaticAuditResult(BaseModel):
 
 class VerifyOutcome(BaseModel):
     ok: bool
-    stage: Literal["cache", "syntax", "firewall", "elab", "audit", "emit", "done", "infra"] = "done"
+    stage: Literal["cache", "syntax", "static_scan", "firewall", "elab", "audit", "emit", "done", "infra"] = "done"
     ident: str = ""
     verdict: dict[str, Any] = Field(default_factory=dict)
     pretty_type: str = ""
@@ -421,6 +421,11 @@ class AutopilotMode(StrEnum):
     KERNEL_DEMO = "kernel_demo"
 
 
+class AutopilotVerifyMode(StrEnum):
+    FAST = "fast"
+    VERIFY = "verify"
+
+
 class StallFloor(StrEnum):
     NONE = "none"
     SESSION = "session"
@@ -485,6 +490,7 @@ class AutopilotStartRequest(BaseModel):
     challenge_id: str = Field("henon-radius", min_length=1, max_length=64)
     custom_problem: str = Field("", max_length=4000)
     mode: AutopilotMode = AutopilotMode.LIVE
+    verification_mode: AutopilotVerifyMode = AutopilotVerifyMode.VERIFY
     team_count: int = Field(2, ge=1, le=10)
     max_rounds: int = Field(6, ge=1, le=50)
     max_work_tokens: int = Field(32000, ge=1000, le=500000)
@@ -548,6 +554,9 @@ class AutopilotTeamSummary(BaseModel):
     input_tokens: int = 0
     rounds: int = 0
     verified_count: int = 0
+    fast_checked_count: int = 0
+    cache_hits: int = 0
+    verification_mode: AutopilotVerifyMode = AutopilotVerifyMode.VERIFY
     withdrawn_count: int = 0
     cross_model_relays: int = 0
     best_metric: float | None = None
@@ -573,6 +582,7 @@ class AutopilotEventLog(BaseModel):
     detail: str = ""
     const_name: str = ""
     lean_code: str = ""
+    trust_level: str = ""
     metric_value: float | None = None
     effective_work_w: int = 0
     kernel_ms: float | None = None
@@ -591,6 +601,7 @@ class AutopilotContinueRequest(BaseModel):
     models: list[ModelId] | None = None
     reviewer_model: ModelId | None = None
     target_team_ids: list[str] | None = None
+    verification_mode: AutopilotVerifyMode | None = None
     model_overrides: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("models")

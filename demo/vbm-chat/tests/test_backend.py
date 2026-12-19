@@ -1696,3 +1696,18 @@ def test_share_snapshot_roundtrip_and_validation(env):
         "turns": [{"turnId": "big", "right": {"text": "x" * (520 * 1024)}}],
     }
     assert c.post("/api/shares", json=big_payload).status_code == 413
+
+
+def test_local_bridge_install_script_endpoint(env):
+    c = env.client
+    r = c.get("/api/local-bridge/install.sh", headers={"Host": "vbm.gigalean.org", "X-Forwarded-Proto": "https"})
+    assert r.status_code == 200
+    assert "text/x-shellscript" in r.headers.get("content-type", "")
+    assert 'ORIGIN="https://vbm.gigalean.org"' in r.text
+    assert 'exec python3 "${DEST}" --allow-origin "${ORIGIN}" "$@"' in r.text
+
+    # Host header with shell metacharacters falls back safely
+    r_bad = c.get("/api/local-bridge/install.sh", headers={"X-Forwarded-Host": "evil.com$(id)"})
+    assert r_bad.status_code == 200
+    assert 'ORIGIN="https://vbm.gigalean.org"' in r_bad.text
+    assert "$(id)" not in r_bad.text

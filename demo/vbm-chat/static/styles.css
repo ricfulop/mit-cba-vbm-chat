@@ -3470,3 +3470,35 @@ code {
   background: var(--accent-emerald-bg);
   border-color: var(--accent-emerald-border);
 }
+
+/* ---------- Local Bridge Modal & Autoresearch Fast Upgrade ---------- */
+.bridge-option-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.bridge-option-card + .bridge-option-card {
+  margin-top: 12px;
+}
+
+.bridge-cmd-row--top {
+  align-items: flex-start;
+}
+
+.bridge-cmd-code--pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.5;
+}
+
+.ap-verify-btn {
+  margin-left: auto;
+  padding: 2px 8px;
+  font-size: 11px;
+}

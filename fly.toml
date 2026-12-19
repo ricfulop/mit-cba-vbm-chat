@@ -1,0 +1,56 @@
+# High-performance Fly.io production deployment for VBM v8 x GigaLean Chat (Mathlib 4 baked in)
+# Placed at the repository root so Docker build context includes both `inference/dev8/` and `demo/vbm-chat/`.
+# Deploy:
+#   fly volumes create vbm_chat_data --region iad --size 20 -c fly.toml
+#   fly secrets set GEMINI_API_KEY=... ANTHROPIC_API_KEY=... OPENAI_API_KEY=... -c fly.toml
+#   fly deploy -c fly.toml --remote-only
+
+app = "gigalean-vbm"
+primary_region = "iad"
+
+[build]
+  dockerfile = "demo/vbm-chat/Dockerfile"
+  [build.args]
+    WITH_MATHLIB = "0"
+
+[env]
+  VBM_CHAT_DATA_DIR = "/data"
+  VBM_CHAT_BASE_MODS = "Init"
+  VBM_CHAT_HOST = "0.0.0.0"
+  VBM_CHAT_PORT = "8080"
+  VBM_CHAT_LEAN_WORKERS = "2"
+  VBM_CHAT_LEAN_STARTUP_TIMEOUT_S = "240"
+  VBM_CHAT_LEAN_HEALTH_TTL_S = "10"
+  VBM_CHAT_RSS_LIMIT_GIB = "12"
+  VBM_CHAT_RATE_LIMIT_RPM = "60"
+  VBM_CHAT_STATS_TTL_S = "300"
+  VBM_CHAT_SEARCH_CACHE_TTL_S = "300"
+  VBM_CHAT_TRUST_PROXY_HEADERS = "1"
+  VBM_CHAT_USE_GLOBAL_CACHE = "1"
+
+[[mounts]]
+  source = "vbm_chat_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "requests"
+    hard_limit = 200
+    soft_limit = 160
+
+  [[http_service.checks]]
+    grace_period = "60s"
+    interval = "30s"
+    method = "GET"
+    timeout = "10s"
+    path = "/api/health"
+
+[[vm]]
+  size = "performance-8x"
+  memory = "32768mb"

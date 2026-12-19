@@ -5,23 +5,23 @@
 #   fly secrets set GEMINI_API_KEY=... OPENAI_API_KEY=... -c demo/vbm-chat/fly.toml
 #   fly deploy -c demo/vbm-chat/fly.toml
 
-app = "vbm-chat-demo"
+app = "gigalean-vbm"
 primary_region = "iad"
 
 [build]
   dockerfile = "demo/vbm-chat/Dockerfile"
   [build.args]
-    WITH_MATHLIB = "1"
+    WITH_MATHLIB = "0"
 
 [env]
   VBM_CHAT_DATA_DIR = "/data"
-  VBM_CHAT_BASE_MODS = "Mathlib"
+  VBM_CHAT_BASE_MODS = "Init"
   VBM_CHAT_HOST = "0.0.0.0"
   VBM_CHAT_PORT = "8080"
-  VBM_CHAT_LEAN_WORKERS = "4"
-  VBM_CHAT_LEAN_STARTUP_TIMEOUT_S = "180"
+  VBM_CHAT_LEAN_WORKERS = "2"
+  VBM_CHAT_LEAN_STARTUP_TIMEOUT_S = "240"
   VBM_CHAT_LEAN_HEALTH_TTL_S = "10"
-  VBM_CHAT_RSS_LIMIT_GIB = "7"
+  VBM_CHAT_RSS_LIMIT_GIB = "12"
   VBM_CHAT_RATE_LIMIT_RPM = "60"
   VBM_CHAT_STATS_TTL_S = "300"
   VBM_CHAT_SEARCH_CACHE_TTL_S = "300"
@@ -45,7 +45,7 @@ primary_region = "iad"
     soft_limit = 160
 
   [[http_service.checks]]
-    grace_period = "120s"
+    grace_period = "60s"
     interval = "30s"
     method = "GET"
     timeout = "10s"
