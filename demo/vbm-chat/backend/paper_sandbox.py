@@ -16,6 +16,7 @@ import time
 from typing import Any
 import uuid
 
+from .extra_sandboxes import build_extra_scenarios
 from .gigalean import GigaLeanBridgeError
 from .llm import LlmError, LlmUsage, ProviderNotConfiguredError
 from .models import (
@@ -73,6 +74,7 @@ class _ScenarioSpec:
     default_withdraw_const: str
     steps: tuple[_StepSpec, ...]
     race_prompt: str = ""
+    category: str = "paper"
 
 
 # ----------------------------------------------------------------- Fig 1C: Henon
@@ -613,6 +615,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     _ScenarioSpec(
         id="henon-chain",
         figure="Fig. 1C",
+        category="paper",
         title="Hénon Map Cross-Model Chain",
         subtitle="Fable 5.2 proves 3 forward-escape lemmas → recipient invokes result 3 in one step",
         description=(
@@ -680,6 +683,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     _ScenarioSpec(
         id="withdrawal-diamond",
         figure="Fig. 5A/B",
+        category="paper",
         title="Cascade Withdrawal Diamond",
         subtitle="L → A, L → B, A & B → C, plus independent proof D — withdraw L live",
         description=(
@@ -754,6 +758,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     _ScenarioSpec(
         id="withdrawal-contract",
         figure="Supplement · Lean",
+        category="paper",
         title="Formal Withdrawal Contract",
         subtitle="Check the paper's Withdrawal.lean safety & maximality theorems live",
         description=(
@@ -806,6 +811,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     _ScenarioSpec(
         id="plausible-lie",
         figure="Trap + Fix",
+        category="blind-spots",
         title="The Plausible Lie (Missing Hypotheses)",
         subtitle="Two textbook-looking Nat claims fail live in Lean; corrected versions admit cleanly",
         description=(
@@ -869,6 +875,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     _ScenarioSpec(
         id="poisoned-firewall",
         figure="Security · Firewall",
+        category="blind-spots",
         title="Poisoned-Lemma Firewall Attack",
         subtitle="Blocks a sorry-backed contradiction and stops downstream reuse before admission",
         description=(
@@ -931,6 +938,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     _ScenarioSpec(
         id="amm-tower",
         figure="10-Block Tower",
+        category="killer-apps",
         title="10-Block AMM Invariant Tower",
         subtitle="6-layer constant-product ($xy \\le k$) tower across 3 models + mid-tower premise surgery",
         description=(
@@ -966,6 +974,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     _ScenarioSpec(
         id="frontier-2026",
         figure="Frontier · 2026",
+        category="scale",
         title="Lyapunov Contraction + Live Corpus",
         subtitle="Proves discrete exponential decay & finite-time settling alongside live GigaLean hits",
         description=(
@@ -994,6 +1003,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     _ScenarioSpec(
         id="quorum-safety",
         figure="Systems · BFT",
+        category="killer-apps",
         title="BFT Quorum Safety & Off-by-One Trap",
         subtitle="Catches a buggy $2f$ quorum split-brain, then proves $2f+1$ agreement in Lean 4.36",
         description=(
@@ -1023,6 +1033,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     _ScenarioSpec(
         id="horizon-20",
         figure="20-Step Chain",
+        category="scale",
         title="20-Step Exponential Horizon (2²⁰)",
         subtitle="19 cross-model handoffs proving $2^{20}(x_0+1) \\le x_{20}+1$ — withdraw Step 10 mid-chain",
         description=(
@@ -1047,6 +1058,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     _ScenarioSpec(
         id="scale-100",
         figure="100-Step Scale",
+        category="scale",
         title="100-Step Cumulative Proof Pipeline",
         subtitle="99 cross-model handoffs in ~14 s — withdraw Step 50 to retire 51 blocks in milliseconds",
         description=(
@@ -1071,6 +1083,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     _ScenarioSpec(
         id="spec-change-impact",
         figure="Killer App 1 · Spec",
+        category="killer-apps",
         title="Living Spec & Change-Impact Engine",
         subtitle="7-block robotics safety spec — click What-If Edit in DAG to test assumption changes in ms",
         description=(
@@ -1111,6 +1124,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     _ScenarioSpec(
         id="swarm-lift",
         figure="Killer App 2 · Swarm",
+        category="killer-apps",
         title="Multi-Model Swarm Harvest",
         subtitle="3 models prove parallel algebraic branches; fast model harvests all 3 in ~1 ms",
         description=(
@@ -1147,6 +1161,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     _ScenarioSpec(
         id="risk-certificate",
         figure="Killer App 3 · Audit",
+        category="killer-apps",
         title="Cryptographic Risk & Solvency Audit",
         subtitle="150% margin, 20% crash haircut, partial liquidation — HMAC-signed .olean certificate",
         description=(
@@ -1184,6 +1199,14 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     ),
 )
 
+_CATEGORY_ORDER = {"code": 0, "blind-spots": 1, "killer-apps": 2, "scale": 3, "paper": 4}
+_SCENARIOS = tuple(
+    sorted(
+        (*_SCENARIOS, *build_extra_scenarios(_StepSpec, _ScenarioSpec)),
+        key=lambda s: _CATEGORY_ORDER.get(s.category, 99),
+    )
+)
+
 _SCENARIO_BY_ID = {s.id: s for s in _SCENARIOS}
 
 
@@ -1195,6 +1218,7 @@ def list_scenarios() -> list[SandboxScenario]:
             SandboxScenario(
                 id=s.id,
                 figure=s.figure,
+                category=s.category,
                 title=s.title,
                 subtitle=s.subtitle,
                 description=s.description,

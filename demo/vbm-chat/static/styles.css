@@ -1947,6 +1947,44 @@ code {
   background: var(--accent-red-bg);
 }
 
+.sandbox-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.filter-pill:hover {
+  border-color: var(--accent-emerald-border);
+  color: var(--text-primary);
+}
+
+.filter-pill.is-active {
+  border-color: var(--accent-emerald);
+  background: var(--accent-emerald-bg);
+  color: var(--text-primary);
+}
+
+.filter-count {
+  font-size: 11px;
+  opacity: 0.78;
+}
+
 .sandbox-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));

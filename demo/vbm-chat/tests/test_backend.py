@@ -286,7 +286,7 @@ def test_health_stats_starters_search(env):
     s = c.get("/api/stats").json()
     assert s["decl_count"] == 131_150_609 and s["domain_count"] == 27
     starters = c.get("/api/starters").json()
-    assert len(starters) == 6 and len({x["id"] for x in starters}) == 6
+    assert len(starters) == 9 and len({x["id"] for x in starters}) == 9
     r = c.get("/api/gigalean/search", params={"q": "prime", "mode": "hybrid", "limit": 5}).json()
     assert r["hits"][0]["name"] == "Nat.Prime" and r["papers"]
     assert c.get("/api/gigalean/search", params={"q": "x", "limit": 500}).status_code == 422
@@ -1277,7 +1277,8 @@ def test_paper_results_and_sandbox_endpoints(env):
 
     scs = c.get("/api/sandbox/scenarios")
     assert scs.status_code == 200
-    ids = {s["id"] for s in scs.json()}
+    sc_list = scs.json()
+    ids = {s["id"] for s in sc_list}
     assert ids == {
         "henon-chain",
         "withdrawal-diamond",
@@ -1292,7 +1293,17 @@ def test_paper_results_and_sandbox_endpoints(env):
         "spec-change-impact",
         "swarm-lift",
         "risk-certificate",
+        "verified-escrow",
+        "verified-rbac-policy",
+        "verified-packet-parser",
+        "verified-compiler-opt",
+        "exhaust-case-audit",
+        "cryptographic-mod-arith",
+        "scheduling-deadlock-free",
+        "state-machine-liveness",
+        "sorting-list-invariants",
     }
+    assert all(s["category"] in {"code", "blind-spots", "killer-apps", "scale", "paper"} for s in sc_list)
 
     # Run withdrawal-diamond sandbox via SSE (with FakeVerifier)
     resp = c.post(

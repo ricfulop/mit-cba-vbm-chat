@@ -245,9 +245,18 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
         "spec-change-impact",
         "swarm-lift",
         "risk-certificate",
+        "verified-escrow",
+        "verified-rbac-policy",
+        "verified-packet-parser",
+        "verified-compiler-opt",
+        "exhaust-case-audit",
+        "cryptographic-mod-arith",
+        "scheduling-deadlock-free",
+        "state-machine-liveness",
+        "sorting-list-invariants",
     }
 
-    # Verify every theorem and expected rejection across all 13 scenarios through the real Lean 4.36 daemon
+    # Verify every theorem and expected rejection across all 22 scenarios through the real Lean 4.36 daemon
     for sc_idx, sc_summary in enumerate(scenarios, 1):
         spec = get_scenario(sc_summary.id)
         assert spec is not None
@@ -395,6 +404,41 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
     assert wi_res.root_ok is False and wi_res.root_stage == "elab", wi_res
     assert wi_res.retired_count == 4 and wi_res.surviving_unchanged_count == 2
     assert all(r.status == "skipped" for r in wi_res.results)
+
+    # Test real run_what_if_surgery on verified-escrow (dropping net + f = amt breaks downstream transfers)
+    es_sid = "sandbox-escrow-wi-1"
+    es_lock = asyncio.Lock()
+
+    async def _run_escrow_wi():
+        req = SandboxRunRequest(session_id=es_sid, scenario_id="verified-escrow", recipient_model="astra")
+        async for _ev, _data in stream_sandbox_turn(
+            req, verifier=pool, lean_state=LeanState(ready=True), gigalean=wi_giga, stores=wi_stores, session_lock=es_lock
+        ):
+            pass
+        resp = await run_what_if_surgery(
+            es_sid,
+            "Stored.Escrow_FeeSplitConserves",
+            "theorem Stored.Escrow_FeeSplitConserves (amt fee net f : Nat)\n"
+            "    (h : (if fee ≤ amt then some (amt - fee, fee) else none) = some (net, f)) :\n"
+            "    f ≤ amt := by\n"
+            "  split at h\n"
+            "  · cases h\n"
+            "    omega\n"
+            "  · cases h",
+            verifier=pool,
+            lean_state=LeanState(ready=True),
+            stores=wi_stores,
+            session_lock=es_lock,
+        )
+        return resp
+
+    es_res = asyncio.run(_run_escrow_wi())
+    assert es_res.root_ok is True, es_res
+    assert es_res.retired_count == 3 and es_res.surviving_unchanged_count == 2
+    assert {r.old_const_name: r.status for r in es_res.results} == {
+        "Stored.Escrow_AtomicTransfer": "broken",
+        "Stored.Escrow_BatchConserves": "broken",
+    }
 
 
 def test_parallel_and_recovery(settings):

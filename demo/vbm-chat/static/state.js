@@ -196,6 +196,7 @@ export const state = {
   stats: null,
   starters: [],
   sandboxScenarios: [],
+  activeSandboxCategory: "all",
   paperResults: null,
   activePaperTab: "overview",
   turns: [],

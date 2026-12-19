@@ -300,6 +300,7 @@ class SandboxStepPreview(BaseModel):
 class SandboxScenario(BaseModel):
     id: str
     figure: str
+    category: str = "paper"
     title: str
     subtitle: str
     description: str

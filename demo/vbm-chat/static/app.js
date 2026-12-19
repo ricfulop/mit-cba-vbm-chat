@@ -81,6 +81,7 @@ const dom = {
 
   emptyState: $("empty-state"),
   sandboxRaceToggle: $("sandbox-race-toggle"),
+  sandboxFilterBar: $("sandbox-filter-bar"),
   sandboxGrid: $("sandbox-grid"),
   startersGrid: $("starters-grid"),
   comparisonBar: $("comparison-bar"),
@@ -490,21 +491,71 @@ function autoResizeTextarea() {
 
 /* ---------- Sandboxes & Starters ---------- */
 
+const SANDBOX_CATEGORIES = [
+  { id: "all", label: "All" },
+  { id: "code", label: "Pre-Verified Code" },
+  { id: "blind-spots", label: "LLM Blind Spots" },
+  { id: "killer-apps", label: "Killer Apps" },
+  { id: "scale", label: "Scale & Corpus" },
+  { id: "paper", label: "MIT CBA Paper" },
+];
+
+function categoryBadgeClass(category) {
+  if (category === "code") return "badge--sky";
+  if (category === "blind-spots") return "badge--amber";
+  if (category === "scale") return "badge--cyan";
+  return "badge--emerald";
+}
+
 function renderSandboxScenarios() {
   const scenarios = state.sandboxScenarios || [];
   if (scenarios.length === 0) {
+    if (dom.sandboxFilterBar) dom.sandboxFilterBar.innerHTML = "";
     dom.sandboxGrid.innerHTML =
       '<div class="starter-skeleton">Zero-key Lean 4.36 sandboxes unavailable.</div>';
     return;
   }
-  dom.sandboxGrid.innerHTML = "";
+
+  const counts = { all: scenarios.length };
   for (const sc of scenarios) {
+    const cat = sc.category || "paper";
+    counts[cat] = (counts[cat] || 0) + 1;
+  }
+
+  if (dom.sandboxFilterBar) {
+    dom.sandboxFilterBar.innerHTML = "";
+    for (const cat of SANDBOX_CATEGORIES) {
+      const count = counts[cat.id] || 0;
+      if (cat.id !== "all" && count === 0) continue;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const active = state.activeSandboxCategory === cat.id;
+      btn.className = `filter-pill${active ? " is-active" : ""}`;
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+      btn.innerHTML = `<span>${escapeHtml(cat.label)}</span><span class="filter-count">${count}</span>`;
+      btn.addEventListener("click", () => {
+        state.activeSandboxCategory = cat.id;
+        renderSandboxScenarios();
+      });
+      dom.sandboxFilterBar.appendChild(btn);
+    }
+  }
+
+  const visible =
+    state.activeSandboxCategory === "all"
+      ? scenarios
+      : scenarios.filter((sc) => (sc.category || "paper") === state.activeSandboxCategory);
+
+  dom.sandboxGrid.innerHTML = "";
+  for (const sc of visible) {
     const card = document.createElement("div");
     card.className = "sandbox-card";
     const needsRecipient = sc.id === "henon-chain";
+    const figClass = categoryBadgeClass(sc.category || "paper");
     card.innerHTML = `
       <div class="starter-meta">
-        <span class="badge badge--emerald">${escapeHtml(sc.figure)}</span>
+        <span class="badge ${figClass}">${escapeHtml(sc.figure)}</span>
         <span class="badge badge--cyan">${sc.steps.length} steps</span>
         <span class="starter-category">Live Lean 4.36 · No API key</span>
       </div>
