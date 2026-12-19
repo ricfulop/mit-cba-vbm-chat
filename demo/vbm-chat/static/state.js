@@ -18,6 +18,10 @@ const STORAGE_KEYS = {
   BRIDGE_ENABLED: "vbm_chat_bridge_enabled",
   GIGALEAN_TOKEN: "vbm_chat_gigalean_token",
   GIGALEAN_PROFILE: "vbm_chat_gigalean_profile",
+  CLIENT_ID: "vbm_chat_client_id",
+  SIDEBAR_OPEN: "vbm_chat_sidebar_open",
+  ACTIVE_CHAT_ID: "vbm_chat_active_chat_id",
+  ACTIVE_PROJECT_ID: "vbm_chat_active_project_id",
   TURNS_PREFIX: "vbm_chat_turns_",
 };
 
@@ -180,6 +184,57 @@ export function clearGigaLeanSession() {
   }
 }
 
+export function loadOrCreateClientId() {
+  try {
+    const existing = (localStorage.getItem(STORAGE_KEYS.CLIENT_ID) || "").trim();
+    if (SESSION_ID_RE.test(existing)) return existing;
+    const bytes = new Uint8Array(8);
+    if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === "function") {
+      globalThis.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i += 1) {
+        bytes[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    const fresh = `cli_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+    localStorage.setItem(STORAGE_KEYS.CLIENT_ID, fresh);
+    return fresh;
+  } catch {
+    return generateSessionId().replace(/^sess_/, "cli_");
+  }
+}
+
+export function generateChatId() {
+  const bytes = new Uint8Array(6);
+  if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return `chat_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+export function loadSidebarPref() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEYS.SIDEBAR_OPEN);
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+  } catch {
+    // Ignore
+  }
+  return typeof window !== "undefined" ? window.innerWidth >= 1024 : true;
+}
+
+export function saveSidebarPref(open) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.SIDEBAR_OPEN, open ? "1" : "0");
+  } catch {
+    // Ignore
+  }
+}
+
 export function loadModelOverrides() {
   return {
     neon: readSessionStorage(STORAGE_KEYS.NEON_OVERRIDE, "").trim(),
@@ -270,6 +325,14 @@ export const state = {
     error: "",
   },
   gigaleanSession: loadGigaLeanSession(),
+  clientId: loadOrCreateClientId(),
+  sidebarOpen: loadSidebarPref(),
+  activeChatId: "",
+  activeProjectId: null,
+  projects: [],
+  chats: [],
+  chatSearch: "",
+  guestImportCounts: { projects: 0, chats: 0 },
   health: null,
   stats: null,
   starters: [],

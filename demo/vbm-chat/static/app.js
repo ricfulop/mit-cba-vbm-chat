@@ -24,7 +24,7 @@ import {
   streamSandboxRun,
   verifyClaim,
   withdrawBlock,
-} from "./api.js?v=20261219f";
+} from "./api.js?v=20261219g";
 import {
   initAutopilot,
   openAutopilotDrawer,
@@ -32,9 +32,9 @@ import {
   refreshAutopilotModeHint,
   renderAutopilotChallenges,
   syncAutopilotAuthUI,
-} from "./autopilot.js?v=20261219f";
-import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219f";
-import { renderPaperTab } from "./paper.js?v=20261219f";
+} from "./autopilot.js?v=20261219g";
+import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219g";
+import { renderPaperTab } from "./paper.js?v=20261219g";
 import {
   escapeHtml,
   formatCompactNumber,
@@ -45,13 +45,21 @@ import {
   safeUrl,
   tierBadgeClass,
   trustMeta,
-} from "./render.js?v=20261219f";
+} from "./render.js?v=20261219g";
 import {
   checkBridgeHealth,
   normalizeBridgeUrl,
   runLocalBridgeChatTurn,
   streamSandboxLeftViaBridge,
-} from "./local_bridge.js?v=20261219f";
+} from "./local_bridge.js?v=20261219g";
+import {
+  flushChatPersist,
+  initWorkspace,
+  refreshWorkspace,
+  renderProjectBanner,
+  scheduleChatPersist,
+  syncWorkspaceAuthUI,
+} from "./workspace.js?v=20261219g";
 import {
   MODE_HINTS,
   MODEL_LABELS,
@@ -75,7 +83,7 @@ import {
   saveSessionTurns,
   saveTheme,
   state,
-} from "./state.js?v=20261219f";
+} from "./state.js?v=20261219g";
 
 const $ = (id) => document.getElementById(id);
 
@@ -247,6 +255,34 @@ const dom = {
   glCardStats: $("gl-card-stats"),
   glCardLink: $("gl-card-link"),
   glLogoutBtn: $("gl-logout-btn"),
+  sidebarToggleBtn: $("sidebar-toggle-btn"),
+  workspaceSidebar: $("workspace-sidebar"),
+  sbNewChatBtn: $("sb-new-chat-btn"),
+  sbNewProjectBtn: $("sb-new-project-btn"),
+  sbMobileCloseBtn: $("sb-mobile-close-btn"),
+  sbSearchInput: $("sb-search-input"),
+  sbAllChatsBtn: $("sb-all-chats-btn"),
+  sbAllCount: $("sb-all-count"),
+  sbProjectsList: $("sb-projects-list"),
+  sbChatsList: $("sb-chats-list"),
+  sbSyncStatus: $("sb-sync-status"),
+  sbClaimGuestBtn: $("sb-claim-guest-btn"),
+  projectBanner: $("project-banner"),
+  projectBannerName: $("project-banner-name"),
+  projectBannerMeta: $("project-banner-meta"),
+  projectBannerDagBtn: $("project-banner-dag-btn"),
+  projectBannerNewChatBtn: $("project-banner-new-chat-btn"),
+  projectBannerCloseBtn: $("project-banner-close-btn"),
+  projectModal: $("project-modal"),
+  projectModalTitle: $("project-modal-title"),
+  projectModalCloseBtn: $("project-modal-close-btn"),
+  projectForm: $("project-form"),
+  projName: $("proj-name"),
+  projDesc: $("proj-desc"),
+  projModel: $("proj-model"),
+  projMode: $("proj-mode"),
+  projSharedVbm: $("proj-shared-vbm"),
+  projSubmitBtn: $("proj-submit-btn"),
   exportModal: $("export-modal"),
   exportCloseBtn: $("export-close-btn"),
   expSummary: $("exp-summary"),
@@ -366,8 +402,25 @@ function applyTheme(theme) {
 
 let publishTargetSessionId = "";
 
+function syncBackdropVisibility() {
+  const anyOpen = [
+    dom.autopilotDrawer,
+    dom.paperDrawer,
+    dom.dagDrawer,
+    dom.explorerDrawer,
+    dom.settingsModal,
+    dom.publishModal,
+    dom.trustModal,
+    dom.exportModal,
+    dom.bridgeModal,
+    dom.glAuthModal,
+    dom.projectModal,
+  ].some((e) => e && !e.classList.contains("hidden"));
+  dom.backdrop?.classList.toggle("hidden", !anyOpen);
+}
+
 function closeTopStackedModal() {
-  for (const el of [dom.glAuthModal, dom.bridgeModal, dom.publishModal, dom.trustModal, dom.exportModal]) {
+  for (const el of [dom.projectModal, dom.glAuthModal, dom.bridgeModal, dom.publishModal, dom.trustModal, dom.exportModal]) {
     if (el && !el.classList.contains("hidden")) {
       el.classList.add("hidden");
       return true;
@@ -377,6 +430,7 @@ function closeTopStackedModal() {
 }
 
 function closeAllOverlays() {
+  dom.projectModal?.classList.add("hidden");
   dom.glAuthModal?.classList.add("hidden");
   dom.bridgeModal?.classList.add("hidden");
   dom.publishModal?.classList.add("hidden");
@@ -572,6 +626,8 @@ async function handleGigaLeanLoginSubmit(ev) {
     if (dom.glLoginKey) dom.glLoginKey.value = "";
     renderGigaLeanProfileUI();
     refreshAutopilotJobs();
+    syncWorkspaceAuthUI();
+    refreshWorkspace();
     showToast(`Signed in as @${res.profile.handle}`, "success");
   } catch (err) {
     if (dom.glAuthStatus) {
@@ -600,6 +656,8 @@ async function handleGigaLeanLogout() {
   clearGigaLeanSession();
   renderGigaLeanProfileUI();
   refreshAutopilotJobs();
+  syncWorkspaceAuthUI();
+  refreshWorkspace();
   showToast("Signed out of GigaLean", "success");
 }
 
@@ -2156,6 +2214,7 @@ async function handleVerifyClaim(turn, claim, buttonEl) {
       applyDagUpdate(res.dag);
     }
     saveSessionTurns(state.sessionId, state.turns, state.totals);
+    scheduleChatPersist();
 
     const ok =
       res.claim.trust_level === "T0_KERNEL" || res.claim.trust_level === "T0_CACHED";
@@ -2209,6 +2268,7 @@ async function handleWithdraw(payload, buttonEl) {
         }
       }
       saveSessionTurns(state.sessionId, state.turns, state.totals);
+      scheduleChatPersist();
     }
 
     if (res.dag) {
@@ -2452,6 +2512,7 @@ function makeStreamEventHandler(turn, turnElsMap) {
         renderTurnActions(turn, "left");
         updatePaneHeaders();
         saveSessionTurns(state.sessionId, state.turns, state.totals);
+        scheduleChatPersist();
         scrollPaneToBottom(dom.leftTurns);
         break;
       }
@@ -2542,6 +2603,7 @@ function makeStreamEventHandler(turn, turnElsMap) {
         renderFollowUpChip(turn);
         updatePaneHeaders();
         saveSessionTurns(state.sessionId, state.turns, state.totals);
+        scheduleChatPersist();
         scrollPaneToBottom(dom.rightTurns);
         break;
       }
@@ -2853,12 +2915,81 @@ async function handleDirectVerify(ev) {
 
 /* ---------- New Chat ---------- */
 
-async function handleNewChat() {
+async function loadChatDetail(detail) {
+  if (!detail) return;
+  if (state.abortController) {
+    state.abortController.abort();
+    state.abortController = null;
+  }
+  state.activeChatId = detail.chat_id || "";
+  state.activeProjectId = detail.project_id || null;
+  if (detail.session_id) {
+    adoptSessionId(detail.session_id);
+  }
+  if (detail.model) setModel(detail.model);
+  if (detail.verify_mode) setVerifyMode(detail.verify_mode);
+
+  expandedClaims.clear();
+  expandedClaimLists.clear();
+  dom.emptyState.classList.add("hidden");
+  dom.comparisonBar.classList.remove("hidden");
+  dom.splitWorkspace.classList.remove("hidden");
+  dom.mobilePaneTabs.classList.remove("hidden");
+  renderRestoredTurns(Array.isArray(detail.turns) ? detail.turns : [], detail.totals || null);
+  if (detail.dag) {
+    applyDagUpdate(detail.dag);
+  } else if (detail.session_id) {
+    try {
+      applyDagUpdate(await fetchDag(detail.session_id));
+    } catch {
+      renderDagView();
+    }
+  }
+  renderProjectBanner();
+}
+
+async function handleNewChat(targetProjectId = undefined, { skipFlush = false } = {}) {
   if (state.abortController) {
     state.abortController.abort();
   }
+  const hadTurns = state.turns.length > 0;
   const oldSessionId = state.sessionId;
-  rotateSessionId();
+  if (!skipFlush && hadTurns) {
+    await flushChatPersist();
+  }
+  const nextProjectId =
+    targetProjectId === undefined ? state.activeProjectId : targetProjectId;
+  state.activeProjectId = nextProjectId || null;
+  state.activeChatId = "";
+  state.turns = [];
+  state.totals = {
+    leftMs: 0,
+    leftOutTokens: 0,
+    rightMs: 0,
+    cacheHits: 0,
+    verifiedCount: 0,
+    reusedCount: 0,
+  };
+
+  const proj = nextProjectId
+    ? (state.projects || []).find((p) => p.project_id === nextProjectId) || null
+    : null;
+  if (proj) {
+    if (proj.default_model) setModel(proj.default_model);
+    if (proj.default_verify_mode) setVerifyMode(proj.default_verify_mode);
+  }
+
+  const sharedProjSession = Boolean(proj?.shared_vbm && proj.vbm_session_id);
+  if (sharedProjSession) {
+    adoptSessionId(proj.vbm_session_id);
+    try {
+      applyDagUpdate(await fetchDag(proj.vbm_session_id));
+    } catch {
+      // Keep empty DAG if not yet initialized
+    }
+  } else {
+    rotateSessionId();
+  }
 
   turnEls.clear();
   expandedClaims.clear();
@@ -2870,15 +3001,19 @@ async function handleNewChat() {
   dom.mobilePaneTabs.classList.add("hidden");
   dom.emptyState.classList.remove("hidden");
   updatePaneHeaders();
+  renderProjectBanner();
   renderDagView();
   if (window.location.search) {
     window.history.replaceState(null, "", window.location.pathname);
   }
   dom.queryInput.focus();
 
-  deleteSession(oldSessionId).catch(() => {
-    // Best-effort cleanup of prior ephemeral session
-  });
+  // Only delete prior ephemeral session if it had zero persisted turns and isn't a shared project store.
+  if (!hadTurns && oldSessionId !== state.sessionId && !oldSessionId.startsWith("proj_")) {
+    deleteSession(oldSessionId).catch(() => {
+      // Best-effort cleanup
+    });
+  }
 }
 
 /* ---------- Event Listeners & Bootstrap ---------- */
@@ -2983,6 +3118,18 @@ function bindEvents() {
   });
   dom.glLoginForm?.addEventListener("submit", handleGigaLeanLoginSubmit);
   dom.glLogoutBtn?.addEventListener("click", handleGigaLeanLogout);
+
+  initWorkspace({
+    dom,
+    state,
+    callbacks: {
+      showToast,
+      syncBackdrop: syncBackdropVisibility,
+      startNewChat: (pid, opts) => handleNewChat(pid, opts),
+      loadChatDetail: (detail) => loadChatDetail(detail),
+      openProjectDag: (sessionId, label) => openDagDrawer(sessionId, label),
+    },
+  });
 
   initAutopilot({
     dom,
@@ -3336,7 +3483,8 @@ async function bootstrap() {
   if (state.localBridge.enabled && state.localBridge.token) {
     testBridgeConnection({ silent: true });
   }
-  restoreGigaLeanSession();
+  await restoreGigaLeanSession();
+  refreshWorkspace();
 
   // Periodically refresh live GigaLean corpus counts in visible tabs
   setInterval(async () => {

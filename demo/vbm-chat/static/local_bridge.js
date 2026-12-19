@@ -6,8 +6,8 @@
  * visitor's own machine.
  */
 
-import { searchGigaLean, verifyClaim } from "./api.js?v=20261219f";
-import { MODEL_LABELS } from "./state.js?v=20261219f";
+import { searchGigaLean, verifyClaim } from "./api.js?v=20261219g";
+import { MODEL_LABELS } from "./state.js?v=20261219g";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const RAW_LEAN_RE = /theorem\s+(Stored\.[A-Za-z][A-Za-z0-9_.]*)\b/;

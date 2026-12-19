@@ -584,15 +584,18 @@ class SessionStoreManager:
             return 0
         return sum(1 for p in root.iterdir() if p.is_dir() and (p / "store.db").is_file())
 
-    def purge_expired(self) -> int:
-        """Delete sessions untouched for ``session_ttl_hours``; returns how many were removed."""
+    def purge_expired(self, protected: set[str] | None = None) -> int:
+        """Delete sessions untouched for ``session_ttl_hours``; skip ``protected`` sessions."""
         root = self.settings.sessions_dir
         if not root.is_dir() or self.settings.session_ttl_hours <= 0:
             return 0
+        keep = protected or set()
         cutoff = time.time() - self.settings.session_ttl_hours * 3600.0
         removed = 0
         for p in list(root.iterdir()):
             if not (p.is_dir() and SESSION_ID_RE.fullmatch(p.name)):
+                continue
+            if p.name in keep:
                 continue
             db = p / "store.db"
             try:

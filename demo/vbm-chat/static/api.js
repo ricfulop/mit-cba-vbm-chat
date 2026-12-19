@@ -429,3 +429,95 @@ export function screenT4Conjecture(payload) {
     body: JSON.stringify(payload),
   });
 }
+
+function workspaceHeaders(auth = {}, includeJson = false) {
+  const headers = {};
+  if (includeJson) headers["Content-Type"] = "application/json";
+  if (auth.token && auth.token.trim()) {
+    headers.Authorization = `Bearer ${auth.token.trim()}`;
+  }
+  if (auth.clientId && auth.clientId.trim()) {
+    headers["X-Vbm-Client-Id"] = auth.clientId.trim();
+  }
+  return headers;
+}
+
+export function listProjects(auth = {}) {
+  return fetchJson("/api/projects", { headers: workspaceHeaders(auth) });
+}
+
+export function createProject(payload, auth = {}) {
+  return fetchJson("/api/projects", {
+    method: "POST",
+    headers: workspaceHeaders(auth, true),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateProject(projectId, payload, auth = {}) {
+  return fetchJson(`/api/projects/${encodeURIComponent(projectId)}`, {
+    method: "PATCH",
+    headers: workspaceHeaders(auth, true),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteProject(projectId, deleteChats = false, auth = {}) {
+  const qs = deleteChats ? "?delete_chats=true" : "";
+  return fetchJson(`/api/projects/${encodeURIComponent(projectId)}${qs}`, {
+    method: "DELETE",
+    headers: workspaceHeaders(auth),
+  });
+}
+
+export function listChats(params = {}, auth = {}) {
+  const qs = new URLSearchParams();
+  if (params.project_id) qs.set("project_id", params.project_id);
+  if (params.unassigned) qs.set("unassigned", "true");
+  if (params.q && params.q.trim()) qs.set("q", params.q.trim());
+  if (params.limit) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return fetchJson(`/api/chats${suffix}`, { headers: workspaceHeaders(auth) });
+}
+
+export function getChat(chatId, auth = {}) {
+  return fetchJson(`/api/chats/${encodeURIComponent(chatId)}`, {
+    headers: workspaceHeaders(auth),
+  });
+}
+
+export function upsertChat(chatId, payload, auth = {}) {
+  return fetchJson(`/api/chats/${encodeURIComponent(chatId)}`, {
+    method: "PUT",
+    headers: workspaceHeaders(auth, true),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateChatMeta(chatId, payload, auth = {}) {
+  return fetchJson(`/api/chats/${encodeURIComponent(chatId)}`, {
+    method: "PATCH",
+    headers: workspaceHeaders(auth, true),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteChat(chatId, auth = {}) {
+  return fetchJson(`/api/chats/${encodeURIComponent(chatId)}`, {
+    method: "DELETE",
+    headers: workspaceHeaders(auth),
+  });
+}
+
+export function fetchGuestSummary(clientId) {
+  return fetchJson("/api/workspace/guest-summary", {
+    headers: clientId ? { "X-Vbm-Client-Id": clientId } : {},
+  });
+}
+
+export function claimGuestWorkspace(auth = {}) {
+  return fetchJson("/api/workspace/claim-guest", {
+    method: "POST",
+    headers: workspaceHeaders(auth),
+  });
+}

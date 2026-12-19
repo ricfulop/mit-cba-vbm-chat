@@ -6,6 +6,7 @@ if [[ "$(id -u)" -eq 0 ]]; then
   chown vbm:vbm /data
   chown -R vbm:vbm /data/sessions /data/global 2>/dev/null || true
   chown vbm:vbm /data/autoresearch_jobs.db* 2>/dev/null || true
+  chown vbm:vbm /data/workspace.db* 2>/dev/null || true
   exec runuser -u vbm -- /usr/bin/env \
     ELAN_HOME="${ELAN_HOME:-/opt/elan}" \
     PATH="${PATH}" \

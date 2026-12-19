@@ -17,13 +17,20 @@
   <script defer src="/static/vendor/katex/contrib/copy-tex.min.js"></script>
 
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230b0d10'/%3E%3Cpath d='M4 6l8 13 8-13' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M8.5 6L12 11.5 15.5 6' fill='none' stroke='%2310b981' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=20261219f">
+  <link rel="stylesheet" href="/static/styles.css?v=20261219g">
 </head>
 <body>
   <div class="app-shell">
     <!-- Top Header -->
     <header class="topbar">
       <div class="topbar-left">
+        <button id="sidebar-toggle-btn" class="icon-btn" type="button" aria-label="Toggle projects and history sidebar" aria-expanded="true" title="Projects &amp; chat history">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2"/>
+            <path d="M9 4v16"/>
+          </svg>
+        </button>
+
         <div class="brand">
           <div class="brand-logos" aria-label="MIT and MIT Center for Bits and Atoms">
             <a class="brand-logo-link" href="https://web.mit.edu" target="_blank" rel="noopener" title="Massachusetts Institute of Technology">
@@ -117,8 +124,52 @@
       </div>
     </header>
 
-    <!-- Pinned Top Query Composer -->
-    <section class="composer-bar" aria-label="Query composer">
+    <!-- Body: Collapsible Sidebar + Main Workbench -->
+    <div class="app-body">
+      <aside id="workspace-sidebar" class="workspace-sidebar" aria-label="Projects and chat history">
+        <div class="sb-header">
+          <button id="sb-new-chat-btn" class="ghost-btn btn-sm sb-grow-btn" type="button">+ New Chat</button>
+          <button id="sb-new-project-btn" class="ghost-btn btn-sm" type="button" title="Create a new project">+ Project</button>
+          <button id="sb-mobile-close-btn" class="icon-btn sb-mobile-only" type="button" aria-label="Close sidebar">×</button>
+        </div>
+        <div class="sb-search-wrap">
+          <input id="sb-search-input" class="text-input sb-search" type="search" placeholder="Search chats…" aria-label="Search chat history">
+        </div>
+        <div class="sb-scroll">
+          <div class="sb-section">
+            <div class="sb-section-label">Projects</div>
+            <button id="sb-all-chats-btn" class="sb-all-btn is-active" type="button">
+              <span>All Chats</span>
+              <span id="sb-all-count" class="badge badge--neutral">0</span>
+            </button>
+            <div id="sb-projects-list" class="sb-list"></div>
+          </div>
+          <div class="sb-section">
+            <div class="sb-section-label">Chat History</div>
+            <div id="sb-chats-list" class="sb-list"></div>
+          </div>
+        </div>
+        <div class="sb-footer">
+          <span id="sb-sync-status" class="mini-status">Saved to this browser</span>
+          <button id="sb-claim-guest-btn" class="ghost-btn btn-sm hidden" type="button">Import local chats</button>
+        </div>
+      </aside>
+
+      <div class="workspace-main">
+        <div id="project-banner" class="project-banner hidden">
+          <div class="project-banner-info">
+            <strong id="project-banner-name">Project</strong>
+            <span id="project-banner-meta" class="mono"></span>
+          </div>
+          <div class="project-banner-actions">
+            <button id="project-banner-dag-btn" class="ghost-btn btn-sm" type="button">Inspect Library</button>
+            <button id="project-banner-new-chat-btn" class="ghost-btn btn-sm" type="button">+ New Chat</button>
+            <button id="project-banner-close-btn" class="icon-btn" type="button" title="Show all chats" aria-label="Exit project filter">×</button>
+          </div>
+        </div>
+
+        <!-- Pinned Top Query Composer -->
+        <section class="composer-bar" aria-label="Query composer">
       <form id="composer-form" class="composer-card" autocomplete="off">
         <div class="composer-input-row">
           <textarea
@@ -307,9 +358,11 @@
       </section>
     </main>
 
-    <footer class="workspace-footer">
-      <span>© 2026 Ric Fulop, MIT Center for Bits and Atoms · <a href="#local-bridge" id="workspace-bridge-link">Install Local Bridge</a> · <a href="/api/local-bridge/script" download="vbm_local_bridge.py">Download Bridge Script</a> · <a href="https://gigalean.org" target="_blank" rel="noopener">gigalean.org</a></span>
-    </footer>
+        <footer class="workspace-footer">
+          <span>© 2026 Ric Fulop, MIT Center for Bits and Atoms · <a href="#local-bridge" id="workspace-bridge-link">Install Local Bridge</a> · <a href="/api/local-bridge/script" download="vbm_local_bridge.py">Download Bridge Script</a> · <a href="https://gigalean.org" target="_blank" rel="noopener">gigalean.org</a></span>
+        </footer>
+      </div>
+    </div>
   </div>
 
   <!-- Slide-over Drawer Backdrop -->
@@ -1089,9 +1142,62 @@ cd demo/vbm-chat &amp;&amp; VBM_CHAT_ALLOW_LOCAL_CLI=1 VBM_CHAT_LEAN_WORKERS=4 u
     </div>
   </div>
 
+  <!-- Stacked Modal: Create / Edit Project -->
+  <div id="project-modal" class="modal modal--top hidden" role="dialog" aria-modal="true" aria-labelledby="project-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="project-modal-title" class="drawer-title">New Project</h2>
+          <p class="drawer-sub">Group related chats and optionally share a single VBM <code>.olean</code> proof library.</p>
+        </div>
+        <button id="project-modal-close-btn" class="icon-btn" type="button" aria-label="Close project modal">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <form id="project-form" class="modal-body" autocomplete="off">
+        <div class="form-row">
+          <label class="field-label" for="proj-name">Project Name</label>
+          <input id="proj-name" class="text-input" type="text" required maxlength="120" placeholder="e.g. Navier–Stokes Energy Bounds">
+        </div>
+        <div class="form-row">
+          <label class="field-label" for="proj-desc">Description (optional)</label>
+          <textarea id="proj-desc" class="text-input" rows="2" maxlength="1000" placeholder="Scope, lemmas, or target theorem…"></textarea>
+        </div>
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label class="field-label" for="proj-model">Default Model</label>
+            <select id="proj-model" class="select-input">
+              <option value="neon">Neon</option>
+              <option value="fable">Fable 5.2</option>
+              <option value="astra">Astra 6.3</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label class="field-label" for="proj-mode">Default Verification</label>
+            <select id="proj-mode" class="select-input">
+              <option value="fast">Fast</option>
+              <option value="scan">Scan</option>
+              <option value="verify">Verify</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <label class="checkbox-control">
+            <input type="checkbox" id="proj-shared-vbm" checked>
+            <span>Share VBM <code>.olean</code> Proof Library across chats in this project</span>
+          </label>
+        </div>
+        <div class="modal-footer">
+          <span class="mini-status">Saved persistently to SQLite</span>
+          <button id="proj-submit-btn" class="primary-btn" type="submit">Create Project</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=20261219f"></script>
+  <script type="module" src="/static/app.js?v=20261219g"></script>
 </body>
 </html>

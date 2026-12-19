@@ -896,3 +896,98 @@ class AutopilotJobDetail(AutopilotJobSummary):
     events: list[AutopilotEventLog] = Field(default_factory=list)
     work_points: list[AutopilotWorkPoint] = Field(default_factory=list)
     promotions: list[PromotionRecord] = Field(default_factory=list)
+
+
+# ------------------------------------------------------------------ Projects & Chat History
+class ProjectCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str = Field("", max_length=1000)
+    shared_vbm: bool = True
+    default_model: ModelId = ModelId.NEON
+    default_verify_mode: VerifyMode = VerifyMode.FAST
+    instructions: str = Field("", max_length=4000)
+
+
+class ProjectUpdateRequest(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=120)
+    description: str | None = Field(None, max_length=1000)
+    default_model: ModelId | None = None
+    default_verify_mode: VerifyMode | None = None
+    instructions: str | None = Field(None, max_length=4000)
+
+
+class ProjectSummary(BaseModel):
+    project_id: str
+    name: str
+    description: str = ""
+    owner_handle: str = ""
+    shared_vbm: bool = True
+    vbm_session_id: str
+    default_model: ModelId = ModelId.NEON
+    default_verify_mode: VerifyMode = VerifyMode.FAST
+    instructions: str = ""
+    chat_count: int = 0
+    active_blocks: int = 0
+    created_at: float
+    updated_at: float
+
+
+class ChatUpsertRequest(BaseModel):
+    session_id: str
+    project_id: str | None = None
+    title: str = Field("Untitled Chat", max_length=200)
+    model: str = "neon"
+    verify_mode: str = "fast"
+    turns: list[dict[str, Any]] = Field(default_factory=list)
+    totals: dict[str, Any] = Field(default_factory=dict)
+    verified_count: int = 0
+    preview: str = Field("", max_length=300)
+
+    @field_validator("session_id")
+    @classmethod
+    def _check_session_id(cls, value: str) -> str:
+        if not SESSION_ID_RE.fullmatch(value):
+            raise ValueError("session_id must be 8-64 chars of [A-Za-z0-9_-]")
+        return value
+
+    @field_validator("turns")
+    @classmethod
+    def _check_turns(cls, value: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if len(value) > 100:
+            raise ValueError("turns exceeds maximum of 100")
+        return value
+
+
+class ChatUpdateRequest(BaseModel):
+    title: str | None = Field(None, min_length=1, max_length=200)
+    project_id: str | None = None
+    clear_project: bool = False
+    pinned: bool | None = None
+
+
+class ChatSummary(BaseModel):
+    chat_id: str
+    project_id: str | None = None
+    session_id: str
+    owner_handle: str = ""
+    title: str
+    pinned: bool = False
+    model: str = "neon"
+    verify_mode: str = "fast"
+    turn_count: int = 0
+    verified_count: int = 0
+    preview: str = ""
+    created_at: float
+    updated_at: float
+
+
+class ChatDetail(ChatSummary):
+    turns: list[dict[str, Any]] = Field(default_factory=list)
+    totals: dict[str, Any] = Field(default_factory=dict)
+    dag: DagSnapshot | None = None
+
+
+class WorkspaceClaimResponse(BaseModel):
+    ok: bool = True
+    projects_moved: int = 0
+    chats_moved: int = 0

@@ -65,11 +65,20 @@ from .models import (
     WhatIfResponse,
     WithdrawRequest,
     WithdrawResponse,
+    ChatDetail,
+    ChatSummary,
+    ChatUpdateRequest,
+    ChatUpsertRequest,
+    ProjectCreateRequest,
+    ProjectSummary,
+    ProjectUpdateRequest,
+    WorkspaceClaimResponse,
 )
 from .autoresearch import AutopilotEngine, build_topological_lean_bundle, list_challenges
 from .job_runner import JobRunner
 from .job_store import JobStore
 from .orchestrator import ChatOrchestrator, LeanState, VerifierProtocol
+from .workspace_store import WorkspaceStore
 from .t4_screener import screen_conjecture_t4
 from .paper_sandbox import list_scenarios, probe_retired_block, run_what_if_surgery, stream_sandbox_turn
 from .prompts import STARTER_PROMPTS
@@ -227,6 +236,7 @@ def create_app(
     llm = llm or LlmRouter(settings)
     stores = stores or SessionStoreManager(settings)
     job_store = JobStore(settings.data_dir / "autoresearch_jobs.db")
+    workspace_store = WorkspaceStore(settings.data_dir / "workspace.db")
     orchestrator = ChatOrchestrator(settings, verifier, gigalean, llm, stores, lean_state=lean_state)
     autopilot = AutopilotEngine(settings, verifier, gigalean, llm, stores, lean_state=lean_state)
     job_runner = JobRunner(autopilot, job_store)
@@ -256,7 +266,8 @@ def create_app(
         while True:
             await asyncio.sleep(600)
             with suppress(Exception):
-                await asyncio.to_thread(stores.purge_expired)
+                protected = await asyncio.to_thread(workspace_store.active_session_ids)
+                await asyncio.to_thread(stores.purge_expired, protected)
 
     async def _warm_stats() -> None:
         if settings.gigalean_offline:
@@ -289,6 +300,8 @@ def create_app(
                 await llm.close()
             with suppress(Exception):
                 job_store.close()
+            with suppress(Exception):
+                workspace_store.close()
 
     app = FastAPI(title="VBM + GigaLean Chat", version="0.1.0", lifespan=lifespan)
     app.add_middleware(_CacheHeadersMiddleware)
@@ -297,13 +310,15 @@ def create_app(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
         allow_credentials=False,
-        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=[
             "Content-Type",
+            "Authorization",
             "X-Gemini-Api-Key",
             "X-Anthropic-Api-Key",
             "X-OpenAI-Api-Key",
             "X-GigaLean-Key",
+            "X-Vbm-Client-Id",
         ],
     )
     app.state.settings = settings
@@ -311,6 +326,7 @@ def create_app(
     app.state.autopilot = autopilot
     app.state.job_store = job_store
     app.state.job_runner = job_runner
+    app.state.workspace_store = workspace_store
     app.state.stores = stores
     app.state.lean_state = lean_state
 
@@ -686,6 +702,214 @@ def create_app(
         if profile is None:
             raise HTTPException(status_code=404, detail=f"Unknown GigaLean researcher: {handle}")
         return profile
+
+    # ------------------------------------------------------------------ Projects & Chat History
+    client_id_re = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+    chat_id_re = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
+
+    async def _resolve_workspace_scope(request: Request) -> tuple[str, str]:
+        _tok, profile = await _resolve_gigalean_user(request)
+        if profile is not None:
+            return f"gl:{profile.handle}", profile.handle
+        cid = (request.headers.get("x-vbm-client-id") or "").strip()
+        if cid and client_id_re.fullmatch(cid):
+            return f"guest:{cid}", ""
+        raise HTTPException(
+            status_code=400, detail="Missing X-Vbm-Client-Id header or GigaLean sign-in."
+        )
+
+    def _hydrate_project(raw: dict[str, Any]) -> ProjectSummary:
+        if raw.get("shared_vbm") and raw.get("vbm_session_id"):
+            try:
+                dag = stores.get_dag(str(raw["vbm_session_id"]))
+                raw = {**raw, "active_blocks": dag.active_count}
+            except Exception:
+                pass
+        return ProjectSummary.model_validate(raw)
+
+    @app.get("/api/projects", response_model=list[ProjectSummary])
+    async def list_projects(request: Request) -> list[ProjectSummary]:
+        scope_key, _owner = await _resolve_workspace_scope(request)
+        rows = await asyncio.to_thread(workspace_store.list_projects, scope_key)
+        return [await asyncio.to_thread(_hydrate_project, r) for r in rows]
+
+    @app.post("/api/projects", response_model=ProjectSummary)
+    async def create_project(req: ProjectCreateRequest, request: Request) -> ProjectSummary:
+        _rate_limit(request)
+        scope_key, owner_handle = await _resolve_workspace_scope(request)
+        raw = await asyncio.to_thread(
+            workspace_store.create_project,
+            scope_key,
+            owner_handle,
+            name=req.name,
+            description=req.description,
+            shared_vbm=req.shared_vbm,
+            default_model=req.default_model.value,
+            default_verify_mode=req.default_verify_mode.value,
+            instructions=req.instructions,
+        )
+        return await asyncio.to_thread(_hydrate_project, raw)
+
+    @app.patch("/api/projects/{project_id}", response_model=ProjectSummary)
+    async def update_project(
+        project_id: str, req: ProjectUpdateRequest, request: Request
+    ) -> ProjectSummary:
+        scope_key, _owner = await _resolve_workspace_scope(request)
+        raw = await asyncio.to_thread(
+            workspace_store.update_project,
+            project_id,
+            scope_key,
+            name=req.name,
+            description=req.description,
+            default_model=req.default_model.value if req.default_model is not None else None,
+            default_verify_mode=(
+                req.default_verify_mode.value if req.default_verify_mode is not None else None
+            ),
+            instructions=req.instructions,
+        )
+        if raw is None:
+            raise HTTPException(status_code=404, detail=f"Unknown project: {project_id}")
+        return await asyncio.to_thread(_hydrate_project, raw)
+
+    @app.delete("/api/projects/{project_id}")
+    async def delete_project(
+        project_id: str,
+        request: Request,
+        delete_chats: bool = Query(False),
+    ) -> dict[str, Any]:
+        scope_key, _owner = await _resolve_workspace_scope(request)
+        deleted, orphaned = await asyncio.to_thread(
+            workspace_store.delete_project, project_id, scope_key, delete_chats=delete_chats
+        )
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Unknown project: {project_id}")
+        for sid in orphaned:
+            with suppress(Exception):
+                await asyncio.to_thread(stores.delete_session, sid)
+        return {"ok": True, "deleted": True}
+
+    @app.get("/api/chats", response_model=list[ChatSummary])
+    async def list_chats(
+        request: Request,
+        project_id: str | None = Query(None),
+        unassigned: bool = Query(False),
+        q: str = Query(""),
+        limit: int = Query(100, ge=1, le=200),
+    ) -> list[ChatSummary]:
+        scope_key, _owner = await _resolve_workspace_scope(request)
+        rows = await asyncio.to_thread(
+            workspace_store.list_chats,
+            scope_key,
+            project_id=project_id,
+            unassigned_only=unassigned,
+            q=q,
+            limit=limit,
+        )
+        return [ChatSummary.model_validate(r) for r in rows]
+
+    @app.get("/api/chats/{chat_id}", response_model=ChatDetail)
+    async def get_chat(chat_id: str, request: Request) -> ChatDetail:
+        scope_key, _owner = await _resolve_workspace_scope(request)
+        raw = await asyncio.to_thread(workspace_store.get_chat, chat_id, scope_key)
+        if raw is None:
+            raise HTTPException(status_code=404, detail=f"Unknown chat: {chat_id}")
+        dag = None
+        try:
+            dag = await asyncio.to_thread(stores.get_dag, str(raw["session_id"]))
+        except Exception:
+            dag = None
+        return ChatDetail(**raw, dag=dag)
+
+    @app.put("/api/chats/{chat_id}", response_model=ChatSummary)
+    async def upsert_chat(
+        chat_id: str, req: ChatUpsertRequest, request: Request
+    ) -> ChatSummary:
+        if not chat_id_re.fullmatch(chat_id):
+            raise HTTPException(status_code=422, detail="Invalid chat_id format.")
+        scope_key, owner_handle = await _resolve_workspace_scope(request)
+        try:
+            raw = await asyncio.to_thread(
+                workspace_store.upsert_chat,
+                chat_id,
+                scope_key,
+                owner_handle,
+                session_id=req.session_id,
+                project_id=req.project_id,
+                title=req.title,
+                model=req.model,
+                verify_mode=req.verify_mode,
+                turns=req.turns,
+                totals=req.totals,
+                verified_count=req.verified_count,
+                preview=req.preview,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return ChatSummary.model_validate(raw)
+
+    @app.patch("/api/chats/{chat_id}", response_model=ChatSummary)
+    async def update_chat(
+        chat_id: str, req: ChatUpdateRequest, request: Request
+    ) -> ChatSummary:
+        scope_key, _owner = await _resolve_workspace_scope(request)
+        try:
+            raw = await asyncio.to_thread(
+                workspace_store.update_chat_meta,
+                chat_id,
+                scope_key,
+                title=req.title,
+                project_id=req.project_id,
+                clear_project=req.clear_project,
+                pinned=req.pinned,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if raw is None:
+            raise HTTPException(status_code=404, detail=f"Unknown chat: {chat_id}")
+        return ChatSummary.model_validate(raw)
+
+    @app.delete("/api/chats/{chat_id}")
+    async def delete_chat(chat_id: str, request: Request) -> dict[str, Any]:
+        scope_key, _owner = await _resolve_workspace_scope(request)
+        deleted, orphaned = await asyncio.to_thread(
+            workspace_store.delete_chat, chat_id, scope_key
+        )
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Unknown chat: {chat_id}")
+        if orphaned:
+            with suppress(Exception):
+                await asyncio.to_thread(stores.delete_session, orphaned)
+        return {"ok": True, "deleted": True}
+
+    @app.get("/api/workspace/guest-summary")
+    async def guest_workspace_summary(request: Request) -> dict[str, int]:
+        cid = (request.headers.get("x-vbm-client-id") or "").strip()
+        if not cid or not client_id_re.fullmatch(cid):
+            return {"projects": 0, "chats": 0}
+        projects_n, chats_n = await asyncio.to_thread(
+            workspace_store.guest_counts, f"guest:{cid}"
+        )
+        return {"projects": projects_n, "chats": chats_n}
+
+    @app.post("/api/workspace/claim-guest", response_model=WorkspaceClaimResponse)
+    async def claim_guest_workspace(request: Request) -> WorkspaceClaimResponse:
+        _tok, profile = await _resolve_gigalean_user(request)
+        if profile is None:
+            raise HTTPException(status_code=401, detail="Sign in with GigaLean first.")
+        cid = (request.headers.get("x-vbm-client-id") or "").strip()
+        if not cid or not client_id_re.fullmatch(cid):
+            raise HTTPException(status_code=400, detail="Missing valid X-Vbm-Client-Id header.")
+        projects_moved, chats_moved = await asyncio.to_thread(
+            workspace_store.claim_guest_workspace,
+            f"guest:{cid}",
+            f"gl:{profile.handle}",
+            profile.handle,
+        )
+        return WorkspaceClaimResponse(
+            ok=True, projects_moved=projects_moved, chats_moved=chats_moved
+        )
 
     # ------------------------------------------------------------------ Durable Background Jobs (Phase 1)
     @app.get("/api/autopilot/jobs", response_model=list[AutopilotJobSummary])
