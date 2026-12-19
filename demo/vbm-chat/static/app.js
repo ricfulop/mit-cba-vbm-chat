@@ -24,6 +24,7 @@ import {
   formatCompactNumber,
   formatMs,
   formatNumber,
+  renderInlineRichSafe,
   renderRichContent,
   safeUrl,
   tierBadgeClass,
@@ -905,7 +906,7 @@ function buildClaimCard(turn, claim) {
         </div>
         <div class="claim-sub-row">
           ${subParts.join(" · ")}
-          ${claim.summary ? `<span>${escapeHtml(claim.summary)}</span>` : ""}
+          ${claim.summary ? `<span>${renderInlineRichSafe(claim.summary)}</span>` : ""}
         </div>
       </div>
       <div class="claim-actions">
@@ -1714,6 +1715,54 @@ function bindEvents() {
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
       closeAllOverlays();
+    }
+  });
+
+  document.addEventListener("click", (ev) => {
+    const btn = ev.target.closest?.(".math-copy-btn");
+    if (!btn) return;
+    const tex = btn.closest(".math-block")?.getAttribute("data-latex") || "";
+    if (!tex) return;
+    const markCopied = () => {
+      if (btn._copyTimer) clearTimeout(btn._copyTimer);
+      btn.textContent = "Copied ✓";
+      btn.classList.add("is-copied");
+      btn._copyTimer = setTimeout(() => {
+        btn.textContent = "TeX";
+        btn.classList.remove("is-copied");
+        btn._copyTimer = null;
+      }, 1400);
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(tex).then(markCopied).catch(() => {
+        const ta = document.createElement("textarea");
+        ta.value = tex;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand("copy");
+          markCopied();
+        } catch {
+          // ignore clipboard failures
+        }
+        ta.remove();
+      });
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = tex;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        markCopied();
+      } catch {
+        // ignore clipboard failures
+      }
+      ta.remove();
     }
   });
 

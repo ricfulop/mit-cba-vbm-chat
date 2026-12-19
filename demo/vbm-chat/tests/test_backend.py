@@ -1323,3 +1323,16 @@ def test_paper_results_and_sandbox_endpoints(env):
         json={"session_id": "sandbox-api-01", "scenario_id": "does-not-exist"},
     )
     assert unk.status_code == 200 and "error" in names(parse_sse(unk.text))
+
+
+def test_vendored_katex_assets_served(env):
+    c = env.client
+    for path in (
+        "/static/vendor/katex/katex.min.js",
+        "/static/vendor/katex/katex.min.css",
+        "/static/vendor/katex/contrib/mhchem.min.js",
+        "/static/vendor/katex/contrib/copy-tex.min.js",
+        "/static/vendor/katex/fonts/KaTeX_Main-Regular.woff2",
+    ):
+        resp = c.get(path)
+        assert resp.status_code == 200 and len(resp.content) > 0, f"missing {path}"

@@ -224,7 +224,9 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
         baseline_title="Paper Reference · Stateless Baseline",
         baseline_markdown=(
             "### Without a Verified Block Library (Fig. 1C & Fig. 4A)\n\n"
-            "A stateless model asked to prove the Hénon map square bound $|x|, |y| \\le R$ for doubly bounded orbits "
+            "Consider the Hénon map:\n\n"
+            "$$(x_{n+1}, y_{n+1}) = (x_n^2 + c - b y_n,\\, x_n)$$\n\n"
+            "A stateless model asked to prove the square bound $|x|, |y| \\le R$ for doubly bounded orbits "
             "must **re-derive from scratch** every step inside one context window:\n\n"
             "1. Prove that for $|x| > R$ and $|x| \\ge |y|$, $|x_1| = |x^2 + c - b y| > 2|x|$.\n"
             "2. Induct over $n$ iterations to get $|x_n| \\ge 2^n |x_0|$.\n"
@@ -241,7 +243,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
                 1,
                 "Stored.Henon_StepDoubles",
                 "Step 1 · Coordinate more than doubles",
-                "In the forward-escape region |x| > R and |x| ≥ |y|, one Hénon step satisfies |x₁| > 2|x|.",
+                "In the forward-escape region $|x| > R$ and $|x| \\ge |y|$, one Hénon step satisfies $|x_1| > 2|x|$.",
                 "Claude Fable 5.2",
                 (),
                 _HENON_STEP_DOUBLES,
@@ -250,7 +252,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
                 2,
                 "Stored.Henon_IterBound",
                 "Step 2 · Exponential bound after n steps",
-                "By induction using Step 1, after n steps |xₙ| ≥ 2ⁿ|x₀| and the orbit stays in the escape region.",
+                "By induction using Step 1, after $n$ steps $|x_n| \\ge 2^n |x_0|$ and the orbit stays in the escape region.",
                 "Claude Fable 5.2",
                 ("Stored.Henon_StepDoubles",),
                 _HENON_ITER_BOUND,
@@ -259,7 +261,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
                 3,
                 "Stored.Henon_ForwardEscape",
                 "Step 3 · Forward orbit escapes",
-                "Using Step 2 at n = M + 1, the orbit eventually exceeds every bound M.",
+                "Using Step 2 at $n = M + 1$, the orbit eventually exceeds every bound $M$.",
                 "Claude Fable 5.2",
                 ("Stored.Henon_IterBound",),
                 _HENON_FORWARD_ESCAPE,
@@ -268,7 +270,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
                 4,
                 "Stored.Henon_BoundedInSquare",
                 "Step 4 · Doubly bounded orbit lies in square",
-                "Recipient model invokes Step 3 in one line: any orbit bounded by M satisfies |x| ≤ R.",
+                "Recipient model invokes Step 3 in one line: any orbit bounded by $M$ satisfies $|x| \\le R$.",
                 "recipient",
                 ("Stored.Henon_ForwardEscape",),
                 _HENON_BOUNDED_SQUARE,
@@ -810,9 +812,16 @@ async def stream_sandbox_turn(
         f"Verified **{verified_count} of {len(spec.steps)}** blocks at `trustLevel := 0` and admitted each `.olean` "
         f"with an HMAC-SHA256 receipt in your isolated session store.",
         "",
+    ]
+    if spec.id == "henon-chain":
+        lines.extend([
+            "$$\\begin{aligned} |x_1| &= |x^2 + c - b y| > 2|x| \\\\ |x_n| &\\ge 2^n |x_0| \\implies \\exists n,\\; |x_n| > M \\\\ (\\forall n,\\; |x_n| \\le M) &\\implies |x_0| \\le R \\end{aligned}$$",
+            "",
+        ])
+    lines.extend([
         "| Step | Constant | Model | Status | Dependencies |",
         "| --- | --- | --- | --- | --- |",
-    ]
+    ])
     for c in claims:
         deps = ", ".join(f"`{d}`" for d in c.direct_deps) if c.direct_deps else "none"
         status_label = {
