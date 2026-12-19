@@ -68,6 +68,23 @@ export function fetchSandboxScenarios() {
   return fetchJson("/api/sandbox/scenarios");
 }
 
+export function fetchAutopilotChallenges() {
+  return fetchJson("/api/autopilot/challenges");
+}
+
+export async function streamAutopilot(payload, apiKeys, onEvent, signal) {
+  const headers = buildHeaders(apiKeys || {}, true);
+  headers.Accept = "text/event-stream";
+
+  const response = await fetch("/api/autopilot/stream", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+    signal,
+  });
+  await consumeSse(response, onEvent);
+}
+
 export function probeRetiredBlock(sessionId, constName) {
   return fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/probe-retired`, {
     method: "POST",

@@ -471,3 +471,61 @@ def test_parallel_and_recovery(settings):
     finally:
         service.close()
     assert not service.health()["ready"]
+
+
+def test_autopilot_kernel_demos_real_lean_daemon(pool, tmp_path):
+    from backend.autoresearch import AutopilotEngine
+    from backend.llm import ApiKeys
+    from backend.models import AutopilotMode, AutopilotStartRequest
+    from backend.orchestrator import LeanState
+    from backend.store_manager import SessionStoreManager
+
+    cfg = replace(
+        Settings.from_env(),
+        data_dir=tmp_path / "ap_data",
+        lean_enabled=True,
+        base_mods=("Init",),
+        use_global_cache=True,
+    )
+    stores = SessionStoreManager(cfg)
+    engine = AutopilotEngine(cfg, pool, None, None, stores, lean_state=LeanState(ready=True))
+
+    async def _run(challenge_id: str):
+        req = AutopilotStartRequest(
+            challenge_id=challenge_id,
+            mode=AutopilotMode.KERNEL_DEMO,
+            team_count=2,
+            include_solo_baseline=True,
+        )
+        events = []
+        async for ev in engine.stream_run(req, ApiKeys()):
+            events.append(ev)
+        return events
+
+    expectations = [
+        ("henon-radius", 6.0, 14.0),
+        ("lyapunov-horizon", 7.0, 8.0),
+        ("nicomachus-tower", None, None),
+    ]
+    for challenge_id, want_t1, want_solo in expectations:
+        events = asyncio.run(_run(challenge_id))
+        done = next(p for n, p in events if n == "autopilot.done")
+        by_id = {t["team_id"]: t for t in done["teams"]}
+        assert by_id["t1"]["solved"] is True, (challenge_id, by_id["t1"])
+        assert by_id["t2"]["solved"] is True, (challenge_id, by_id["t2"])
+        assert by_id["solo"]["solved"] is False, (challenge_id, by_id["solo"])
+        if want_t1 is not None:
+            assert by_id["t1"]["best_metric"] == want_t1
+            assert by_id["solo"]["best_metric"] == want_solo
+        assert by_id["t1"]["withdrawn_count"] >= 1
+        assert by_id["t1"]["cross_model_relays"] >= 1
+        assert not (cfg.global_store_dir / "store.db").exists()
+        for team in done["teams"]:
+            dag = stores.get_dag(team["session_id"])
+            assert dag.active_count > 0
+            assert dag.receipt_verified_count == dag.active_count + dag.withdrawn_count
+            with IncrementalVbmStore(
+                stores.session_dir(team["session_id"]) / "store.db",
+                stores.session_dir(team["session_id"]),
+            ) as st:
+                assert st.verify_all_receipts(verify_olean_on_disk=True) == dag.active_count + dag.withdrawn_count

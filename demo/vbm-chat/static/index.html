@@ -43,6 +43,11 @@
       </div>
 
       <div class="topbar-right">
+        <button id="autopilot-toggle-btn" class="icon-btn icon-btn--labeled" type="button" title="Self-Driving Autoresearch Studio (parallel teams, clean refreshes, outside review)">
+          <span class="status-dot status-dot--emerald" id="autopilot-dot"></span>
+          <span>Self-Driving</span>
+        </button>
+
         <button id="paper-toggle-btn" class="icon-btn icon-btn--labeled" type="button" title="Explore figures and verified data from the MIT CBA paper">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M4 19.5V4.5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v15"/>
@@ -181,6 +186,7 @@
             <span><strong>71 / 120</strong> full 3-link cross-model paths</span>
             <span><strong>6.7 ms</strong> median withdrawal</span>
             <button type="button" id="empty-paper-btn" class="strip-link-btn">View Figs. 1–5 →</button>
+            <button type="button" id="empty-autopilot-btn" class="strip-link-btn strip-link-btn--emerald">Self-Driving Mode →</button>
           </div>
         </div>
 
@@ -258,6 +264,128 @@
   <!-- Slide-over Drawer Backdrop -->
   <div id="drawer-backdrop" class="backdrop hidden" aria-hidden="true"></div>
 
+  <!-- Slide-over Self-Driving Autoresearch Studio Drawer -->
+  <aside id="autopilot-drawer" class="drawer drawer--xl hidden" role="dialog" aria-modal="true" aria-labelledby="autopilot-drawer-title">
+    <div class="drawer-header">
+      <div>
+        <h2 id="autopilot-drawer-title" class="drawer-title">Self-Driving Autoresearch Studio</h2>
+        <p class="drawer-sub">Scaling laws (Depth · Reach · Width) over isolated VBM v8 <code>.olean</code> team stores + Lean 4.36 + GigaLean</p>
+      </div>
+      <div class="drawer-header-actions">
+        <span id="ap-status-text" class="mini-status">Ready</span>
+        <button id="autopilot-close-btn" class="icon-btn" type="button" aria-label="Close Self-Driving Studio">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="drawer-body ap-body">
+      <section class="ap-setup">
+        <div id="ap-challenge-grid" class="ap-challenge-grid"></div>
+        <textarea id="ap-problem-input" class="text-input ap-problem-input" rows="2" placeholder="Describe a challenge or choose one above…"></textarea>
+
+        <div class="ap-controls-row">
+          <div class="control-group">
+            <span class="control-label">Engine</span>
+            <div class="segmented" role="radiogroup" aria-label="Autoresearch engine mode">
+              <button type="button" class="seg-btn is-active" data-ap-mode="kernel_demo" role="radio" aria-checked="true">Zero-Key Kernel Demo</button>
+              <button type="button" class="seg-btn" data-ap-mode="live" role="radio" aria-checked="false">Live LLM Agents</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <label class="control-label" for="ap-team-count">Teams</label>
+            <select id="ap-team-count" class="select-input ap-select-sm">
+              <option value="1">1</option>
+              <option value="2" selected>2</option>
+              <option value="3">3</option>
+              <option value="4">4</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <label class="control-label" for="ap-max-rounds">Rounds</label>
+            <select id="ap-max-rounds" class="select-input ap-select-sm">
+              <option value="4">4</option>
+              <option value="6" selected>6</option>
+              <option value="8">8</option>
+              <option value="12">12</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <span class="control-label">Models</span>
+            <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-model-fable" checked><span>Fable</span></label>
+            <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-model-neon" checked><span>Neon</span></label>
+            <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-model-astra" checked><span>Astra</span></label>
+          </div>
+
+          <div class="control-group">
+            <label class="control-label" for="ap-reviewer-model">Reviewer</label>
+            <select id="ap-reviewer-model" class="select-input ap-select-sm">
+              <option value="fable" selected>Fable 5.2</option>
+              <option value="neon">Neon</option>
+              <option value="astra">Astra 6.3</option>
+            </select>
+          </div>
+
+          <div class="ap-run-actions">
+            <button id="ap-start-btn" class="primary-btn" type="button">Start Self-Driving</button>
+            <button id="ap-stop-btn" class="stop-btn hidden" type="button">Stop</button>
+          </div>
+        </div>
+
+        <div class="ap-controls-row ap-controls-row--sub">
+          <div class="control-group">
+            <span class="control-label">Playbook</span>
+            <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-toggle-refresh" checked><span>↻ Clean Refresh</span></label>
+            <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-toggle-review" checked><span>◎ Outside Review</span></label>
+            <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-toggle-escalate" checked><span>↑ Escalation</span></label>
+            <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-toggle-solo" checked><span>Solo Baseline</span></label>
+          </div>
+          <span id="ap-mode-hint" class="mode-hint">Runs real Lean 4.36 kernel, .olean admission, stalls &amp; withdrawals with zero API keys</span>
+        </div>
+      </section>
+
+      <section class="ap-kpi-strip" aria-label="Autoresearch telemetry">
+        <div class="ap-kpi"><span class="ap-kpi-label">Effective Work W</span><strong id="ap-kpi-w" class="mono">0</strong><span id="ap-kpi-w-sub" class="ap-kpi-sub">generated tok</span></div>
+        <div class="ap-kpi"><span class="ap-kpi-label">Best Verified</span><strong id="ap-kpi-best" class="mono">—</strong><span class="ap-kpi-sub">kernel-checked</span></div>
+        <div class="ap-kpi"><span class="ap-kpi-label">T0 Blocks</span><strong id="ap-kpi-t0" class="mono">0</strong><span class="ap-kpi-sub">admitted</span></div>
+        <div class="ap-kpi"><span class="ap-kpi-label">Refreshes ↻</span><strong id="ap-kpi-refresh" class="mono">0</strong><span class="ap-kpi-sub">session floor</span></div>
+        <div class="ap-kpi"><span class="ap-kpi-label">Reviews ◎</span><strong id="ap-kpi-review" class="mono">0</strong><span class="ap-kpi-sub">idea floor</span></div>
+        <div class="ap-kpi"><span class="ap-kpi-label">Withdrawals ⊘</span><strong id="ap-kpi-withdraw" class="mono">0</strong><span class="ap-kpi-sub">pruned cones</span></div>
+        <div class="ap-kpi"><span class="ap-kpi-label">Relays ⇄</span><strong id="ap-kpi-relay" class="mono">0</strong><span class="ap-kpi-sub">cross-model</span></div>
+      </section>
+
+      <section class="ap-chart-card">
+        <div class="ap-chart-head">
+          <div>
+            <div class="ap-section-title">Scaling Law Trajectory</div>
+            <div class="ap-section-sub">Small sharing teams (solid) vs. Solo baseline (dashed) · markers show ↻ Refresh, ◎ Review, ↑ Escalate, ★ Solved</div>
+          </div>
+          <div class="segmented" role="tablist" aria-label="X axis metric">
+            <button type="button" class="seg-btn is-active" data-ap-xaxis="w" role="tab">Effective Work W</button>
+            <button type="button" class="seg-btn" data-ap-xaxis="round" role="tab">Rounds</button>
+          </div>
+        </div>
+        <div id="ap-chart-wrap" class="ap-chart-wrap"></div>
+      </section>
+
+      <section class="ap-main-grid">
+        <div class="ap-col">
+          <div class="ap-section-title">Isolated Team Basins</div>
+          <div id="ap-teams-grid" class="ap-teams-grid"></div>
+        </div>
+        <div class="ap-col">
+          <div class="ap-section-title">Playbook &amp; Kernel Event Feed</div>
+          <div id="ap-feed" class="ap-feed"></div>
+        </div>
+      </section>
+    </div>
+  </aside>
+
   <!-- Slide-over Paper Results Drawer -->
   <aside id="paper-drawer" class="drawer drawer--wide hidden" role="dialog" aria-modal="true" aria-labelledby="paper-drawer-title">
     <div class="drawer-header">
@@ -289,6 +417,10 @@
       <div>
         <h2 id="dag-drawer-title" class="drawer-title">VBM Session Library DAG</h2>
         <p class="drawer-sub">Persistent kernel-admitted <code>.olean</code> blocks &amp; dependency closure</p>
+        <div id="dag-session-pill" class="dag-session-pill hidden">
+          <span id="dag-session-pill-text"></span>
+          <button type="button" id="dag-return-chat-btn" class="strip-link-btn">Return to Chat DAG</button>
+        </div>
       </div>
       <div class="drawer-header-actions">
         <button id="dag-refresh-btn" class="icon-btn" type="button" title="Refresh DAG">

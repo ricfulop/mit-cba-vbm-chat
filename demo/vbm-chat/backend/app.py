@@ -22,6 +22,8 @@ from .config import Settings
 from .gigalean import GigaLeanBridge, GigaLeanBridgeError, GigaLeanOffline
 from .llm import ApiKeys, LlmRouter
 from .models import (
+    AutopilotChallenge,
+    AutopilotStartRequest,
     ChatRequest,
     DagSnapshot,
     GigaLeanSearchResponse,
@@ -39,6 +41,7 @@ from .models import (
     WithdrawRequest,
     WithdrawResponse,
 )
+from .autoresearch import AutopilotEngine, list_challenges
 from .orchestrator import ChatOrchestrator, LeanState, VerifierProtocol
 from .paper_sandbox import list_scenarios, probe_retired_block, run_what_if_surgery, stream_sandbox_turn
 from .prompts import STARTER_PROMPTS
@@ -115,6 +118,7 @@ def create_app(
     llm = llm or LlmRouter(settings)
     stores = stores or SessionStoreManager(settings)
     orchestrator = ChatOrchestrator(settings, verifier, gigalean, llm, stores, lean_state=lean_state)
+    autopilot = AutopilotEngine(settings, verifier, gigalean, llm, stores, lean_state=lean_state)
     limiter = SlidingWindowLimiter(settings.rate_limit_rpm)
 
     async def _start_verifier() -> None:
@@ -173,6 +177,7 @@ def create_app(
     )
     app.state.settings = settings
     app.state.orchestrator = orchestrator
+    app.state.autopilot = autopilot
     app.state.stores = stores
     app.state.lean_state = lean_state
 
@@ -341,6 +346,49 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.get("/api/autopilot/challenges", response_model=list[AutopilotChallenge])
+    async def autopilot_challenges() -> list[AutopilotChallenge]:
+        return list_challenges()
+
+    @app.post("/api/autopilot/stream")
+    async def autopilot_stream(req: AutopilotStartRequest, request: Request) -> StreamingResponse:
+        _rate_limit(request)
+        keys = _api_keys(request)
+
+        async def gen() -> AsyncIterator[str]:
+            agen = autopilot.stream_run(req, keys)
+            nxt: asyncio.Future[Any] | None = None
+            try:
+                nxt = asyncio.ensure_future(agen.__anext__())
+                while True:
+                    done, _ = await asyncio.wait({nxt}, timeout=HEARTBEAT_S)
+                    if not done:
+                        yield ": keepalive\n\n"
+                        continue
+                    try:
+                        name, payload = nxt.result()
+                    except StopAsyncIteration:
+                        nxt = None
+                        break
+                    yield _sse(name, payload)
+                    nxt = asyncio.ensure_future(agen.__anext__())
+            except Exception as exc:
+                nxt = None
+                log.error("autopilot stream failed: %s", type(exc).__name__)
+                yield _sse("error", {"message": f"{type(exc).__name__}: {exc}"[:300]})
+            finally:
+                if nxt is not None and not nxt.done():
+                    nxt.cancel()
+                    with suppress(BaseException):
+                        await nxt
+                with suppress(BaseException):
+                    await agen.aclose()
+
+        return StreamingResponse(
+            gen(), media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+        )
 
     @app.get("/api/starters", response_model=list[StarterPrompt])
     async def starters() -> list[StarterPrompt]:

@@ -4,6 +4,7 @@
 
 import {
   deleteSession,
+  fetchAutopilotChallenges,
   fetchDag,
   fetchHealth,
   fetchPaperResults,
@@ -18,6 +19,7 @@ import {
   verifyClaim,
   withdrawBlock,
 } from "./api.js";
+import { initAutopilot, openAutopilotDrawer, renderAutopilotChallenges } from "./autopilot.js";
 import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js";
 import { renderPaperTab } from "./paper.js";
 import {
@@ -34,8 +36,10 @@ import {
 import {
   MODE_HINTS,
   MODEL_LABELS,
+  adoptSessionId,
   buildHistory,
   createTurn,
+  getActiveDagSessionId,
   getActiveModelOverride,
   getModelServerStatus,
   hasExplicitGlobalCachePref,
@@ -58,6 +62,9 @@ const dom = {
   leanPill: $("lean-pill"),
   leanDot: $("lean-dot"),
   leanPillText: $("lean-pill-text"),
+  autopilotToggleBtn: $("autopilot-toggle-btn"),
+  autopilotDot: $("autopilot-dot"),
+  emptyAutopilotBtn: $("empty-autopilot-btn"),
   paperToggleBtn: $("paper-toggle-btn"),
   emptyPaperBtn: $("empty-paper-btn"),
   dagToggleBtn: $("dag-toggle-btn"),
@@ -106,10 +113,42 @@ const dom = {
   rightTurns: $("right-turns"),
 
   backdrop: $("drawer-backdrop"),
+  autopilotDrawer: $("autopilot-drawer"),
+  autopilotCloseBtn: $("autopilot-close-btn"),
+  apStatusText: $("ap-status-text"),
+  apChallengeGrid: $("ap-challenge-grid"),
+  apProblemInput: $("ap-problem-input"),
+  apTeamCount: $("ap-team-count"),
+  apMaxRounds: $("ap-max-rounds"),
+  apModelFable: $("ap-model-fable"),
+  apModelNeon: $("ap-model-neon"),
+  apModelAstra: $("ap-model-astra"),
+  apReviewerModel: $("ap-reviewer-model"),
+  apStartBtn: $("ap-start-btn"),
+  apStopBtn: $("ap-stop-btn"),
+  apToggleRefresh: $("ap-toggle-refresh"),
+  apToggleReview: $("ap-toggle-review"),
+  apToggleEscalate: $("ap-toggle-escalate"),
+  apToggleSolo: $("ap-toggle-solo"),
+  apModeHint: $("ap-mode-hint"),
+  apKpiW: $("ap-kpi-w"),
+  apKpiWSub: $("ap-kpi-w-sub"),
+  apKpiBest: $("ap-kpi-best"),
+  apKpiT0: $("ap-kpi-t0"),
+  apKpiRefresh: $("ap-kpi-refresh"),
+  apKpiReview: $("ap-kpi-review"),
+  apKpiWithdraw: $("ap-kpi-withdraw"),
+  apKpiRelay: $("ap-kpi-relay"),
+  apChartWrap: $("ap-chart-wrap"),
+  apTeamsGrid: $("ap-teams-grid"),
+  apFeed: $("ap-feed"),
   paperDrawer: $("paper-drawer"),
   paperCloseBtn: $("paper-close-btn"),
   paperDrawerBody: $("paper-drawer-body"),
   dagDrawer: $("dag-drawer"),
+  dagSessionPill: $("dag-session-pill"),
+  dagSessionPillText: $("dag-session-pill-text"),
+  dagReturnChatBtn: $("dag-return-chat-btn"),
   dagRefreshBtn: $("dag-refresh-btn"),
   dagCloseBtn: $("dag-close-btn"),
   dagSvgWrap: $("dag-svg-wrap"),
@@ -191,6 +230,7 @@ function applyTheme(theme) {
 /* ---------- Drawers & Modal ---------- */
 
 function closeAllOverlays() {
+  dom.autopilotDrawer?.classList.add("hidden");
   dom.paperDrawer.classList.add("hidden");
   dom.dagDrawer.classList.add("hidden");
   dom.explorerDrawer.classList.add("hidden");
@@ -223,12 +263,59 @@ function renderPaperView() {
   });
 }
 
-function openDagDrawer() {
+function syncDagSessionPill() {
+  if (!dom.dagSessionPill || !dom.dagSessionPillText) return;
+  if (state.dagSessionId && state.dagSessionId !== state.sessionId) {
+    dom.dagSessionPillText.textContent = `Viewing: ${state.dagSessionLabel || "Team"} (${state.dagSessionId})`;
+    dom.dagSessionPill.classList.remove("hidden");
+  } else {
+    dom.dagSessionPill.classList.add("hidden");
+  }
+}
+
+function openDagDrawer(overrideSessionId = null, label = "") {
+  if (overrideSessionId && overrideSessionId !== state.sessionId) {
+    state.dagSessionId = overrideSessionId;
+    state.dagSessionLabel = label || "Autoresearch Team";
+    state.selectedDagNodeId = null;
+  } else if (overrideSessionId === "") {
+    state.dagSessionId = null;
+    state.dagSessionLabel = "";
+    state.selectedDagNodeId = null;
+  }
   closeAllOverlays();
+  syncDagSessionPill();
   dom.backdrop.classList.remove("hidden");
   dom.dagDrawer.classList.remove("hidden");
   renderDagView();
   refreshDag();
+}
+
+async function adoptTeamSession(sessionId, label) {
+  if (!sessionId) return;
+  if (state.abortController) {
+    state.abortController.abort();
+  }
+  adoptSessionId(sessionId);
+  turnEls.clear();
+  expandedClaims.clear();
+  expandedClaimLists.clear();
+  dom.leftTurns.innerHTML = "";
+  dom.rightTurns.innerHTML = "";
+  dom.comparisonBar.classList.add("hidden");
+  dom.splitWorkspace.classList.add("hidden");
+  dom.mobilePaneTabs.classList.add("hidden");
+  dom.emptyState.classList.remove("hidden");
+  syncDagSessionPill();
+  closeAllOverlays();
+  try {
+    const dag = await fetchDag(sessionId);
+    applyDagUpdate(dag);
+  } catch {
+    updatePaneHeaders();
+  }
+  dom.queryInput.focus();
+  showToast(`Adopted ${label || sessionId}'s verified .olean library into chat`, "success");
 }
 
 function openExplorerDrawer(initialQuery = "") {
@@ -1191,7 +1278,7 @@ async function handleVerifyClaim(turn, claim, buttonEl) {
   try {
     const res = await verifyClaim(
       {
-        session_id: state.sessionId,
+        session_id: getActiveDagSessionId(),
         claim_id: claim.claim_id,
         title: claim.title || "Claim",
         summary: claim.summary || "",
@@ -1239,36 +1326,40 @@ async function handleWithdraw(payload, buttonEl) {
     buttonEl.textContent = "Withdrawing…";
   }
 
+  const targetSession = getActiveDagSessionId();
+  const isChatSession = targetSession === state.sessionId;
   try {
-    const res = await withdrawBlock(state.sessionId, payload);
+    const res = await withdrawBlock(targetSession, payload);
     const retiredIds = new Set(res.retired_block_ids || []);
     const retiredNames = new Set(res.retired_const_names || []);
     if (res.root_const_name) retiredNames.add(res.root_const_name);
 
     // Mark root and every cascaded dependent claim card across all turns as WITHDRAWN
-    for (const turn of state.turns) {
-      let touched = false;
-      for (const c of turn.right.claims) {
-        if (
-          (c.block_id && retiredIds.has(c.block_id)) ||
-          (c.const_name && retiredNames.has(c.const_name))
-        ) {
-          c.trust_level = "WITHDRAWN";
-          touched = true;
+    if (isChatSession) {
+      for (const turn of state.turns) {
+        let touched = false;
+        for (const c of turn.right.claims) {
+          if (
+            (c.block_id && retiredIds.has(c.block_id)) ||
+            (c.const_name && retiredNames.has(c.const_name))
+          ) {
+            c.trust_level = "WITHDRAWN";
+            touched = true;
+          }
+        }
+        if (touched) {
+          renderClaims(turn);
+        }
+        if (touched || (turn.defaultWithdrawConst && retiredNames.has(turn.defaultWithdrawConst))) {
+          renderFollowUpChip(turn);
         }
       }
-      if (touched) {
-        renderClaims(turn);
-      }
-      if (touched || (turn.defaultWithdrawConst && retiredNames.has(turn.defaultWithdrawConst))) {
-        renderFollowUpChip(turn);
-      }
+      saveSessionTurns(state.sessionId, state.turns, state.totals);
     }
 
     if (res.dag) {
       applyDagUpdate(res.dag);
     }
-    saveSessionTurns(state.sessionId, state.turns, state.totals);
 
     const count = Math.max(retiredIds.size, retiredNames.size, 1);
     const ms = formatMs(res.elapsed_ms);
@@ -1293,7 +1384,7 @@ async function handleProbeRetired(constName, buttonEl, slotEl) {
   slotEl.classList.remove("hidden");
   slotEl.innerHTML = '<span class="streaming-placeholder"><span class="spinner"></span>Asking Lean 4.36 kernel to cite withdrawn constant…</span>';
   try {
-    const res = await probeRetiredBlock(state.sessionId, constName);
+    const res = await probeRetiredBlock(getActiveDagSessionId(), constName);
     slotEl.innerHTML = `
       <div class="probe-result ${res.blocked ? "probe-result--blocked" : "probe-result--warn"}">
         <strong>${res.blocked ? "Kernel blocked citation" : "Unexpectedly accepted"}</strong>
@@ -1328,7 +1419,7 @@ async function handleWhatIf(constName, newCode, btnEl, resultEl) {
   resultEl.innerHTML = '<span class="streaming-placeholder"><span class="spinner"></span>Withdrawing premise and re-verifying downstream cone in Lean 4.36…</span>';
 
   try {
-    const res = await runWhatIfSurgery(state.sessionId, {
+    const res = await runWhatIfSurgery(getActiveDagSessionId(), {
       const_name: constName,
       new_lean_code: trimmed,
     });
@@ -1397,7 +1488,7 @@ function renderDagView() {
 
 async function refreshDag() {
   try {
-    const dag = await fetchDag(state.sessionId);
+    const dag = await fetchDag(getActiveDagSessionId());
     applyDagUpdate(dag);
   } catch {
     // Session may not have a store on disk until first block admission
@@ -1814,7 +1905,7 @@ async function handleDirectVerify(ev) {
   try {
     const res = await verifyClaim(
       {
-        session_id: state.sessionId,
+        session_id: getActiveDagSessionId(),
         title: dom.directTitle.value.trim() || "Custom theorem",
         const_name: dom.directConst.value.trim(),
         lean_code: leanCode,
@@ -1889,13 +1980,28 @@ function bindEvents() {
 
   dom.corpusPill.addEventListener("click", () => openExplorerDrawer());
   dom.explorerToggleBtn.addEventListener("click", () => openExplorerDrawer());
+  dom.autopilotToggleBtn?.addEventListener("click", () => openAutopilotDrawer());
+  dom.emptyAutopilotBtn?.addEventListener("click", () => openAutopilotDrawer());
+  dom.autopilotCloseBtn?.addEventListener("click", closeAllOverlays);
+  dom.dagReturnChatBtn?.addEventListener("click", () => openDagDrawer("", ""));
   dom.paperToggleBtn.addEventListener("click", () => openPaperDrawer());
   dom.emptyPaperBtn.addEventListener("click", () => openPaperDrawer("overview"));
   dom.paperCloseBtn.addEventListener("click", closeAllOverlays);
-  dom.compDagBtn.addEventListener("click", () => openDagDrawer());
-  dom.dagToggleBtn.addEventListener("click", () => openDagDrawer());
+  dom.compDagBtn.addEventListener("click", () => openDagDrawer("", ""));
+  dom.dagToggleBtn.addEventListener("click", () => openDagDrawer("", ""));
   dom.settingsBtn.addEventListener("click", () => openSettingsModal());
   dom.newChatBtn.addEventListener("click", () => handleNewChat());
+
+  initAutopilot({
+    dom,
+    state,
+    callbacks: {
+      closeAllOverlays,
+      showToast,
+      openTeamDag: (sessionId, label) => openDagDrawer(sessionId, label),
+      adoptTeamSession: (sessionId, label) => adoptTeamSession(sessionId, label),
+    },
+  });
 
   document.querySelectorAll("[data-paper-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2086,11 +2192,12 @@ async function bootstrap() {
   bindEvents();
   restorePersistedTurns();
 
-  const [healthRes, statsRes, startersRes, sandboxRes, paperRes, dagRes] = await Promise.allSettled([
+  const [healthRes, statsRes, startersRes, sandboxRes, autopilotRes, paperRes, dagRes] = await Promise.allSettled([
     fetchHealth(),
     fetchStats(),
     fetchStarters(),
     fetchSandboxScenarios(),
+    fetchAutopilotChallenges(),
     fetchPaperResults(),
     fetchDag(state.sessionId),
   ]);
@@ -2118,6 +2225,11 @@ async function bootstrap() {
     state.sandboxScenarios = sandboxRes.value;
   }
   renderSandboxScenarios();
+
+  if (autopilotRes.status === "fulfilled" && Array.isArray(autopilotRes.value)) {
+    state.autopilotChallenges = autopilotRes.value;
+  }
+  renderAutopilotChallenges();
 
   if (paperRes.status === "fulfilled") {
     state.paperResults = paperRes.value;

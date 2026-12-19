@@ -196,11 +196,14 @@ export const state = {
   stats: null,
   starters: [],
   sandboxScenarios: [],
+  autopilotChallenges: [],
   activeSandboxCategory: "all",
   paperResults: null,
   activePaperTab: "overview",
   turns: [],
   dag: null,
+  dagSessionId: null,
+  dagSessionLabel: "",
   selectedDagNodeId: null,
   streaming: false,
   abortController: null,
@@ -222,6 +225,8 @@ export function rotateSessionId() {
   state.sessionId = fresh;
   writeSessionStorage(STORAGE_KEYS.SESSION_ID, fresh);
   state.turns = [];
+  state.dagSessionId = null;
+  state.dagSessionLabel = "";
   state.dag = createInitialDag(fresh);
   state.selectedDagNodeId = null;
   state.totals = {
@@ -232,6 +237,32 @@ export function rotateSessionId() {
     reusedCount: 0,
   };
   return fresh;
+}
+
+export function getActiveDagSessionId() {
+  return state.dagSessionId || state.sessionId;
+}
+
+export function adoptSessionId(newSessionId) {
+  if (!SESSION_ID_RE.test(newSessionId)) {
+    throw new Error("Invalid session id");
+  }
+  clearSessionTurns(state.sessionId);
+  state.sessionId = newSessionId;
+  writeSessionStorage(STORAGE_KEYS.SESSION_ID, newSessionId);
+  state.turns = [];
+  state.dagSessionId = null;
+  state.dagSessionLabel = "";
+  state.dag = createInitialDag(newSessionId);
+  state.selectedDagNodeId = null;
+  state.totals = {
+    leftMs: 0,
+    leftOutTokens: 0,
+    rightMs: 0,
+    rightOutTokens: 0,
+    reusedCount: 0,
+  };
+  return newSessionId;
 }
 
 export function createTurn({

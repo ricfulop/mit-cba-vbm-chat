@@ -403,3 +403,174 @@ class StarterPrompt(BaseModel):
     follow_up: str = ""
     recommended_mode: VerifyMode = VerifyMode.VERIFY
     needs_mathlib: bool = False
+
+
+class AutopilotStatus(StrEnum):
+    IDLE = "idle"
+    RUNNING = "running"
+    SOLVED = "solved"
+    BUDGET_EXHAUSTED = "budget_exhausted"
+    STOPPED = "stopped"
+    ERROR = "error"
+
+
+class AutopilotMode(StrEnum):
+    LIVE = "live"
+    KERNEL_DEMO = "kernel_demo"
+
+
+class StallFloor(StrEnum):
+    NONE = "none"
+    SESSION = "session"
+    IDEA = "idea"
+    EXECUTION = "execution"
+
+
+class LeverAction(StrEnum):
+    DECOMPOSE = "decompose"
+    ATTEMPT = "attempt"
+    VERIFIED = "verified"
+    REJECTED = "rejected"
+    REFRESH = "refresh"
+    OUTSIDE_REVIEW = "outside_review"
+    ESCALATE = "escalate"
+    WITHDRAW = "withdraw"
+    RELAY = "relay"
+    SOLVED = "solved"
+
+
+class SubgoalStatus(StrEnum):
+    OPEN = "open"
+    IN_PROGRESS = "in_progress"
+    VERIFIED = "verified"
+    WITHDRAWN = "withdrawn"
+    FAILED = "failed"
+
+
+class AutopilotSubgoal(BaseModel):
+    id: str
+    title: str
+    statement: str
+    target_ident: str = ""
+    status: SubgoalStatus = SubgoalStatus.OPEN
+    depends_on: list[str] = Field(default_factory=list)
+    verified_const_name: str = ""
+    proved_by_model: str = ""
+    metric_value: float | None = None
+    attempts: int = 0
+    last_error: str = ""
+
+
+class AutopilotChallenge(BaseModel):
+    id: str
+    category: str
+    title: str
+    subtitle: str
+    problem: str
+    goal_kind: Literal["bound_tighten", "proof_dag"]
+    metric_label: str
+    metric_direction: Literal["lower", "higher"] = "lower"
+    initial_metric: float | None = None
+    target_metric: float | None = None
+    needs_mathlib: bool = False
+    recommended_teams: int = 2
+    recommended_rounds: int = 6
+    seed_subgoals: list[AutopilotSubgoal] = Field(default_factory=list)
+
+
+class AutopilotStartRequest(BaseModel):
+    challenge_id: str = Field("henon-radius", min_length=1, max_length=64)
+    custom_problem: str = Field("", max_length=4000)
+    mode: AutopilotMode = AutopilotMode.LIVE
+    team_count: int = Field(2, ge=1, le=4)
+    max_rounds: int = Field(6, ge=2, le=16)
+    max_work_tokens: int = Field(32000, ge=1000, le=200000)
+    models: list[ModelId] = Field(
+        default_factory=lambda: [ModelId.FABLE, ModelId.NEON, ModelId.ASTRA]
+    )
+    reviewer_model: ModelId = ModelId.FABLE
+    enable_refresh: bool = True
+    enable_outside_review: bool = True
+    enable_escalation: bool = True
+    include_solo_baseline: bool = True
+    verified_only: bool = False
+    model_overrides: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("models")
+    @classmethod
+    def _check_models(cls, value: list[ModelId]) -> list[ModelId]:
+        deduped = list(dict.fromkeys(value))
+        if not deduped:
+            raise ValueError("models must contain at least one model")
+        return deduped
+
+    @field_validator("model_overrides")
+    @classmethod
+    def _check_model_overrides(cls, value: dict[str, str]) -> dict[str, str]:
+        allowed = {"neon", "fable", "astra"}
+        cleaned: dict[str, str] = {}
+        for k, v in value.items():
+            if k not in allowed:
+                raise ValueError(f"invalid model_overrides key: {k}")
+            s = str(v or "").strip()
+            if not s:
+                continue
+            if not MODEL_OVERRIDE_RE.fullmatch(s):
+                raise ValueError(f"invalid model_override identifier for {k}")
+            cleaned[k] = s
+        return cleaned
+
+
+class AutopilotWorkPoint(BaseModel):
+    team_id: str
+    round: int
+    effective_work_w: int
+    input_tokens: int = 0
+    verified_count: int
+    total_subgoals: int
+    best_metric: float | None = None
+    event_kind: LeverAction
+    elapsed_ms: float = 0.0
+
+
+class AutopilotTeamSummary(BaseModel):
+    team_id: str
+    label: str
+    session_id: str
+    is_solo: bool = False
+    strategy_basin: str = ""
+    models: list[str] = Field(default_factory=list)
+    status: AutopilotStatus = AutopilotStatus.RUNNING
+    effective_work_w: int = 0
+    input_tokens: int = 0
+    rounds: int = 0
+    verified_count: int = 0
+    withdrawn_count: int = 0
+    cross_model_relays: int = 0
+    best_metric: float | None = None
+    solved: bool = False
+    refreshes: int = 0
+    outside_reviews: int = 0
+    escalations: int = 0
+    withdrawals: int = 0
+    last_stall_floor: StallFloor = StallFloor.NONE
+    frontier: list[AutopilotSubgoal] = Field(default_factory=list)
+    dead_ends: list[str] = Field(default_factory=list)
+
+
+class AutopilotEventLog(BaseModel):
+    seq: int
+    team_id: str
+    team_label: str
+    round: int
+    action: LeverAction
+    stall_floor: StallFloor = StallFloor.NONE
+    model: str = ""
+    title: str
+    detail: str = ""
+    const_name: str = ""
+    lean_code: str = ""
+    metric_value: float | None = None
+    effective_work_w: int = 0
+    kernel_ms: float | None = None
+    elapsed_ms: float = 0.0
