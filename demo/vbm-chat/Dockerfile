@@ -67,10 +67,14 @@ RUN rm -rf /app/demo/vbm-chat/lean/.lake /app/demo/vbm-chat/lean/.lean_path /app
     fi
 
 FROM base AS variant-1
-ENV VBM_CHAT_BASE_MODS=Mathlib
+ENV VBM_CHAT_BASE_MODS=Mathlib \
+    VBM_CHAT_LEAN_WORKERS=2 \
+    VBM_CHAT_TRUST_PROXY_HEADERS=1
 
 FROM base AS variant-0
-ENV VBM_CHAT_BASE_MODS=Init
+ENV VBM_CHAT_BASE_MODS=Init \
+    VBM_CHAT_LEAN_WORKERS=4 \
+    VBM_CHAT_TRUST_PROXY_HEADERS=1
 
 FROM variant-${WITH_MATHLIB} AS final
 
@@ -82,4 +86,4 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
   CMD curl -fsS http://127.0.0.1:8080/api/health || exit 1
 
-CMD ["uvicorn", "backend.app:app", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["uvicorn", "backend.app:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips=*", "--timeout-keep-alive", "30", "--backlog", "2048"]

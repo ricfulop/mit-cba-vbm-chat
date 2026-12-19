@@ -1,0 +1,57 @@
+# High-performance Fly.io deployment for VBM v8 x GigaLean Chat (Lean 4.36 Core / Init)
+# ~2s boot, ~4x lower cost than Mathlib mode; runs all 22 live sandboxes, What-If Surgery,
+# Self-Driving Autoresearch Studio kernel demos, raw Lean 4.36 checks, and GigaLean 131M+.
+# Rename `app` below to your Fly app name, then deploy from the repository root:
+#   fly volumes create vbm_chat_data --region iad --size 10 -c demo/vbm-chat/fly.core.toml
+#   fly secrets set GEMINI_API_KEY=... OPENAI_API_KEY=... -c demo/vbm-chat/fly.core.toml
+#   fly deploy -c demo/vbm-chat/fly.core.toml
+
+app = "vbm-chat-core"
+primary_region = "iad"
+
+[build]
+  dockerfile = "demo/vbm-chat/Dockerfile"
+  [build.args]
+    WITH_MATHLIB = "0"
+
+[env]
+  VBM_CHAT_DATA_DIR = "/data"
+  VBM_CHAT_BASE_MODS = "Init"
+  VBM_CHAT_HOST = "0.0.0.0"
+  VBM_CHAT_PORT = "8080"
+  VBM_CHAT_LEAN_WORKERS = "4"
+  VBM_CHAT_LEAN_STARTUP_TIMEOUT_S = "60"
+  VBM_CHAT_LEAN_HEALTH_TTL_S = "10"
+  VBM_CHAT_RSS_LIMIT_GIB = "2"
+  VBM_CHAT_RATE_LIMIT_RPM = "60"
+  VBM_CHAT_STATS_TTL_S = "300"
+  VBM_CHAT_SEARCH_CACHE_TTL_S = "300"
+  VBM_CHAT_TRUST_PROXY_HEADERS = "1"
+  VBM_CHAT_USE_GLOBAL_CACHE = "1"
+
+[[mounts]]
+  source = "vbm_chat_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "requests"
+    hard_limit = 200
+    soft_limit = 160
+
+  [[http_service.checks]]
+    grace_period = "30s"
+    interval = "30s"
+    method = "GET"
+    timeout = "10s"
+    path = "/api/health"
+
+[[vm]]
+  size = "performance-4x"
+  memory = "8192mb"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
@@ -49,6 +50,7 @@ class ChatVerifierPool:
         self._started = False
         self._starting = False
         self._cached_health: dict[str, Any] | None = None
+        self._cached_health_at: float = 0.0
 
     def _format_health(self, raw: dict[str, Any], *, busy: bool = False, starting: bool = False) -> dict[str, Any]:
         return {
@@ -84,7 +86,8 @@ class ChatVerifierPool:
                 paths = _lean_paths(settings)
                 pin = ManifestPin.from_paths(paths, settings.base_mods)
                 digest = file_sha256(settings.lean_bin)
-                for _ in range(settings.lean_workers):
+
+                def _boot_one() -> tuple[LeanDaemonProcess, dict[str, Any]]:
                     worker = LeanDaemonProcess(
                         role="audit",
                         binary_path=settings.lean_bin,
@@ -101,15 +104,37 @@ class ChatVerifierPool:
                         cwd=settings.lean_dir,
                         rss_limit_bytes=settings.lean_rss_limit_bytes,
                     )
-                    workers.append(worker)
-                    reply = worker.call(
-                        "HEALTH_CHECK",
-                        {},
-                        deadline=time.monotonic() + settings.lean_startup_timeout_s,
-                    )
-                    if not reply["ok"] or reply.get("base_mods") != list(settings.base_mods):
-                        raise RuntimeError(reply.get("error") or "Lean base modules mismatch")
+                    try:
+                        reply = worker.call(
+                            "HEALTH_CHECK",
+                            {},
+                            deadline=time.monotonic() + settings.lean_startup_timeout_s,
+                        )
+                        if not reply["ok"] or reply.get("base_mods") != list(settings.base_mods):
+                            raise RuntimeError(reply.get("error") or "Lean base modules mismatch")
+                        return worker, reply
+                    except Exception:
+                        worker.close()
+                        raise
+
+                if settings.lean_workers <= 1:
+                    w, reply = _boot_one()
+                    workers.append(w)
                     last_reply = reply
+                else:
+                    with ThreadPoolExecutor(max_workers=settings.lean_workers) as pool:
+                        futures = [pool.submit(_boot_one) for _ in range(settings.lean_workers)]
+                        first_err: Exception | None = None
+                        for fut in futures:
+                            try:
+                                w, reply = fut.result()
+                                workers.append(w)
+                                last_reply = reply
+                            except Exception as exc:
+                                if first_err is None:
+                                    first_err = exc
+                        if first_err is not None:
+                            raise first_err
             except Exception as exc:
                 for w in workers:
                     w.close()
@@ -117,6 +142,7 @@ class ChatVerifierPool:
                     self._starting = False
                     self._started = False
                     self._cached_health = None
+                    self._cached_health_at = 0.0
                     self.daemon_error = str(exc) or type(exc).__name__
                     self._available.notify_all()
                 return
@@ -126,6 +152,7 @@ class ChatVerifierPool:
                 self._started = True
                 self.daemon_error = None
                 self._cached_health = self._format_health(last_reply or {"ok": True})
+                self._cached_health_at = time.monotonic()
                 self._available.notify_all()
 
     def _close_idle(self) -> None:
@@ -164,6 +191,12 @@ class ChatVerifierPool:
                 return self._format_health({"ok": False, "error": "Lean verifier is warming up"}, starting=True)
             if not self._started:
                 return self._format_health({"ok": False, "error": self.daemon_error or "Lean verifier pool is stopped"})
+            if (
+                self._cached_health is not None
+                and self.settings.lean_health_ttl_s > 0
+                and (time.monotonic() - self._cached_health_at) < self.settings.lean_health_ttl_s
+            ):
+                return {**self._cached_health, "busy": not self._idle}
             if not self._idle:
                 if self._cached_health is not None:
                     return {**self._cached_health, "busy": True}
@@ -181,6 +214,7 @@ class ChatVerifierPool:
         if formatted["ok"]:
             with self._available:
                 self._cached_health = formatted
+                self._cached_health_at = time.monotonic()
         return formatted
 
     def verify_theorem(
@@ -220,6 +254,9 @@ class ChatVerifierPool:
                     raise ValueError("Unexpected Lean verdict")
                 if emit and file_sha256(output) != raw["olean_sha256"]:
                     raise ValueError("Emitted olean digest mismatch")
+                if authorized_stored:
+                    with self._available:
+                        self._cached_health_at = 0.0
             return VerifyOutcome(
                 ok=raw["ok"],
                 ident=ident,

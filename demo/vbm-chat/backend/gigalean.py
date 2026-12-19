@@ -8,6 +8,7 @@ registers VBM blocks and never submits proofs.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import Mapping
 import re
 import time
@@ -28,6 +29,7 @@ USER_AGENT = "vbm-chat-demo/0.1 (read-only)"
 MAX_LIMIT = 50
 MAX_QUERY_CHARS = 400
 MAX_AUDIT_CHARS = 200_000
+MAX_SEARCH_CACHE_ENTRIES = 512
 SEARCH_MODES = frozenset({"hybrid", "search", "typesearch", "papers"})
 
 _TIER_TO_TRUST: dict[str, str] = {
@@ -196,12 +198,15 @@ class GigaLeanBridge:
         self._client = client or httpx.AsyncClient(
             base_url=f"https://{settings.gigalean_host}",
             timeout=httpx.Timeout(settings.gigalean_timeout_s, connect=min(10.0, settings.gigalean_timeout_s)),
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=40, keepalive_expiry=30.0),
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
             follow_redirects=False,
         )
         self._stats: GigaLeanStats | None = None
         self._stats_at: float = 0.0
         self._stats_lock = asyncio.Lock()
+        self._search_cache: OrderedDict[tuple[str, str, str, bool, int], tuple[float, GigaLeanSearchResponse]] = OrderedDict()
+        self._search_inflight: dict[tuple[str, str, str, bool, int], asyncio.Future[GigaLeanSearchResponse]] = {}
         self._last_snapshot: str | None = None
 
     # ------------------------------------------------------------------ basics
@@ -313,74 +318,115 @@ class GigaLeanBridge:
             resp.error = "GigaLean offline (VBM_OFFLINE=1)"
             return resp
         dom = domain.strip() if domain and domain.strip() else None
+        cache_ttl = self.settings.search_cache_ttl_s
+        cache_key = (q, mode, dom or "", bool(verified_only), limit)
+        inflight_fut: asyncio.Future[GigaLeanSearchResponse] | None = None
 
-        jobs: dict[str, Any] = {}
-        if mode in ("hybrid", "typesearch"):
-            jobs["typesearch"] = self._get(
-                "/api/v1/typesearch",
-                {"q": q, "limit": limit, "exclude_private": True, "include_upstream": True, "domain": dom},
-            )
-        if mode in ("hybrid", "search"):
-            jobs["search"] = self._get(
-                "/api/v1/search",
-                {
-                    "q": q,
-                    "limit": limit,
-                    "exclude_flagged": True,
-                    "verified_only": True if verified_only else None,
-                    "domain": dom,
-                },
-            )
-        if mode in ("hybrid", "papers"):
-            jobs["papers"] = self._get(
-                "/api/v1/papers", {"q": q, "limit": min(limit, 10), "domain": dom}
-            )
+        if cache_ttl > 0:
+            cached_entry = self._search_cache.get(cache_key)
+            if cached_entry is not None:
+                cached_at, cached_resp = cached_entry
+                if (time.monotonic() - cached_at) < cache_ttl:
+                    self._search_cache.move_to_end(cache_key)
+                    return cached_resp.model_copy(update={"elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)})
+                self._search_cache.pop(cache_key, None)
 
-        names = list(jobs)
-        results = await asyncio.gather(*jobs.values(), return_exceptions=True)
-        groups: list[list[GigaLeanHit]] = []
-        papers: list[GigaLeanPaper] = []
-        errors: list[str] = []
-        db_ms: list[float] = []
-        for name, res in zip(names, results, strict=True):
-            if isinstance(res, BaseException):
-                errors.append(f"{name}: {res}")
-                continue
-            data, headers = res
-            snap = headers.get("x-snapshot-id")
-            if snap and not resp.snapshot_id:
-                resp.snapshot_id = snap
-            db = parse_db_ms(headers.get("server-timing"))
-            if db is not None:
-                db_ms.append(db)
-            if not isinstance(data, Mapping):
-                continue
-            if name == "typesearch":
-                groups.append(
-                    [h for h in (hit_from_decl(x, source="typesearch") for x in data.get("hits", []) or []
-                                 if isinstance(x, Mapping)) if h]
+            existing = self._search_inflight.get(cache_key)
+            if existing is not None:
+                shared = await asyncio.shield(existing)
+                return shared.model_copy(update={"elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)})
+
+            inflight_fut = asyncio.get_running_loop().create_future()
+            inflight_fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+            self._search_inflight[cache_key] = inflight_fut
+
+        try:
+            jobs: dict[str, Any] = {}
+            if mode in ("hybrid", "typesearch"):
+                jobs["typesearch"] = self._get(
+                    "/api/v1/typesearch",
+                    {"q": q, "limit": limit, "exclude_private": True, "include_upstream": True, "domain": dom},
                 )
-            elif name == "search":
-                groups.append(
-                    [h for h in (hit_from_module(x, source="search") for x in data.get("results", []) or []
-                                 if isinstance(x, Mapping)) if h]
+            if mode in ("hybrid", "search"):
+                jobs["search"] = self._get(
+                    "/api/v1/search",
+                    {
+                        "q": q,
+                        "limit": limit,
+                        "exclude_flagged": True,
+                        "verified_only": True if verified_only else None,
+                        "domain": dom,
+                    },
                 )
-            elif name == "papers":
-                papers = [p for p in (paper_from_raw(x) for x in data.get("papers", []) or []
-                                      if isinstance(x, Mapping)) if p]
-            if not resp.snapshot_id and isinstance(data.get("snapshot_id"), str):
-                resp.snapshot_id = data["snapshot_id"]
+            if mode in ("hybrid", "papers"):
+                jobs["papers"] = self._get(
+                    "/api/v1/papers", {"q": q, "limit": min(limit, 10), "domain": dom}
+                )
 
-        if verified_only:
-            for g in groups:
-                g[:] = [h for h in g if h.trust_level == "verified_core" or h.sorry_free is True]
-        resp.hits = merge_hits(groups, limit)
-        resp.papers = papers[: min(limit, 10)]
-        resp.server_db_ms = max(db_ms) if db_ms else None
-        if errors and not resp.hits and not resp.papers:
-            resp.error = "; ".join(errors)[:400]
-        resp.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        return resp
+            names = list(jobs)
+            results = await asyncio.gather(*jobs.values(), return_exceptions=True)
+            groups: list[list[GigaLeanHit]] = []
+            papers: list[GigaLeanPaper] = []
+            errors: list[str] = []
+            db_ms: list[float] = []
+            for name, res in zip(names, results, strict=True):
+                if isinstance(res, BaseException):
+                    errors.append(f"{name}: {res}")
+                    continue
+                data, headers = res
+                snap = headers.get("x-snapshot-id")
+                if snap and not resp.snapshot_id:
+                    resp.snapshot_id = snap
+                db = parse_db_ms(headers.get("server-timing"))
+                if db is not None:
+                    db_ms.append(db)
+                if not isinstance(data, Mapping):
+                    continue
+                if name == "typesearch":
+                    groups.append(
+                        [h for h in (hit_from_decl(x, source="typesearch") for x in data.get("hits", []) or []
+                                     if isinstance(x, Mapping)) if h]
+                    )
+                elif name == "search":
+                    groups.append(
+                        [h for h in (hit_from_module(x, source="search") for x in data.get("results", []) or []
+                                     if isinstance(x, Mapping)) if h]
+                    )
+                elif name == "papers":
+                    papers = [p for p in (paper_from_raw(x) for x in data.get("papers", []) or []
+                                          if isinstance(x, Mapping)) if p]
+                if not resp.snapshot_id and isinstance(data.get("snapshot_id"), str):
+                    resp.snapshot_id = data["snapshot_id"]
+
+            if verified_only:
+                for g in groups:
+                    g[:] = [h for h in g if h.trust_level == "verified_core" or h.sorry_free is True]
+            resp.hits = merge_hits(groups, limit)
+            resp.papers = papers[: min(limit, 10)]
+            resp.server_db_ms = max(db_ms) if db_ms else None
+            if errors and not resp.hits and not resp.papers:
+                resp.error = "; ".join(errors)[:400]
+            resp.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+            if cache_ttl > 0 and resp.error is None:
+                self._search_cache[cache_key] = (time.monotonic(), resp.model_copy())
+                self._search_cache.move_to_end(cache_key)
+                while len(self._search_cache) > MAX_SEARCH_CACHE_ENTRIES:
+                    self._search_cache.popitem(last=False)
+
+            if inflight_fut is not None and not inflight_fut.done():
+                inflight_fut.set_result(resp)
+            return resp
+        except BaseException as exc:
+            if inflight_fut is not None and not inflight_fut.done():
+                if isinstance(exc, asyncio.CancelledError):
+                    inflight_fut.cancel()
+                else:
+                    inflight_fut.set_exception(exc)
+            raise
+        finally:
+            if inflight_fut is not None:
+                self._search_inflight.pop(cache_key, None)
 
     # -------------------------------------------------------------- static scan
     async def audit_lean(self, lean_code: str) -> StaticAuditResult:

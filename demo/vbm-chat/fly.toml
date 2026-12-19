@@ -1,4 +1,5 @@
-# Fly.io production deployment for VBM v8 x GigaLean Chat (Mathlib 4 baked in)
+# High-performance Fly.io production deployment for VBM v8 x GigaLean Chat (Mathlib 4 baked in)
+# For a lower-cost fast-boot Core-only deployment (all 22 sandboxes + What-If + Autoresearch), use fly.core.toml.
 # Deploy from the repository root:
 #   fly volumes create vbm_chat_data --region iad --size 20 -c demo/vbm-chat/fly.toml
 #   fly secrets set GEMINI_API_KEY=... OPENAI_API_KEY=... -c demo/vbm-chat/fly.toml
@@ -17,8 +18,14 @@ primary_region = "iad"
   VBM_CHAT_BASE_MODS = "Mathlib"
   VBM_CHAT_HOST = "0.0.0.0"
   VBM_CHAT_PORT = "8080"
+  VBM_CHAT_LEAN_WORKERS = "4"
   VBM_CHAT_LEAN_STARTUP_TIMEOUT_S = "180"
-  VBM_CHAT_RSS_LIMIT_GIB = "14"
+  VBM_CHAT_LEAN_HEALTH_TTL_S = "10"
+  VBM_CHAT_RSS_LIMIT_GIB = "7"
+  VBM_CHAT_RATE_LIMIT_RPM = "60"
+  VBM_CHAT_STATS_TTL_S = "300"
+  VBM_CHAT_SEARCH_CACHE_TTL_S = "300"
+  VBM_CHAT_TRUST_PROXY_HEADERS = "1"
   VBM_CHAT_USE_GLOBAL_CACHE = "1"
 
 [[mounts]]
@@ -32,6 +39,11 @@ primary_region = "iad"
   auto_start_machines = true
   min_machines_running = 1
 
+  [http_service.concurrency]
+    type = "requests"
+    hard_limit = 200
+    soft_limit = 160
+
   [[http_service.checks]]
     grace_period = "120s"
     interval = "30s"
@@ -40,5 +52,5 @@ primary_region = "iad"
     path = "/api/health"
 
 [[vm]]
-  size = "performance-4x"
-  memory = "16384mb"
+  size = "performance-8x"
+  memory = "32768mb"

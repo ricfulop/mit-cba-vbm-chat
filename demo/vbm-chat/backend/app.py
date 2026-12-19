@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from vbm_v8.protocol import LEAN_COMMIT
 
 from . import DEMO_ROOT
@@ -50,6 +51,76 @@ from .store_manager import SessionStoreManager
 log = logging.getLogger("vbm_chat")
 MAX_SESSIONS = 5000
 HEARTBEAT_S = 15.0
+_SSE_PATHS = frozenset({"/api/chat/stream", "/api/sandbox/run", "/api/autopilot/stream"})
+_CACHEABLE_API_PATHS = frozenset({
+    "/api/paper-results",
+    "/api/sandbox/scenarios",
+    "/api/starters",
+    "/api/autopilot/challenges",
+})
+
+
+class _SelectiveGZipMiddleware:
+    """Compress JSON/static responses without buffering Server-Sent Events."""
+
+    def __init__(self, app: Any, minimum_size: int = 512) -> None:
+        self.app = app
+        self._gzip = GZipMiddleware(app, minimum_size=minimum_size)
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") == "http" and scope.get("path") not in _SSE_PATHS:
+            await self._gzip(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+class _CacheHeadersMiddleware:
+    """Add browser/CDN Cache-Control headers on static assets and catalog endpoints."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    @staticmethod
+    def _policy_for(path: str) -> str | None:
+        if path.startswith("/static/vendor/"):
+            return "public, max-age=31536000, immutable"
+        if path.startswith("/static/"):
+            return "public, max-age=300, stale-while-revalidate=3600"
+        if path in _CACHEABLE_API_PATHS:
+            return "public, max-age=60"
+        return None
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http" or scope.get("method") != "GET":
+            await self.app(scope, receive, send)
+            return
+        policy = self._policy_for(scope.get("path", ""))
+        if policy is None:
+            await self.app(scope, receive, send)
+            return
+
+        async def _send(message: Any) -> None:
+            if message.get("type") == "http.response.start" and message.get("status") == 200:
+                headers = list(message.get("headers") or [])
+                if not any(k.lower() == b"cache-control" for k, _ in headers):
+                    headers.append((b"cache-control", policy.encode("latin-1")))
+                    message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, _send)
+
+
+def _client_ip(request: Request, trust_proxy: bool) -> str:
+    if trust_proxy:
+        fly_ip = (request.headers.get("fly-client-ip") or "").strip()
+        if fly_ip:
+            return fly_ip
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            first = xff.split(",")[0].strip()
+            if first:
+                return first
+    return request.client.host if request.client else "unknown"
 
 
 class SlidingWindowLimiter:
@@ -147,18 +218,26 @@ def create_app(
             with suppress(Exception):
                 await asyncio.to_thread(stores.purge_expired)
 
+    async def _warm_stats() -> None:
+        if settings.gigalean_offline:
+            return
+        with suppress(Exception):
+            await gigalean.get_stats()
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         starter = asyncio.create_task(_start_verifier())
         purger = asyncio.create_task(_purge_loop())
+        stats_warmer = asyncio.create_task(_warm_stats())
         with suppress(TimeoutError):  # fast daemons are ready before the first request; slow ones warm up
             await asyncio.wait_for(asyncio.shield(starter), timeout=2.0)
         try:
             yield
         finally:
+            stats_warmer.cancel()
             purger.cancel()
             starter.cancel()
-            await asyncio.gather(starter, purger, return_exceptions=True)
+            await asyncio.gather(starter, purger, stats_warmer, return_exceptions=True)
             if verifier is not None:
                 with suppress(Exception):
                     await asyncio.to_thread(verifier.close)
@@ -168,6 +247,8 @@ def create_app(
                 await llm.close()
 
     app = FastAPI(title="VBM v8 + GigaLean Chat", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(_CacheHeadersMiddleware)
+    app.add_middleware(_SelectiveGZipMiddleware, minimum_size=512)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
@@ -188,7 +269,7 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     def _rate_limit(request: Request) -> None:
-        ip = request.client.host if request.client else "unknown"
+        ip = _client_ip(request, settings.trust_proxy_headers)
         wait = limiter.check(ip)
         if wait > 0:
             raise HTTPException(status_code=429, detail="rate limit exceeded",

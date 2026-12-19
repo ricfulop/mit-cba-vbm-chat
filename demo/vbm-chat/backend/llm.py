@@ -297,6 +297,7 @@ class LlmRouter:
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(120.0, connect=10.0),
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=40, keepalive_expiry=30.0),
             headers={"User-Agent": "vbm-chat-demo/0.1"},
         )
 

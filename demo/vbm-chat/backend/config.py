@@ -76,6 +76,9 @@ class Settings:
     gigalean_offline: bool
     gigalean_timeout_s: float
     stats_ttl_s: float
+    search_cache_ttl_s: float
+    lean_health_ttl_s: float
+    trust_proxy_headers: bool
     max_repair_rounds: int
     max_claims_per_turn: int
     rate_limit_rpm: int
@@ -140,6 +143,9 @@ class Settings:
             gigalean_offline=_env_bool("VBM_OFFLINE", False),
             gigalean_timeout_s=_env_float("GIGALEAN_TIMEOUT_S", 15.0),
             stats_ttl_s=_env_float("VBM_CHAT_STATS_TTL_S", 60.0),
+            search_cache_ttl_s=max(0.0, _env_float("VBM_CHAT_SEARCH_CACHE_TTL_S", 300.0)),
+            lean_health_ttl_s=max(0.0, _env_float("VBM_CHAT_LEAN_HEALTH_TTL_S", 5.0)),
+            trust_proxy_headers=_env_bool("VBM_CHAT_TRUST_PROXY_HEADERS", False),
             max_repair_rounds=max(0, min(4, _env_int("VBM_CHAT_MAX_REPAIR_ROUNDS", 2))),
             max_claims_per_turn=max(1, min(6, _env_int("VBM_CHAT_MAX_CLAIMS_PER_TURN", 3))),
             rate_limit_rpm=max(0, _env_int("VBM_CHAT_RATE_LIMIT_RPM", 30)),

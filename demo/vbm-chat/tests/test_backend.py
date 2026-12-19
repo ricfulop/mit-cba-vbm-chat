@@ -1419,3 +1419,93 @@ def test_vendored_katex_assets_served(env):
     ):
         resp = c.get(path)
         assert resp.status_code == 200 and len(resp.content) > 0, f"missing {path}"
+
+
+def test_gigalean_search_cache_and_single_flight(tmp_path):
+    calls: list[str] = []
+    fail_first = True
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        await asyncio.sleep(0.03)
+        if fail_first:
+            return httpx.Response(500, json={"error": "transient"})
+        if request.url.path == "/api/v1/typesearch":
+            return httpx.Response(200, json={"hits": [{"name": "Nat.add_comm", "repo": "r/m", "path": "A.lean", "tier": "core-foundation"}]})
+        if request.url.path == "/api/v1/search":
+            return httpx.Response(200, json={"results": [{"module": "M.A", "repo": "r/m", "path": "A.lean", "tier": "core-foundation"}]})
+        return httpx.Response(200, json={"papers": []})
+
+    bridge = GigaLeanBridge(
+        make_settings(tmp_path, search_cache_ttl_s=60.0),
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+
+    async def run():
+        nonlocal fail_first
+        # Transient error must NOT be cached
+        err_res = await bridge.search("comm", mode="hybrid", limit=5)
+        assert err_res.error is not None
+        assert len(calls) == 3
+
+        fail_first = False
+        calls.clear()
+        # 4 concurrent identical calls coalesce into 1 upstream hybrid fan-out (3 HTTP requests)
+        results = await asyncio.gather(*[bridge.search("comm", mode="hybrid", limit=5) for _ in range(4)])
+        assert all(r.error is None and len(r.hits) == 2 for r in results)
+        assert len(calls) == 3
+
+        # Subsequent repeat hits cache with 0 upstream calls
+        repeat = await bridge.search("comm", mode="hybrid", limit=5)
+        assert repeat.error is None and len(repeat.hits) == 2
+        assert len(calls) == 3
+        await bridge.close()
+
+    asyncio.run(run())
+
+
+def test_high_perf_compression_cache_headers_and_proxy_rate_limit(tmp_path):
+    e = make_env(tmp_path, rate_limit_rpm=2, trust_proxy_headers=True)
+    with TestClient(e.app) as c:
+        sc = c.get("/api/sandbox/scenarios", headers={"Accept-Encoding": "gzip"})
+        assert sc.status_code == 200
+        assert sc.headers.get("content-encoding") == "gzip"
+        assert sc.headers.get("cache-control") == "public, max-age=60"
+
+        vendor = c.get("/static/vendor/katex/katex.min.js")
+        assert vendor.status_code == 200
+        assert vendor.headers.get("cache-control") == "public, max-age=31536000, immutable"
+
+        app_js = c.get("/static/app.js")
+        assert app_js.status_code == 200
+        assert app_js.headers.get("cache-control") == "public, max-age=300, stale-while-revalidate=3600"
+
+        sse = c.post(
+            "/api/sandbox/run",
+            json={"session_id": "perf-sse-001", "scenario_id": "withdrawal-diamond", "recipient_model": "neon"},
+            headers={"Accept-Encoding": "gzip", "Fly-Client-IP": "198.51.100.1"},
+        )
+        assert sse.status_code == 200
+        assert "gzip" not in (sse.headers.get("content-encoding") or "")
+
+        # Per-visitor IP isolation via Fly-Client-IP / X-Forwarded-For
+        r_a2 = c.post(
+            "/api/claims/verify",
+            json={"session_id": "perf-sse-001", "lean_code": "theorem Stored.T : True := trivial", "allow_repair": False},
+            headers={"Fly-Client-IP": "198.51.100.1"},
+        )
+        assert r_a2.status_code == 200
+        r_a3 = c.post(
+            "/api/claims/verify",
+            json={"session_id": "perf-sse-001", "lean_code": "theorem Stored.T : True := trivial", "allow_repair": False},
+            headers={"Fly-Client-IP": "198.51.100.1"},
+        )
+        assert r_a3.status_code == 429
+
+        # Different visitor via X-Forwarded-For is unaffected
+        r_b1 = c.post(
+            "/api/claims/verify",
+            json={"session_id": "perf-sse-001", "lean_code": "theorem Stored.T : True := trivial", "allow_repair": False},
+            headers={"X-Forwarded-For": "203.0.113.9, 10.0.0.1"},
+        )
+        assert r_b1.status_code == 200
