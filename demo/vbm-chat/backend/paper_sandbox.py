@@ -16,6 +16,8 @@ import time
 from typing import Any
 import uuid
 
+from .applied_verticals_a import APPLIED_EQ_BLOCKS_A, build_applied_verticals_a
+from .applied_verticals_b import APPLIED_EQ_BLOCKS_B, build_applied_verticals_b
 from .extra_sandboxes import build_extra_scenarios
 from .gigalean import GigaLeanBridgeError
 from .physics_sandboxes import build_physics_scenarios
@@ -1201,10 +1203,29 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
     ),
 )
 
-_CATEGORY_ORDER = {"physics": 0, "code": 1, "blind-spots": 2, "killer-apps": 3, "scale": 4, "paper": 5}
+_CATEGORY_ORDER = {
+    "physics": 0,
+    "code": 1,
+    "blind-spots": 2,
+    "killer-apps": 3,
+    "scale": 4,
+    "paper": 5,
+    "hardware": 6,
+    "aerospace": 7,
+    "biomed": 8,
+    "energy": 9,
+    "ai-safety": 10,
+    "zk-finance-rf": 11,
+}
 _SCENARIOS = tuple(
     sorted(
-        (*_SCENARIOS, *build_physics_scenarios(_StepSpec, _ScenarioSpec), *build_extra_scenarios(_StepSpec, _ScenarioSpec)),
+        (
+            *_SCENARIOS,
+            *build_physics_scenarios(_StepSpec, _ScenarioSpec),
+            *build_extra_scenarios(_StepSpec, _ScenarioSpec),
+            *build_applied_verticals_a(_StepSpec, _ScenarioSpec),
+            *build_applied_verticals_b(_StepSpec, _ScenarioSpec),
+        ),
         key=lambda s: _CATEGORY_ORDER.get(s.category, 99),
     )
 )
@@ -1417,6 +1438,8 @@ SANDBOX_EQ_BLOCKS: dict[str, str] = {
         "$$\\begin{aligned} \\text{Closed}(S) \\land (S \\cap R = \\varnothing) &\\implies \\forall x \\in S,\\; \\text{Reach}(x) \\cap R = \\varnothing \\\\ "
         "S \\subseteq \\text{Keep}(\\text{old}, R) &\\quad (\\text{unique maximal safe survivor set}) \\end{aligned}$$"
     ),
+    **APPLIED_EQ_BLOCKS_A,
+    **APPLIED_EQ_BLOCKS_B,
 }
 
 

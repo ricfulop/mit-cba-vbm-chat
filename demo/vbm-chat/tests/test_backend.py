@@ -1317,8 +1317,62 @@ def test_paper_results_and_sandbox_endpoints(env):
         "phys-statmech-boltzmann",
         "phys-particle-conservation",
         "phys-condensed-supercond",
+        # 36 Applied Vertical demos (6 verticals × 6 demos)
+        "hw-sta-timing",
+        "hw-tolerance-stack",
+        "hw-structural-fos",
+        "hw-thermal-margin",
+        "hw-fifo-depth",
+        "hw-power-rail-drop",
+        "aero-drone-headwind",
+        "aero-cobot-iso",
+        "aero-rocket-dv",
+        "aero-atc-separation",
+        "aero-wing-load",
+        "aero-landing-runway",
+        "bio-infusion-pump",
+        "bio-radiotherapy",
+        "bio-renal-dosing",
+        "bio-ventilator-pressure",
+        "bio-blood-bank",
+        "bio-pacemaker-rate",
+        "eng-grid-n1",
+        "eng-tieline-thermal",
+        "eng-bms-thermal",
+        "eng-ev-pack-balance",
+        "eng-microgrid-island",
+        "eng-solar-inverter",
+        "ai-perm-lattice",
+        "ai-spend-tree",
+        "ai-tool-sandbox",
+        "ai-context-window",
+        "ai-rate-burst",
+        "ai-quorum-approval",
+        "zk-r1cs-range",
+        "zk-merkle-depth",
+        "ins-reinsurance-layers",
+        "ins-solvency-ratio",
+        "rf-link-budget",
+        "rf-spectrum-guard",
     }
-    assert all(s["category"] in {"physics", "code", "blind-spots", "killer-apps", "scale", "paper"} for s in sc_list)
+    assert all(
+        s["category"]
+        in {
+            "physics",
+            "code",
+            "blind-spots",
+            "killer-apps",
+            "scale",
+            "paper",
+            "hardware",
+            "aerospace",
+            "biomed",
+            "energy",
+            "ai-safety",
+            "zk-finance-rf",
+        }
+        for s in sc_list
+    )
 
     # Run withdrawal-diamond sandbox via SSE (with FakeVerifier)
     resp = c.post(
@@ -1739,7 +1793,10 @@ def test_sandbox_walkthroughs_equations_and_grounded_narration(env):
     from backend.prompts import RIGHT_SYSTEM_PROMPT, SANDBOX_NARRATION_SYSTEM_PROMPT
 
     scenarios = list_scenarios()
-    assert len(scenarios) == 37
+    assert len(scenarios) == 73
+    applied_verticals = ["hardware", "aerospace", "biomed", "energy", "ai-safety", "zk-finance-rf"]
+    tail_cats = [sc.category for sc in scenarios[-36:]]
+    assert tail_cats == [c for c in applied_verticals for _ in range(6)]
     for sc in scenarios:
         assert sc.id in SANDBOX_EQ_BLOCKS
         assert "$$" in SANDBOX_EQ_BLOCKS[sc.id]

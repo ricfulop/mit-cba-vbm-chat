@@ -1631,13 +1631,20 @@ const SANDBOX_CATEGORIES = [
   { id: "killer-apps", label: "Killer Apps" },
   { id: "scale", label: "Scale & Corpus" },
   { id: "paper", label: "MIT CBA Paper" },
+  { id: "hardware", label: "Hardware & Chips" },
+  { id: "aerospace", label: "Aerospace & Robotics" },
+  { id: "biomed", label: "Biomedical" },
+  { id: "energy", label: "Energy & Grid" },
+  { id: "ai-safety", label: "AI Safety" },
+  { id: "zk-finance-rf", label: "ZK, Insurance & RF" },
 ];
 
 function categoryBadgeClass(category) {
-  if (category === "physics") return "badge--violet";
-  if (category === "code") return "badge--sky";
-  if (category === "blind-spots") return "badge--amber";
-  if (category === "scale") return "badge--cyan";
+  if (category === "physics" || category === "zk-finance-rf") return "badge--violet";
+  if (category === "code" || category === "aerospace") return "badge--sky";
+  if (category === "blind-spots" || category === "energy") return "badge--amber";
+  if (category === "scale" || category === "hardware") return "badge--cyan";
+  if (category === "biomed" || category === "ai-safety") return "badge--red";
   return "badge--emerald";
 }
 
