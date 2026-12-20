@@ -1822,10 +1822,23 @@ class AutopilotEngine:
         )
         run.last_req = eff_req
 
+        note = req.steering_note.strip()
+        sg_title = req.add_subgoal_title.strip()
+        sg_stmt = req.add_subgoal_statement.strip()
+
         # Pick target teams
         if req.target_team_ids:
             wanted = set(req.target_team_ids)
             selected = [t for t in run.teams if t.team_id in wanted]
+        elif note or sg_title or sg_stmt:
+            # Explicit user steering or bridge subgoal should steer non-solo teams (plus any unsolved teams)
+            non_solo = [t for t in run.teams if not t.is_solo]
+            selected = list(non_solo)
+            for t in run.teams:
+                if not t.solved and t not in selected:
+                    selected.append(t)
+            if not selected:
+                selected = list(run.teams)
         else:
             selected = [t for t in run.teams if not t.solved]
             if not selected:
@@ -1928,9 +1941,6 @@ class AutopilotEngine:
         async def emit_team(ts: _TeamState) -> None:
             await queue.put(("autopilot.team", _team_summary(ts).model_dump(mode="json")))
 
-        note = req.steering_note.strip()
-        sg_title = req.add_subgoal_title.strip()
-        sg_stmt = req.add_subgoal_statement.strip()
         per_team_extra_w = max(1000, req.extra_work_tokens // max(1, len(selected)))
 
         for idx, ts in enumerate(selected):
@@ -1940,8 +1950,8 @@ class AutopilotEngine:
                 ts.model_ids = [ready[0]]
             ts.status = AutopilotStatus.RUNNING
             ts.verification_mode = v_mode
-            if sg_title or sg_stmt or note:
-                ts.solved = False
+            # User explicitly authorized more rounds on this team -> reopen even if previously solved
+            ts.solved = False
             if note:
                 ts.steering_notes.append(note)
                 ts.steering_notes = ts.steering_notes[-6:]
@@ -1952,6 +1962,24 @@ class AutopilotEngine:
                         id=uid,
                         title=_clip(sg_title or "User-directed bridge lemma", 120),
                         statement=_clip(sg_stmt or sg_title, 500),
+                    )
+                )
+            elif run.challenge.goal_kind == "proof_dag" and self._next_subgoal(ts) is None:
+                # All prior proof_dag subgoals are already verified; add a follow-up extension subgoal
+                # so the authorized rounds execute new proofs instead of exiting immediately on Round 1.
+                uid = f"u{sum(1 for s in ts.frontier if s.id.startswith('u')) + 1}"
+                ext_title = _clip(note if note else "Follow-up extension / stronger corollary", 120)
+                ext_stmt = _clip(
+                    note
+                    if note
+                    else f"Prove a new non-trivial extension, sharper corollary, or helper lemma building on the verified Stored.* blocks for: {run.challenge.problem}",
+                    500,
+                )
+                ts.frontier.append(
+                    AutopilotSubgoal(
+                        id=uid,
+                        title=ext_title,
+                        statement=ext_stmt,
                     )
                 )
 
@@ -1967,21 +1995,22 @@ class AutopilotEngine:
             },
         )
 
-        # Emit initial steering/refresh events cleanly before spawning tasks
+        # Emit initial steering/refresh/activity events cleanly before spawning tasks
         for ts in selected:
-            if note or sg_title or sg_stmt:
-                parts = []
-                if note:
-                    parts.append(note)
-                if sg_title or sg_stmt:
-                    parts.append(f"Added subgoal: {sg_title or sg_stmt}")
-                await emit_event(
-                    ts,
-                    action=LeverAction.STEER,
-                    model="User",
-                    title=f"Authorized +{req.extra_rounds} rounds (+{per_team_extra_w:,} W)",
-                    detail=" · ".join(parts),
-                )
+            parts: list[str] = []
+            if note:
+                parts.append(note)
+            if sg_title or sg_stmt:
+                parts.append(f"Added subgoal: {sg_title or sg_stmt}")
+            if not parts:
+                parts.append(f"Resuming {ts.label} on existing verified .olean store")
+            await emit_event(
+                ts,
+                action=LeverAction.STEER,
+                model="User",
+                title=f"Authorized +{req.extra_rounds} rounds (+{per_team_extra_w:,} W)",
+                detail=" · ".join(parts),
+            )
             if req.force_refresh and not ts.is_solo:
                 ts.scratchpad.clear()
                 ts.refreshes += 1
@@ -1994,6 +2023,14 @@ class AutopilotEngine:
                     title="Forced Clean Context Refresh",
                     detail="Cleared worn scratchpad while keeping all active Stored.* .olean blocks.",
                 )
+            first_model = _MODEL_DISPLAY.get(ts.model_ids[0], ts.model_ids[0].value) if ts.model_ids else ""
+            await emit_activity(
+                ts,
+                phase="starting",
+                model=first_model,
+                detail=f"Resuming {ts.label} (+{req.extra_rounds} rounds, +{per_team_extra_w:,} W)…",
+                elapsed_ms=0.0,
+            )
             await emit_team(ts)
 
         cli_sem = asyncio.Semaphore(2) if self._uses_local_cli(ready, api_keys) else None

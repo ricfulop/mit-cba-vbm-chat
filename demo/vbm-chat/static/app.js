@@ -34,7 +34,7 @@ import {
   refreshAutopilotModeHint,
   renderAutopilotChallenges,
   syncAutopilotAuthUI,
-} from "./autopilot.js?v=20261219r";
+} from "./autopilot.js?v=20261219t";
 import {
   clearLocalTyping,
   getPeerId,

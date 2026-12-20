@@ -560,9 +560,10 @@ class JobRunner:
         note = req.steering_note.strip()
         sg_title = req.add_subgoal_title.strip()
         sg_stmt = req.add_subgoal_statement.strip()
+        all_solved = all(t.solved for t in run_state.teams)
         for ts in run_state.teams:
             ts.verification_mode = v_mode
-            if note or sg_title or sg_stmt:
+            if note or sg_title or sg_stmt or (all_solved and not ts.is_solo):
                 ts.solved = False
             if note:
                 ts.steering_notes.append(note)
@@ -574,6 +575,20 @@ class JobRunner:
                         id=uid,
                         title=_clip(sg_title or "User-directed bridge lemma", 120),
                         statement=_clip(sg_stmt or sg_title, 500),
+                    )
+                )
+            elif not ts.solved and run_state.challenge.goal_kind == "proof_dag" and self.engine._next_subgoal(ts) is None:
+                uid = f"u{sum(1 for s in ts.frontier if s.id.startswith('u')) + 1}"
+                ts.frontier.append(
+                    AutopilotSubgoal(
+                        id=uid,
+                        title=_clip(note if note else "Follow-up extension / stronger corollary", 120),
+                        statement=_clip(
+                            note
+                            if note
+                            else f"Prove a new non-trivial extension, sharper corollary, or helper lemma building on the verified Stored.* blocks for: {run_state.challenge.problem}",
+                            500,
+                        ),
                     )
                 )
             if req.force_refresh and not ts.is_solo:

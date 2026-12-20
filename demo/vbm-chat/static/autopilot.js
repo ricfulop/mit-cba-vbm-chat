@@ -52,6 +52,7 @@ const LEVER_META = {
 };
 
 const PHASE_LABEL = {
+  starting: "Starting",
   gigalean_search: "Searching GigaLean",
   decomposing: "Decomposing",
   llm_generating: "Generating Lean 4",
@@ -80,6 +81,7 @@ const ap = {
   explainerText: "",
   explainerMeta: "",
   runId: "",
+  isBackgroundJob: false,
   selectedChallengeId: "henon-radius",
   mode: "kernel_demo",
   verificationMode: "verify",
@@ -815,6 +817,9 @@ function handleStreamEvent(eventName, data) {
       break;
     case "autopilot.activity":
       if (data?.team_id) {
+        if (data.team_id !== "system") {
+          ap.activities.delete("system");
+        }
         ap.activities.set(data.team_id, { ...data, _at: Date.now() });
       }
       break;
@@ -829,6 +834,7 @@ function handleStreamEvent(eventName, data) {
       break;
     case "autopilot.done":
       ap.summary = data;
+      ap.activities.clear();
       if (data.run_id) ap.runId = data.run_id;
       for (const t of data.teams || []) ap.teams.set(t.team_id, t);
       break;
@@ -951,6 +957,7 @@ async function attachJob(runId) {
   ap.error = null;
   ap.summary = null;
   ap.runId = runId;
+  ap.isBackgroundJob = true;
   ap.challenge = null;
   ap.teams.clear();
   ap.points = [];
@@ -1071,11 +1078,20 @@ async function startRun() {
   ap.error = null;
   ap.summary = null;
   ap.runId = "";
+  ap.isBackgroundJob = false;
   ap.challenge = null;
   ap.teams.clear();
   ap.points = [];
   ap.events = [];
   ap.activities.clear();
+  ap.activities.set("system", {
+    team_id: "system",
+    team_label: "Orchestrator",
+    phase: "starting",
+    detail: "Launching self-driving teams…",
+    elapsed_ms: 0,
+    _at: Date.now(),
+  });
   ap.explainerText = "";
   ap.dom.apExplainerCard?.classList.add("hidden");
   ap.abortController = new AbortController();
@@ -1103,19 +1119,18 @@ async function startRun() {
 }
 
 async function continueRun() {
-  if (ap.running || !ap.runId) return;
-  ap.running = true;
-  ap.error = null;
-  ap.activities.clear();
-  ap.abortController = new AbortController();
-  startActivityTimer();
-  renderLivePanels();
+  if (ap.running) return;
+  if (!ap.runId) {
+    ap.callbacks.showToast("Start a self-driving run first before continuing", "warn");
+    return;
+  }
 
   const extraRounds = readCountControl(ap.dom.apExtraRounds, ap.dom.apExtraRoundsCustom, 1, 30, 4);
+  const extraWorkTokens = Number(ap.dom.apExtraBudget?.value || 24000);
   const payload = {
     run_id: ap.runId,
     extra_rounds: extraRounds,
-    extra_work_tokens: Number(ap.dom.apExtraBudget?.value || 24000),
+    extra_work_tokens: extraWorkTokens,
     steering_note: (ap.dom.apSteerInput?.value || "").trim(),
     force_refresh: Boolean(ap.dom.apContinueRefresh?.checked),
     force_outside_review: Boolean(ap.dom.apContinueReview?.checked),
@@ -1126,6 +1141,44 @@ async function continueRun() {
     verification_mode: ap.verificationMode,
     model_overrides: { ...ap.state.modelOverrides },
   };
+
+  if (ap.isBackgroundJob) {
+    const glToken = ap.state?.gigaleanSession?.token || "";
+    try {
+      if (ap.dom.apContinueBtn) ap.dom.apContinueBtn.disabled = true;
+      await resumeAutopilotJob(ap.runId, payload, getAutopilotApiKeys(), glToken);
+      if (ap.dom.apSteerInput) ap.dom.apSteerInput.value = "";
+      if (ap.dom.apAddSgTitle) ap.dom.apAddSgTitle.value = "";
+      if (ap.dom.apAddSgStmt) ap.dom.apAddSgStmt.value = "";
+      ap.callbacks.showToast(`Authorized +${extraRounds} rounds on durable job`, "success");
+      await refreshJobsList();
+      ap.dom.apActivityBar?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      await attachJob(ap.runId);
+    } catch (err) {
+      ap.error = err.message || "Could not resume durable job";
+      ap.callbacks.showToast(ap.error, "error");
+    } finally {
+      if (ap.dom.apContinueBtn) ap.dom.apContinueBtn.disabled = ap.running;
+    }
+    return;
+  }
+
+  ap.running = true;
+  ap.error = null;
+  ap.activities.clear();
+  ap.activities.set("system", {
+    team_id: "system",
+    team_label: "Orchestrator",
+    phase: "starting",
+    detail: `Authorizing +${extraRounds} rounds (+${formatCompactNumber(extraWorkTokens)} W)…`,
+    elapsed_ms: 0,
+    _at: Date.now(),
+  });
+  ap.abortController = new AbortController();
+  startActivityTimer();
+  renderLivePanels();
+  ap.dom.apActivityBar?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  ap.callbacks.showToast(`Authorizing +${extraRounds} rounds…`, "info");
 
   try {
     await streamAutopilotContinue(payload, getAutopilotApiKeys(), handleStreamEvent, ap.abortController.signal);

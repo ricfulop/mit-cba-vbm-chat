@@ -689,3 +689,49 @@ def test_autopilot_fast_to_verify_continue(tmp_path: Path):
             n == "autopilot.event" and p["action"] == "verified" and p["trust_level"] == "T0_KERNEL"
             for n, p in ev2
         )
+
+
+def test_continue_already_solved_run_executes_new_rounds(tmp_path: Path):
+    """Clicking Continue & Authorize More Work on a solved run with no steering note must still run fresh rounds."""
+    llm = _StreamingAutopilotLlm(configured=True)
+    app = create_app(_make_settings(tmp_path), _FakeVerifier(), _FakeGigaLean(), llm)
+    with TestClient(app) as client:
+        # 1) Solve a kernel_demo run completely (no solo baseline -> all teams solved)
+        r1 = client.post(
+            "/api/autopilot/stream",
+            json={
+                "challenge_id": "henon-radius",
+                "mode": "kernel_demo",
+                "team_count": 1,
+                "max_rounds": 6,
+                "include_solo_baseline": False,
+            },
+        )
+        assert r1.status_code == 200
+        d1 = next(p for n, p in _parse_sse(r1.text) if n == "autopilot.done")
+        assert d1["teams"][0]["solved"] is True
+        rounds_before = d1["teams"][0]["rounds"]
+        prompts_before = len(llm.prompts)
+
+        # 2) Continue with empty steering_note and no manual bridge subgoal
+        r2 = client.post(
+            "/api/autopilot/continue",
+            json={
+                "run_id": d1["run_id"],
+                "extra_rounds": 2,
+                "extra_work_tokens": 12000,
+                "steering_note": "",
+                "force_refresh": True,
+                "models": ["fable"],
+            },
+        )
+        assert r2.status_code == 200
+        ev2 = _parse_sse(r2.text)
+        actions2 = [p["action"] for n, p in ev2 if n == "autopilot.event"]
+        phases2 = {p["phase"] for n, p in ev2 if n == "autopilot.activity"}
+        d2 = next(p for n, p in ev2 if n == "autopilot.done")
+        assert "steer" in actions2
+        assert "starting" in phases2
+        assert "llm_generating" in phases2
+        assert len(llm.prompts) > prompts_before
+        assert d2["teams"][0]["rounds"] > rounds_before
