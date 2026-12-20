@@ -39,6 +39,7 @@ from .models import (
     BlockNode,
     DagEdge,
     DagSnapshot,
+    RestoreResponse,
     WithdrawResponse,
 )
 
@@ -530,6 +531,154 @@ class SessionStoreManager:
                 retired_const_names=list(report.retired_const_names),
                 surviving_active_count=report.surviving_active_count,
                 elapsed_ms=round(report.elapsed_ns / 1e6, 3),
+                dag=dag,
+            )
+
+    def restore(
+        self,
+        session_id: str,
+        *,
+        const_name: str | None = None,
+        block_id: str | None = None,
+        block_ids: Sequence[str] | None = None,
+        include_dependents: bool = True,
+    ) -> RestoreResponse:
+        """Restore withdrawn block(s) after re-verifying HMAC receipts and .olean SHA-256 hashes.
+
+        Maintains the VBM DAG closure invariant: every withdrawn ancestor of a restored block is
+        restored with it, and when ``include_dependents`` is True any cascaded ``suspect``
+        descendants whose dependencies are all active/restored are also restored atomically.
+        """
+        explicit_ids = [bid.strip() for bid in (block_ids or ()) if bid and bid.strip()]
+        if not const_name and not block_id and not explicit_ids:
+            raise ValueError("const_name, block_id, or block_ids is required")
+        if not self.exists(session_id):
+            raise KeyError(f"unknown session {session_id!r}")
+
+        start_ns = time.monotonic_ns()
+        with self._open(session_id) as store:
+            store.conn.execute("BEGIN IMMEDIATE")
+            try:
+                store.refresh()
+                blocks = dict(store._blocks)
+                seeds: list[StoredBlock] = []
+                if explicit_ids:
+                    for bid in explicit_ids:
+                        blk = blocks.get(bid)
+                        if blk is not None and blk.family_id == FAMILY_ID and blk.status != "active":
+                            seeds.append(blk)
+                elif block_id:
+                    blk = blocks.get(str(block_id))
+                    if blk is not None and blk.family_id == FAMILY_ID and blk.status != "active":
+                        seeds.append(blk)
+                elif const_name:
+                    matches = [
+                        b
+                        for b in blocks.values()
+                        if b.family_id == FAMILY_ID and b.const_name == const_name and b.status != "active"
+                    ]
+                    if matches:
+                        matches.sort(key=lambda b: (b.slot, b.created_at_ns), reverse=True)
+                        seeds.append(matches[0])
+
+                if not seeds:
+                    raise KeyError("no withdrawn block matches")
+
+                root_const = const_name or seeds[0].const_name
+
+                # 1) Include all withdrawn transitive ancestors so no active block depends on a withdrawn one.
+                to_restore: set[str] = {b.block_id for b in seeds}
+                stack = list(to_restore)
+                while stack:
+                    cur_id = stack.pop()
+                    cur_blk = blocks[cur_id]
+                    for dep_id in cur_blk.direct_dep_ids:
+                        dep = blocks.get(dep_id)
+                        if dep is not None and dep.status != "active" and dep_id not in to_restore:
+                            to_restore.add(dep_id)
+                            stack.append(dep_id)
+
+                # 2) Optionally restore cascaded "suspect" descendants whose parents are all active/restoring.
+                if include_dependents:
+                    changed = True
+                    while changed:
+                        changed = False
+                        for bid in list(to_restore):
+                            for child_id in store._children.get(bid, ()):
+                                if child_id in to_restore:
+                                    continue
+                                child = blocks.get(child_id)
+                                if child is None or child.status != "suspect":
+                                    continue
+                                if all(
+                                    (blocks[p].status == "active" or p in to_restore)
+                                    for p in child.direct_dep_ids
+                                    if p in blocks
+                                ):
+                                    to_restore.add(child_id)
+                                    changed = True
+
+                # 3) Verify receipts, on-disk .olean integrity, and active-name uniqueness.
+                seen_names: set[tuple[str, str]] = set()
+                updates: list[tuple[str, bytes, str]] = []
+                for bid in sorted(to_restore):
+                    blk = blocks[bid]
+                    store._verify_block_mac(blk)
+                    olean_path = Path(blk.olean_path)
+                    if not olean_path.is_file():
+                        raise ValueError(f"Cannot restore {blk.const_name}: .olean file is missing on disk")
+                    if file_sha256(olean_path) != blk.olean_sha256:
+                        raise ValueError(f"Cannot restore {blk.const_name}: .olean SHA-256 verification failed")
+                    key = (blk.family_id, blk.const_name)
+                    existing_active = store._active_by_const.get(key)
+                    if existing_active is not None and existing_active != bid:
+                        raise ValueError(
+                            f"Cannot restore {blk.const_name}: another active block already uses that name"
+                        )
+                    if key in seen_names:
+                        raise ValueError(f"Cannot restore multiple versions of {blk.const_name} simultaneously")
+                    seen_names.add(key)
+
+                    new_mac = store._compute_row_mac(
+                        block_id=blk.block_id,
+                        const_name=blk.const_name,
+                        mod_name=blk.mod_name,
+                        family_id=blk.family_id,
+                        slot=blk.slot,
+                        statement=blk.statement,
+                        statement_sha256=blk.statement_sha256,
+                        olean_path=blk.olean_path,
+                        olean_sha256=blk.olean_sha256,
+                        verdict_json=blk.verdict_json,
+                        recipe_json=blk.recipe_json,
+                        direct_deps_json=blk.direct_deps_json,
+                        axioms_json=blk.axioms_json,
+                        lean_commit=blk.lean_commit,
+                        status="active",
+                    )
+                    updates.append(("active", new_mac, bid))
+
+                store.conn.executemany(
+                    "UPDATE blocks SET status = ?, mac = ? WHERE block_id = ?",
+                    updates,
+                )
+                store.conn.execute("COMMIT")
+                store.refresh(force=True)
+            except BaseException:
+                if store.conn.in_transaction:
+                    store.conn.execute("ROLLBACK")
+                store.refresh(force=True)
+                raise
+
+            dag = self._dag(session_id, store)
+            restored_ids = sorted(to_restore)
+            restored_names = sorted(blocks[bid].const_name for bid in restored_ids)
+            return RestoreResponse(
+                root_const_name=root_const,
+                restored_block_ids=restored_ids,
+                restored_const_names=restored_names,
+                active_count=dag.active_count,
+                elapsed_ms=round((time.monotonic_ns() - start_ns) / 1e6, 3),
                 dag=dag,
             )
 

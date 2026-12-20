@@ -375,8 +375,8 @@ class JobRunner:
             ready = self.engine._ready_models(req.models, api_keys)
             if not ready:
                 raise RuntimeError(
-                    "No selected LLM is configured. Login on local CLI, add an API key in Settings, "
-                    "or use Zero-Key Kernel Demo."
+                    "No selected LLM is configured. Connect Local Bridge (paired relay), "
+                    "login on local CLI, add an API key in Settings, or use Zero-Key Kernel Demo."
                 )
             active_models = ready
             if reviewer_model not in ready:

@@ -496,7 +496,7 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
 /**
  * Render the selected DAG node details into `inspectorEl`.
  */
-export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw, onProbeRetired, onWhatIf) {
+export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw, onProbeRetired, onWhatIf, onRestore) {
   if (!inspectorEl) return;
   const nodes = dag?.nodes || [];
   const node = nodes.find((n) => n.block_id === selectedNodeId);
@@ -535,9 +535,10 @@ export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw,
          ${onWhatIf ? `<button type="button" class="claim-btn" data-dag-whatif-toggle>What-If Edit</button>` : ""}
          <button type="button" class="claim-btn claim-btn--withdraw" data-dag-withdraw="${escapeHtml(node.const_name)}">Withdraw</button>
        </div>`
-    : onProbeRetired
-    ? `<button type="button" class="claim-btn" data-dag-probe="${escapeHtml(node.const_name)}">Test Kernel Rejection</button>`
-    : "";
+    : `<div class="dag-inspector-actions">
+         ${onRestore ? `<button type="button" class="claim-btn claim-btn--restore" data-dag-restore="${escapeHtml(node.const_name)}">Restore</button>` : ""}
+         ${onProbeRetired ? `<button type="button" class="claim-btn" data-dag-probe="${escapeHtml(node.const_name)}">Test Kernel Rejection</button>` : ""}
+       </div>`;
 
   const whatIfHtml =
     active && onWhatIf
@@ -590,6 +591,16 @@ export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw,
   if (withdrawBtn) {
     withdrawBtn.addEventListener("click", () => {
       onWithdraw({ const_name: node.const_name, block_id: node.block_id }, withdrawBtn);
+    });
+  }
+
+  const restoreBtn = inspectorEl.querySelector("[data-dag-restore]");
+  if (restoreBtn && onRestore) {
+    restoreBtn.addEventListener("click", () => {
+      onRestore(
+        { const_name: node.const_name, block_id: node.block_id, include_dependents: true },
+        restoreBtn
+      );
     });
   }
 

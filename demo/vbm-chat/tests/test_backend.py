@@ -1821,3 +1821,65 @@ def test_sandbox_walkthroughs_equations_and_grounded_narration(env):
     assert "VBM Grounded" in done_race["model_name"]
     assert "#### Verification & Dependency Table" in done_race["text"]
     assert any(ev == "right.step" and d.get("step_id") == "narrate" and d.get("status") == "done" for ev, d in evs_race)
+
+
+def test_withdraw_and_restore_cascade_endpoint(env):
+    c = env.client
+    sid = "sess_restore_001"
+    r = c.post(
+        "/api/sandbox/run",
+        json={
+            "session_id": sid,
+            "scenario_id": "withdrawal-diamond",
+            "recipient_model": "neon",
+            "race_llm": False,
+        },
+    )
+    assert r.status_code == 200
+    dag_before = c.get(f"/api/sessions/{sid}/dag").json()
+    assert dag_before["active_count"] == 5
+    assert dag_before["withdrawn_count"] == 0
+
+    # Withdraw Premise L -> retires L, A, B, C (4 blocks), leaves D active (1)
+    rw = c.post(f"/api/sessions/{sid}/withdraw", json={"const_name": "Stored.WithdrawDemo_PremiseL"})
+    assert rw.status_code == 200
+    wdata = rw.json()
+    assert wdata["surviving_active_count"] == 1
+    assert len(wdata["retired_block_ids"]) == 4
+
+    # Restore via exact block_ids (Undo toast path) -> brings all 4 blocks back cleanly
+    rr = c.post(
+        f"/api/sessions/{sid}/restore",
+        json={
+            "const_name": wdata["root_const_name"],
+            "block_ids": wdata["retired_block_ids"],
+            "include_dependents": True,
+        },
+    )
+    assert rr.status_code == 200
+    rdata = rr.json()
+    assert len(rdata["restored_block_ids"]) == 4
+    assert rdata["active_count"] == 5
+    assert rdata["dag"]["withdrawn_count"] == 0
+    assert rdata["dag"]["receipt_verified_count"] == 5
+
+    # Withdraw again, then restore downstream TheoremC -> automatically restores its withdrawn ancestors (L, A, B) too!
+    rw2 = c.post(f"/api/sessions/{sid}/withdraw", json={"const_name": "Stored.WithdrawDemo_PremiseL"})
+    assert rw2.status_code == 200
+    rr2 = c.post(
+        f"/api/sessions/{sid}/restore",
+        json={"const_name": "Stored.WithdrawDemo_TheoremC", "include_dependents": False},
+    )
+    assert rr2.status_code == 200
+    r2data = rr2.json()
+    assert set(r2data["restored_const_names"]) == {
+        "Stored.WithdrawDemo_PremiseL",
+        "Stored.WithdrawDemo_LemmaA",
+        "Stored.WithdrawDemo_LemmaB",
+        "Stored.WithdrawDemo_TheoremC",
+    }
+    assert r2data["active_count"] == 5
+
+    # Restoring an already active block returns 404
+    rr_none = c.post(f"/api/sessions/{sid}/restore", json={"const_name": "Stored.WithdrawDemo_PremiseL"})
+    assert rr_none.status_code == 404

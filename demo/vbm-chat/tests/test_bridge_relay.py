@@ -237,3 +237,86 @@ def test_end_to_end_outbound_worker_complete_and_stream(tmp_path: Path):
             worker_thread.join(timeout=5.0)
         server.should_exit = True
         srv_thread.join(timeout=5.0)
+
+
+def test_llm_router_and_autopilot_use_paired_bridge_relay(tmp_path):
+    """Self-Driving / LlmRouter routes completions through a paired BridgeRelayHub session."""
+    import asyncio
+    from backend.autoresearch import AutopilotEngine
+    from backend.bridge_relay import BridgeRelayHub
+    from backend.config import Settings
+    from backend.gigalean import GigaLeanBridge
+    from backend.llm import ApiKeys, LlmRouter
+    from backend.models import ModelId
+    from backend.store_manager import SessionStoreManager
+
+    async def _run():
+        hub = BridgeRelayHub()
+        created = hub.create_pairing()
+        pair_id = created["pair_id"]
+        browser_token = created["browser_token"]
+        claimed = hub.claim_pairing(
+            created["pair_code"],
+            models={
+                "neon": {"ready": True, "model": "gemini-4-neon-medium", "label": "Neon"},
+                "fable": {"ready": False, "model": "claude-fable-5-2", "label": "Fable 5.2"},
+                "astra": {"ready": True, "model": "gpt-6.3-astra", "label": "Astra 6.3"},
+            },
+        )
+        worker_token = claimed["worker_token"]
+
+        from dataclasses import replace
+
+        settings = replace(
+            Settings.from_env(),
+            data_dir=tmp_path / "data",
+            lean_enabled=False,
+            allow_local_cli=False,
+            gemini_api_key=None,
+            anthropic_api_key=None,
+            openai_api_key=None,
+        )
+        router = LlmRouter(settings, bridge_relay=hub)
+        keys = ApiKeys(bridge_pair_id=pair_id, bridge_token=browser_token)
+
+        try:
+            assert router.is_configured(ModelId.NEON, keys) is True
+            assert router.is_configured(ModelId.ASTRA, keys) is True
+            assert router.is_configured(ModelId.FABLE, keys) is False
+            assert router.is_configured(ModelId.NEON, ApiKeys()) is False
+
+            engine = AutopilotEngine(
+                settings,
+                verifier=None,
+                gigalean=GigaLeanBridge(settings),
+                llm=router,
+                stores=SessionStoreManager(settings),
+            )
+            ready = engine._ready_models([ModelId.FABLE, ModelId.NEON, ModelId.ASTRA], keys)
+            assert ready == [ModelId.NEON, ModelId.ASTRA]
+
+            async def _fake_worker():
+                job = await hub.poll_next_job(pair_id, worker_token, timeout_s=5.0)
+                assert job is not None
+                assert job["model"] == "neon"
+                hub.push_job_event(pair_id, worker_token, job["job_id"], {"event": "delta", "text": '{"ok": '})
+                hub.push_job_event(pair_id, worker_token, job["job_id"], {"event": "delta", "text": "true}"})
+                hub.push_job_event(
+                    pair_id,
+                    worker_token,
+                    job["job_id"],
+                    {"event": "done", "text": '{"ok": true}', "input_tokens": 11, "output_tokens": 7},
+                )
+
+            worker_task = asyncio.create_task(_fake_worker())
+            data, usage = await router.complete_json(
+                ModelId.NEON, "Return JSON.", "Test", api_keys=keys
+            )
+            await worker_task
+            assert data == {"ok": True}
+            assert usage.input_tokens == 11
+            assert usage.output_tokens == 7
+        finally:
+            await router.close()
+
+    asyncio.run(_run())

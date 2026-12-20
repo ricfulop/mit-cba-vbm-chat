@@ -40,17 +40,20 @@ class LlmError(RuntimeError):
 
 @dataclass(frozen=True)
 class ApiKeys:
-    """Per-request bring-your-own keys (never persisted or logged)."""
+    """Per-request bring-your-own keys or paired Local Bridge relay credentials (never persisted or logged)."""
 
     gemini: str | None = None
     anthropic: str | None = None
     openai: str | None = None
+    bridge_pair_id: str | None = None
+    bridge_token: str | None = None
 
     def __repr__(self) -> str:  # never leak keys through repr/logging
         return (
             f"ApiKeys(gemini={'set' if self.gemini else None}, "
             f"anthropic={'set' if self.anthropic else None}, "
-            f"openai={'set' if self.openai else None})"
+            f"openai={'set' if self.openai else None}, "
+            f"bridge={'set' if (self.bridge_pair_id and self.bridge_token) else None})"
         )
 
 
@@ -292,8 +295,15 @@ class LlmRouter:
         ModelId.ASTRA: "openai_model",
     }
 
-    def __init__(self, settings: Settings, *, client: httpx.AsyncClient | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        client: httpx.AsyncClient | None = None,
+        bridge_relay: Any = None,
+    ) -> None:
         self.settings = settings
+        self.bridge_relay = bridge_relay
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(
             timeout=httpx.Timeout(120.0, connect=10.0),
@@ -349,8 +359,38 @@ class LlmRouter:
             return cleaned
         return getattr(self.settings, self._MODEL_FIELDS[model])
 
+    def _bridge_creds(self, api_keys: ApiKeys | None) -> tuple[str, str] | None:
+        if self.bridge_relay is None or api_keys is None:
+            return None
+        pair_id = (api_keys.bridge_pair_id or "").strip()
+        token = (api_keys.bridge_token or "").strip()
+        if not pair_id or not token:
+            return None
+        return pair_id, token
+
+    def _bridge_ready(self, model: ModelId, api_keys: ApiKeys | None) -> bool:
+        creds = self._bridge_creds(api_keys)
+        if creds is None:
+            return False
+        pair_id, token = creds
+        try:
+            health = self.bridge_relay.get_health(pair_id, token)
+        except Exception:
+            return False
+        models = health.get("models") if isinstance(health, Mapping) else None
+        if isinstance(models, Mapping):
+            meta = models.get(model.value)
+            if isinstance(meta, Mapping) and "ready" in meta:
+                return bool(meta["ready"])
+        return True
+
     def is_configured(self, model: ModelId, api_keys: ApiKeys | None = None) -> bool:
-        return bool(self._request_key(model, api_keys) or self._settings_key(model) or self._cli_bin(model))
+        return bool(
+            self._request_key(model, api_keys)
+            or self._settings_key(model)
+            or self._bridge_ready(model, api_keys)
+            or self._cli_bin(model)
+        )
 
     # ---------------------------------------------------------------- streaming
     async def stream_text(
@@ -380,6 +420,10 @@ class LlmRouter:
                 ModelId.ASTRA: self._openai_stream,
             }
             gen = streamers[model](name, key, system_prompt, msgs, max_tokens, temperature, usage)
+        elif self._bridge_ready(model, api_keys):
+            assert api_keys is not None
+            clean_override = model_override.strip() if (model_override and model_override.strip()) else None
+            gen = self._bridge_stream(model, clean_override, api_keys, system_prompt, msgs, usage)
         else:
             cli = self._cli_bin(model)
             if cli is None:
@@ -412,6 +456,12 @@ class LlmRouter:
                 ModelId.ASTRA: self._openai_complete,
             }
             text, tin, tout = await completers[model](name, key, system_prompt, msgs, max_tokens)
+        elif self._bridge_ready(model, api_keys):
+            assert api_keys is not None
+            clean_override = model_override.strip() if (model_override and model_override.strip()) else None
+            usage = [0, 0]
+            parts = [d async for d in self._bridge_stream(model, clean_override, api_keys, system_prompt, msgs, usage)]
+            text, tin, tout = "".join(parts), usage[0], usage[1]
         else:
             cli = self._cli_bin(model)
             if cli is None:
@@ -820,3 +870,69 @@ class LlmRouter:
         if proc.returncode != 0:
             detail = _scrub(stderr_bytes.decode("utf-8", "replace").strip(), [])
             raise LlmError(f"local CLI exited with status {proc.returncode}" + (f": {detail}" if detail else ""))
+
+    # ---------------------------------------------------- paired Local CLI Bridge
+    async def _bridge_stream(
+        self,
+        model: ModelId,
+        model_override: str | None,
+        api_keys: ApiKeys,
+        system_prompt: str,
+        msgs: Sequence[tuple[str, str]],
+        usage: list[int],
+    ) -> AsyncIterator[str]:
+        creds = self._bridge_creds(api_keys)
+        if creds is None:
+            raise ProviderNotConfiguredError(self._not_configured_message(model))
+        pair_id, token = creds
+        try:
+            sess, job = self.bridge_relay.enqueue_job(
+                pair_id,
+                token,
+                kind="stream",
+                payload={
+                    "model": model.value,
+                    "system_prompt": system_prompt,
+                    "messages": [{"role": r, "content": c} for r, c in msgs],
+                    "model_override": model_override,
+                },
+            )
+        except Exception as exc:
+            raise LlmError(f"Local CLI bridge unavailable: {_scrub(str(exc), [token])}") from exc
+
+        deadline = time.monotonic() + CLI_TIMEOUT_S
+        emitted_any = False
+        finished = False
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise LlmError("Local CLI bridge timed out waiting for response")
+                try:
+                    ev = await asyncio.wait_for(job.events.get(), timeout=remaining)
+                except TimeoutError as exc:
+                    raise LlmError("Local CLI bridge timed out waiting for response") from exc
+                ev_type = str(ev.get("event") or "")
+                if ev_type == "delta":
+                    text = ev.get("text")
+                    if isinstance(text, str) and text:
+                        emitted_any = True
+                        yield text
+                elif ev_type == "done":
+                    finished = True
+                    usage[0] = int(ev.get("input_tokens") or 0)
+                    usage[1] = int(ev.get("output_tokens") or 0)
+                    if not emitted_any:
+                        full = ev.get("text")
+                        if isinstance(full, str) and full:
+                            yield full
+                    return
+                elif ev_type == "error":
+                    finished = True
+                    msg = str(ev.get("message") or "Local CLI bridge failed")
+                    raise LlmError(f"Local CLI bridge error: {_scrub(msg, [token])}")
+        finally:
+            if finished:
+                self.bridge_relay.finish_job(sess, job.job_id)
+            else:
+                self.bridge_relay.cancel_job(sess, job)

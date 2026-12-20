@@ -1098,7 +1098,12 @@ class AutopilotEngine:
         ready: list[ModelId] = []
         for m in requested:
             st = statuses.get(m.value)
-            if bool(key_map.get(m)) or (st is not None and getattr(st, "ready", False)):
+            is_cfg = bool(
+                self.llm is not None
+                and hasattr(self.llm, "is_configured")
+                and self.llm.is_configured(m, api_keys)
+            )
+            if is_cfg or bool(key_map.get(m)) or (st is not None and getattr(st, "ready", False)):
                 ready.append(m)
         return ready
 
@@ -1437,8 +1442,9 @@ class AutopilotEngine:
                     "error",
                     {
                         "message": (
-                            "No selected LLM is configured. Login on local CLI (VBM_CHAT_ALLOW_LOCAL_CLI=1), "
-                            "add an API key in Settings, or switch to Zero-Key Kernel Demo."
+                            "No selected LLM is configured. Connect Local Bridge (paired relay), "
+                            "login on local CLI (VBM_CHAT_ALLOW_LOCAL_CLI=1), add an API key in Settings, "
+                            "or switch to Zero-Key Kernel Demo."
                         )
                     },
                 )

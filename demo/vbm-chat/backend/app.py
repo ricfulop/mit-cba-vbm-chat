@@ -65,6 +65,8 @@ from .models import (
     VerifyClaimResponse,
     WhatIfRequest,
     WhatIfResponse,
+    RestoreRequest,
+    RestoreResponse,
     WithdrawRequest,
     WithdrawResponse,
     ChatDetail,
@@ -219,6 +221,8 @@ def _api_keys(request: Request) -> ApiKeys:
         gemini=request.headers.get("x-gemini-api-key") or None,
         anthropic=request.headers.get("x-anthropic-api-key") or None,
         openai=request.headers.get("x-openai-api-key") or None,
+        bridge_pair_id=(request.headers.get("x-vbm-bridge-pair-id") or "").strip() or None,
+        bridge_token=(request.headers.get("x-vbm-bridge-token") or "").strip() or None,
     )
 
 
@@ -245,12 +249,15 @@ def create_app(
     lean_state.error = lean_error
 
     gigalean = gigalean or GigaLeanBridge(settings)
-    llm = llm or LlmRouter(settings)
+    bridge_relay = BridgeRelayHub()
+    if llm is None:
+        llm = LlmRouter(settings, bridge_relay=bridge_relay)
+    elif getattr(llm, "bridge_relay", None) is None and hasattr(llm, "bridge_relay"):
+        llm.bridge_relay = bridge_relay
     stores = stores or SessionStoreManager(settings)
     job_store = JobStore(settings.data_dir / "autoresearch_jobs.db")
     workspace_store = WorkspaceStore(settings.data_dir / "workspace.db")
     collab_hub = CollabHub()
-    bridge_relay = BridgeRelayHub()
     orchestrator = ChatOrchestrator(settings, verifier, gigalean, llm, stores, lean_state=lean_state)
     autopilot = AutopilotEngine(settings, verifier, gigalean, llm, stores, lean_state=lean_state)
     job_runner = JobRunner(autopilot, job_store)
@@ -2181,6 +2188,43 @@ def create_app(
                 "root_const_name": res.root_const_name,
                 "retired_block_ids": res.retired_block_ids,
                 "retired_const_names": res.retired_const_names,
+                "actor": _author_from_profile(profile, request.headers.get("x-vbm-client-id") or ""),
+            },
+            exclude_peer_id=sender_peer_id,
+        )
+        return res
+
+    @app.post("/api/sessions/{session_id}/restore", response_model=RestoreResponse)
+    async def restore(session_id: str, body: RestoreRequest, request: Request) -> RestoreResponse:
+        _check_session(session_id)
+        if not body.const_name and not body.block_id and not body.block_ids:
+            raise HTTPException(status_code=422, detail="const_name, block_id, or block_ids is required")
+        try:
+            async with orchestrator._session_locks[session_id]:
+                res = await asyncio.to_thread(
+                    stores.restore,
+                    session_id,
+                    const_name=body.const_name,
+                    block_id=body.block_id,
+                    block_ids=body.block_ids,
+                    include_dependents=body.include_dependents,
+                )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="no withdrawn block matches") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        _tok, profile = await _resolve_gigalean_user(request)
+        sender_peer_id = (request.headers.get("x-vbm-peer-id") or "").strip()
+        await collab_hub.broadcast_session(
+            session_id,
+            {
+                "type": "dag.sync",
+                "session_id": session_id,
+                "dag": res.dag.model_dump(mode="json"),
+                "action": "restore",
+                "root_const_name": res.root_const_name,
+                "restored_block_ids": res.restored_block_ids,
+                "restored_const_names": res.restored_const_names,
                 "actor": _author_from_profile(profile, request.headers.get("x-vbm-client-id") or ""),
             },
             exclude_peer_id=sender_peer_id,

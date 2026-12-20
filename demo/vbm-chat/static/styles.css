@@ -1275,6 +1275,16 @@ code {
   background: var(--accent-red-bg);
 }
 
+.claim-btn--restore {
+  border-color: var(--accent-emerald-border);
+  background: var(--accent-emerald-bg);
+  color: var(--accent-emerald);
+}
+
+.claim-btn--restore:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
 .claim-details {
   border-top: 1px solid var(--border-hairline);
   padding: 10px 12px;
@@ -1768,6 +1778,35 @@ code {
 .toast--success { border-left: 3px solid var(--accent-emerald); }
 .toast--warn { border-left: 3px solid var(--accent-amber); }
 .toast--error { border-left: 3px solid var(--accent-red); }
+
+.toast--with-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.toast-action-btn {
+  padding: 3px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-emerald-border);
+  background: var(--accent-emerald-bg);
+  color: var(--accent-emerald);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.toast-action-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.toast-action-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
 
 /* Mobile Pane Tabs */
 .mobile-pane-tabs {

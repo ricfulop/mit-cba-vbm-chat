@@ -15,7 +15,8 @@ import {
   streamAutopilotExplain,
   streamAutopilotJobEvents,
   verifyClaim,
-} from "./api.js?v=20261219h";
+} from "./api.js?v=20261219r";
+import { extractRelayPairId } from "./local_bridge.js?v=20261219q";
 import {
   escapeHtml,
   formatCompactNumber,
@@ -213,11 +214,33 @@ function getSelectedModels() {
   return out.length ? out : ["fable"];
 }
 
+function getAutopilotApiKeys() {
+  const keys = { ...(ap.state?.apiKeys || {}) };
+  const br = ap.state?.localBridge;
+  if (br?.enabled && br?.connected && br?.token) {
+    const pairId = extractRelayPairId(br.url);
+    if (pairId) {
+      keys.bridgePairId = pairId;
+      keys.bridgeToken = br.token;
+    }
+  }
+  return keys;
+}
+
 function anyModelReady() {
   const s = ap.state;
   const h = s?.health?.models || {};
   const keys = s?.apiKeys || {};
+  const br = s?.localBridge;
+  const brRelayReady = Boolean(
+    br?.enabled &&
+      br?.connected &&
+      br?.token &&
+      extractRelayPairId(br.url) &&
+      Object.values(br.models || {}).some((m) => m?.ready)
+  );
   return (
+    brRelayReady ||
     Boolean(h.fable?.ready || keys.anthropic) ||
     Boolean(h.neon?.ready || keys.gemini) ||
     Boolean(h.astra?.ready || keys.openai)
@@ -980,7 +1003,7 @@ async function startBackgroundJob() {
   try {
     if (ap.dom.apBgStartBtn) ap.dom.apBgStartBtn.disabled = true;
     const glToken = ap.state?.gigaleanSession?.token || "";
-    const job = await createAutopilotJob(payload, ap.state.apiKeys, glToken);
+    const job = await createAutopilotJob(payload, getAutopilotApiKeys(), glToken);
     if (ap.dom.apJobsPanel) ap.dom.apJobsPanel.open = true;
     ap.callbacks.showToast(`Started durable job ${String(job.run_id || "").slice(0, 12)}`, "success");
     await refreshJobsList();
@@ -1006,12 +1029,12 @@ async function handleJobAction(action, runId, btn) {
       ap.callbacks.showToast("Pause requested", "success");
       await refreshJobsList();
     } else if (action === "resume") {
-      await resumeAutopilotJob(runId, {}, ap.state.apiKeys, glToken);
+      await resumeAutopilotJob(runId, {}, getAutopilotApiKeys(), glToken);
       ap.callbacks.showToast("Job resumed", "success");
       await refreshJobsList();
       attachJob(runId);
     } else if (action === "promote") {
-      const recs = await promoteJob(runId, ap.state.apiKeys, glToken);
+      const recs = await promoteJob(runId, getAutopilotApiKeys(), glToken);
       const count = Array.isArray(recs) ? recs.length : 0;
       ap.callbacks.showToast(
         count ? `Processed ${count} promotion candidate(s)` : "No new qualifying T0 blocks to promote",
@@ -1062,7 +1085,7 @@ async function startRun() {
   const payload = buildRunPayload();
 
   try {
-    await streamAutopilot(payload, ap.state.apiKeys, handleStreamEvent, ap.abortController.signal);
+    await streamAutopilot(payload, getAutopilotApiKeys(), handleStreamEvent, ap.abortController.signal);
   } catch (err) {
     if (err.name === "AbortError") {
       ap.error = "Stopped";
@@ -1105,7 +1128,7 @@ async function continueRun() {
   };
 
   try {
-    await streamAutopilotContinue(payload, ap.state.apiKeys, handleStreamEvent, ap.abortController.signal);
+    await streamAutopilotContinue(payload, getAutopilotApiKeys(), handleStreamEvent, ap.abortController.signal);
     if (ap.dom.apSteerInput) ap.dom.apSteerInput.value = "";
     if (ap.dom.apAddSgTitle) ap.dom.apAddSgTitle.value = "";
     if (ap.dom.apAddSgStmt) ap.dom.apAddSgStmt.value = "";
@@ -1157,7 +1180,7 @@ async function explainSolution(teamId = "") {
         model: ap.dom.apReviewerModel?.value || "fable",
         model_override: ap.state.modelOverrides?.[ap.dom.apReviewerModel?.value || "fable"] || null,
       },
-      ap.state.apiKeys,
+      getAutopilotApiKeys(),
       (ev, data) => {
         if (ev === "explain.delta") {
           ap.explainerText += data.text || "";
@@ -1365,7 +1388,7 @@ export function initAutopilot({ dom, state, callbacks }) {
           lean_code: entry.lean_code,
           use_global_cache: Boolean(ap.state.useGlobalCache),
         },
-        ap.state.apiKeys
+        getAutopilotApiKeys()
       );
       if (res?.claim && (res.claim.trust_level === "T0_KERNEL" || res.claim.trust_level === "T0_CACHED")) {
         entry.trust_level = res.claim.trust_level;

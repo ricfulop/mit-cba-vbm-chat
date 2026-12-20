@@ -16,6 +16,10 @@ function buildHeaders(apiKeys = {}, includeJson = false, gigaleanToken = "", ext
   if (apiKeys.openai) {
     headers["X-OpenAI-Api-Key"] = apiKeys.openai;
   }
+  if (apiKeys.bridgePairId && apiKeys.bridgeToken) {
+    headers["X-VBM-Bridge-Pair-Id"] = apiKeys.bridgePairId;
+    headers["X-VBM-Bridge-Token"] = apiKeys.bridgeToken;
+  }
   if (gigaleanToken && gigaleanToken.trim()) {
     headers.Authorization = `Bearer ${gigaleanToken.trim()}`;
   }
@@ -186,6 +190,14 @@ export function verifyClaim(payload, apiKeys = {}, ctx = {}) {
 
 export function withdrawBlock(sessionId, payload, ctx = {}) {
   return fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/withdraw`, {
+    method: "POST",
+    headers: buildHeaders({}, true, ctx.token || "", ctx),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function restoreBlock(sessionId, payload, ctx = {}) {
+  return fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/restore`, {
     method: "POST",
     headers: buildHeaders({}, true, ctx.token || "", ctx),
     body: JSON.stringify(payload),

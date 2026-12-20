@@ -305,6 +305,22 @@ class WithdrawResponse(BaseModel):
     dag: DagSnapshot
 
 
+class RestoreRequest(BaseModel):
+    const_name: str | None = None
+    block_id: str | None = None
+    block_ids: list[str] = Field(default_factory=list)
+    include_dependents: bool = True
+
+
+class RestoreResponse(BaseModel):
+    root_const_name: str
+    restored_block_ids: list[str]
+    restored_const_names: list[str]
+    active_count: int
+    elapsed_ms: float
+    dag: DagSnapshot
+
+
 class ModelStatus(BaseModel):
     id: ModelId
     label: str

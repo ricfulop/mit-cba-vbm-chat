@@ -18,6 +18,7 @@ import {
   gigaleanMe,
   probeRetiredBlock,
   publishSessionToGigaLean,
+  restoreBlock,
   runWhatIfSurgery,
   searchGigaLean,
   streamChat,
@@ -25,7 +26,7 @@ import {
   updateProject,
   verifyClaim,
   withdrawBlock,
-} from "./api.js?v=20261219h";
+} from "./api.js?v=20261219r";
 import {
   initAutopilot,
   openAutopilotDrawer,
@@ -33,7 +34,7 @@ import {
   refreshAutopilotModeHint,
   renderAutopilotChallenges,
   syncAutopilotAuthUI,
-} from "./autopilot.js?v=20261219h";
+} from "./autopilot.js?v=20261219r";
 import {
   clearLocalTyping,
   getPeerId,
@@ -44,7 +45,7 @@ import {
   reconnectCollab,
   syncCollabRoom,
 } from "./collab.js?v=20261219i";
-import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219h";
+import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219r";
 import { renderPaperTab } from "./paper.js?v=20261219h";
 import {
   escapeHtml,
@@ -453,9 +454,36 @@ let raceToggleUserChanged = false;
 let warmupPollTimer = null;
 let warmupAttempts = 0;
 
-function showToast(message, variant = "success") {
+function showToast(message, variant = "success", action = null) {
   const el = document.createElement("div");
-  el.className = `toast toast--${variant}`;
+  el.className = `toast toast--${variant}${action ? " toast--with-action" : ""}`;
+  if (action && action.label && typeof action.onClick === "function") {
+    const msgSpan = document.createElement("span");
+    msgSpan.textContent = message;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "toast-action-btn";
+    btn.textContent = action.label;
+    let dismissed = false;
+    const remove = () => {
+      if (dismissed) return;
+      dismissed = true;
+      el.remove();
+    };
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        await action.onClick(btn);
+      } finally {
+        remove();
+      }
+    });
+    el.appendChild(msgSpan);
+    el.appendChild(btn);
+    dom.toastContainer.appendChild(el);
+    setTimeout(remove, action.durationMs || 10000);
+    return;
+  }
   el.textContent = message;
   dom.toastContainer.appendChild(el);
   setTimeout(() => {
@@ -1275,6 +1303,7 @@ function renderBridgeStatus() {
         : "status-dot status-dot--muted";
   }
   updateBridgePairBanner();
+  refreshAutopilotModeHint();
 }
 
 async function testBridgeConnection({ silent = false, source = "settings" } = {}) {
@@ -2136,6 +2165,9 @@ function buildClaimCard(turn, claim) {
   const canWithdraw =
     (trust === "T0_KERNEL" || trust === "T0_CACHED") &&
     Boolean(claim.const_name || claim.block_id);
+  const canRestore =
+    trust === "WITHDRAWN" &&
+    Boolean(claim.const_name || claim.block_id);
 
   const glLink = safeUrl(claim.gigalean_url);
   const axiomsText =
@@ -2185,6 +2217,11 @@ function buildClaimCard(turn, claim) {
             ? '<button type="button" class="claim-btn claim-btn--withdraw" data-action="withdraw">Withdraw</button>'
             : ""
         }
+        ${
+          canRestore
+            ? '<button type="button" class="claim-btn claim-btn--restore" data-action="restore">Restore</button>'
+            : ""
+        }
         <button type="button" class="claim-btn" data-action="toggle">${isExpanded ? "Hide" : "Inspect"}</button>
       </div>
     </div>
@@ -2219,6 +2256,14 @@ function buildClaimCard(turn, claim) {
   const withdrawBtn = card.querySelector('[data-action="withdraw"]');
   withdrawBtn?.addEventListener("click", () =>
     handleWithdraw({ const_name: claim.const_name || null, block_id: claim.block_id || null }, withdrawBtn)
+  );
+
+  const restoreBtn = card.querySelector('[data-action="restore"]');
+  restoreBtn?.addEventListener("click", () =>
+    handleRestore(
+      { const_name: claim.const_name || null, block_id: claim.block_id || null, include_dependents: true },
+      restoreBtn
+    )
   );
 
   return card;
@@ -2435,6 +2480,15 @@ function renderFollowUpChip(turn) {
       const isWithdrawn = claimWithdrawn || (dagNode && dagNode.status !== "active");
 
       if (isWithdrawn) {
+        const restoreChip = document.createElement("button");
+        restoreChip.type = "button";
+        restoreChip.className = "followup-chip";
+        restoreChip.innerHTML = `<span class="followup-tag">Undo withdraw</span><span>Restore <code>${escapeHtml(target)}</code></span>`;
+        restoreChip.addEventListener("click", () =>
+          handleRestore({ const_name: target, include_dependents: true }, restoreChip)
+        );
+        row.appendChild(restoreChip);
+
         const probeBtn = document.createElement("button");
         probeBtn.type = "button";
         probeBtn.className = "followup-chip followup-chip--cyan";
@@ -2642,15 +2696,86 @@ async function handleWithdraw(payload, buttonEl) {
 
     const count = Math.max(retiredIds.size, retiredNames.size, 1);
     const ms = formatMs(res.elapsed_ms);
+    const undoPayload =
+      res.retired_block_ids && res.retired_block_ids.length
+        ? { block_ids: res.retired_block_ids, const_name: res.root_const_name || null, include_dependents: true }
+        : { const_name: res.root_const_name || payload.const_name || null, block_id: payload.block_id || null, include_dependents: true };
     showToast(
       `Withdrew ${count} block${count === 1 ? "" : "s"} (cascade complete) in ${ms || "0 ms"}`,
-      "warn"
+      "warn",
+      {
+        label: "Undo",
+        durationMs: 10000,
+        onClick: (undoBtn) => handleRestore(undoPayload, undoBtn, targetSession),
+      }
     );
   } catch (err) {
     showToast(`Withdraw failed: ${err.message}`, "error");
     if (buttonEl) {
       buttonEl.disabled = false;
       buttonEl.textContent = "Withdraw";
+    }
+  }
+}
+
+async function handleRestore(payload, buttonEl, sessionOverride = null) {
+  if (isTeamViewerReadOnly()) {
+    showToast("Viewers have read-only access in this team", "warn");
+    return;
+  }
+  const prevText = buttonEl ? buttonEl.textContent : "";
+  if (buttonEl) {
+    buttonEl.disabled = true;
+    buttonEl.textContent = "Restoring…";
+  }
+
+  const targetSession = sessionOverride || getActiveDagSessionId();
+  const isChatSession = targetSession === state.sessionId;
+  try {
+    const res = await restoreBlock(targetSession, payload, collabRequestCtx());
+    const restoredIds = new Set(res.restored_block_ids || []);
+    const restoredNames = new Set(res.restored_const_names || []);
+    if (res.root_const_name) restoredNames.add(res.root_const_name);
+
+    if (isChatSession) {
+      for (const turn of state.turns) {
+        let touched = false;
+        for (const c of turn.right.claims) {
+          if (
+            c.trust_level === "WITHDRAWN" &&
+            ((c.block_id && restoredIds.has(c.block_id)) ||
+              (c.const_name && restoredNames.has(c.const_name)))
+          ) {
+            c.trust_level = c.cache_source && c.cache_source !== "none" ? "T0_CACHED" : "T0_KERNEL";
+            touched = true;
+          }
+        }
+        if (touched) {
+          renderClaims(turn);
+        }
+        if (touched || (turn.defaultWithdrawConst && restoredNames.has(turn.defaultWithdrawConst))) {
+          renderFollowUpChip(turn);
+        }
+      }
+      saveSessionTurns(state.sessionId, state.turns, state.totals);
+      scheduleChatPersist();
+    }
+
+    if (res.dag) {
+      applyDagUpdate(res.dag);
+    }
+
+    const count = Math.max(restoredIds.size, restoredNames.size, 1);
+    const ms = formatMs(res.elapsed_ms);
+    showToast(
+      `Restored ${count} block${count === 1 ? "" : "s"} (receipts verified) in ${ms || "0 ms"}`,
+      "success"
+    );
+  } catch (err) {
+    showToast(`Restore failed: ${err.message}`, "error");
+    if (buttonEl) {
+      buttonEl.disabled = false;
+      buttonEl.textContent = prevText || "Restore";
     }
   }
 }
@@ -2767,7 +2892,15 @@ function renderDagView() {
     renderDagView();
     notifyViewState({ active_view: "dag", selected_dag_node_id: nodeId || "" });
   });
-  renderDagInspector(dom.dagInspector, dag, state.selectedDagNodeId, handleWithdraw, handleProbeRetired, handleWhatIf);
+  renderDagInspector(
+    dom.dagInspector,
+    dag,
+    state.selectedDagNodeId,
+    handleWithdraw,
+    handleProbeRetired,
+    handleWhatIf,
+    handleRestore
+  );
 
   const scopePrefix = dag?.scope_sha256 ? dag.scope_sha256.slice(0, 12) : "—";
   dom.dagScopeHash.textContent = `scope: ${scopePrefix}`;
@@ -3103,6 +3236,29 @@ function handleRemoteDagSync(msg) {
     }
     saveSessionTurns(state.sessionId, state.turns, state.totals);
     showToast(`${actorLabel} withdrew ${msg.root_const_name || "a block"}`, "warn");
+  } else if (msg.action === "restore") {
+    const restoredIds = new Set(msg.restored_block_ids || []);
+    const restoredNames = new Set(msg.restored_const_names || []);
+    if (msg.root_const_name) restoredNames.add(msg.root_const_name);
+    for (const turn of state.turns) {
+      let touched = false;
+      for (const c of turn.right?.claims || []) {
+        if (
+          c.trust_level === "WITHDRAWN" &&
+          ((c.block_id && restoredIds.has(c.block_id)) ||
+            (c.const_name && restoredNames.has(c.const_name)))
+        ) {
+          c.trust_level = c.cache_source && c.cache_source !== "none" ? "T0_CACHED" : "T0_KERNEL";
+          touched = true;
+        }
+      }
+      if (touched) renderClaims(turn);
+      if (touched || (turn.defaultWithdrawConst && restoredNames.has(turn.defaultWithdrawConst))) {
+        renderFollowUpChip(turn);
+      }
+    }
+    saveSessionTurns(state.sessionId, state.turns, state.totals);
+    showToast(`${actorLabel} restored ${msg.root_const_name || "a block"}`, "success");
   } else if (msg.action === "what_if") {
     showToast(`${actorLabel} ran What-If surgery on ${msg.const_name || "a block"}`, "warn");
   }
