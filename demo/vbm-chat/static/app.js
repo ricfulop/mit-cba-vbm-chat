@@ -43,7 +43,7 @@ import {
   notifyViewState,
   reconnectCollab,
   syncCollabRoom,
-} from "./collab.js?v=20261219h";
+} from "./collab.js?v=20261219i";
 import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219h";
 import { renderPaperTab } from "./paper.js?v=20261219h";
 import {

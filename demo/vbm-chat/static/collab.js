@@ -55,8 +55,9 @@ function initialsFor(nameOrHandle) {
 function avatarHtml(peer, sizeClass = "") {
   const color = peer.color || "#10b981";
   const label = peer.display_name || peer.handle || "Researcher";
+  const px = sizeClass === "collab-avatar--xs" ? 16 : sizeClass === "collab-avatar--sm" ? 18 : 20;
   if (peer.avatar_url) {
-    return `<span class="collab-avatar ${sizeClass}" style="--peer-color:${escapeHtml(color)}"><img src="${escapeHtml(peer.avatar_url)}" alt="${escapeHtml(label)}"></span>`;
+    return `<span class="collab-avatar ${sizeClass}" style="--peer-color:${escapeHtml(color)}"><img src="${escapeHtml(peer.avatar_url)}" alt="${escapeHtml(label)}" width="${px}" height="${px}"></span>`;
   }
   return `<span class="collab-avatar collab-avatar--initials ${sizeClass}" style="--peer-color:${escapeHtml(color)}">${escapeHtml(initialsFor(label))}</span>`;
 }
