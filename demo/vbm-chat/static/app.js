@@ -26,7 +26,7 @@ import {
   updateProject,
   verifyClaim,
   withdrawBlock,
-} from "./api.js?v=20261219r";
+} from "./api.js?v=20261219v";
 import {
   initAutopilot,
   openAutopilotDrawer,
@@ -34,7 +34,7 @@ import {
   refreshAutopilotModeHint,
   renderAutopilotChallenges,
   syncAutopilotAuthUI,
-} from "./autopilot.js?v=20261219t";
+} from "./autopilot.js?v=20261219v";
 import {
   clearLocalTyping,
   getPeerId,
@@ -800,6 +800,14 @@ async function openPublishModal(sessionId, defaultTitle = "", defaultNotes = "")
   if (dom.pubResult) {
     dom.pubResult.classList.add("hidden");
     dom.pubResult.innerHTML = "";
+  }
+  if (dom.pubGigaleanKey) {
+    const serverHasWriteKey = Boolean(state.health?.gigalean_write_key_configured);
+    const needsKeyField = !serverHasWriteKey || Boolean(dom.pubRegisterVbm?.checked);
+    dom.pubGigaleanKey.classList.toggle("hidden", !needsKeyField);
+    dom.pubGigaleanKey.placeholder = serverHasWriteKey
+      ? "Optional X-GigaLean-Key override (server write key configured)"
+      : "X-GigaLean-Key (required by api.gigalean.org write auth; sent once, never stored)";
   }
   if (dom.pubSessionMeta) dom.pubSessionMeta.textContent = `Loading session ${target}…`;
   if (dom.pubPreviewCode) dom.pubPreviewCode.textContent = "Loading active T0 blocks…";
@@ -3840,7 +3848,9 @@ function bindEvents() {
     }
   });
   dom.pubRegisterVbm?.addEventListener("change", () => {
-    dom.pubGigaleanKey?.classList.toggle("hidden", !dom.pubRegisterVbm.checked);
+    const serverHasWriteKey = Boolean(state.health?.gigalean_write_key_configured);
+    const needsKeyField = !serverHasWriteKey || Boolean(dom.pubRegisterVbm.checked);
+    dom.pubGigaleanKey?.classList.toggle("hidden", !needsKeyField);
   });
   dom.publishForm?.addEventListener("submit", handlePublishSubmit);
   dom.glProfileBtn?.addEventListener("click", openGigaLeanAuthModal);

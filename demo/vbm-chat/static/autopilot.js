@@ -15,7 +15,7 @@ import {
   streamAutopilotExplain,
   streamAutopilotJobEvents,
   verifyClaim,
-} from "./api.js?v=20261219r";
+} from "./api.js?v=20261219v";
 import { extractRelayPairId } from "./local_bridge.js?v=20261219q";
 import {
   escapeHtml,

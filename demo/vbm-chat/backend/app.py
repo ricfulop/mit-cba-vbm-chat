@@ -401,6 +401,7 @@ def create_app(
             models=llm.model_status(),
             gigalean_snapshot_id=gigalean.snapshot_id,
             gigalean_offline=settings.gigalean_offline,
+            gigalean_write_key_configured=bool((os.environ.get("GIGALEAN_API_KEY") or "").strip()),
             active_sessions=stores.active_session_count(),
             use_global_cache=settings.use_global_cache,
         )
@@ -1957,6 +1958,7 @@ def create_app(
             + "\n".join(receipt_lines)
             + researcher_line
         ).strip()
+        gl_key = (request.headers.get("x-gigalean-key") or os.environ.get("GIGALEAN_API_KEY") or "").strip() or None
         try:
             sub_resp = await gigalean.submit_proof(
                 title=body.title,
@@ -1966,12 +1968,21 @@ def create_app(
                 domain=body.domain,
                 notes=notes,
                 license_name=body.license,
+                gigalean_key=gl_key,
                 auth_token=gl_token,
                 handle=profile.handle if profile else None,
             )
         except GigaLeanOffline as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except GigaLeanBridgeError as exc:
+            if exc.status_code in (401, 403):
+                hint = (
+                    "GigaLean rejected the submission (401/403): valid X-GigaLean-Key required. "
+                    "Paste your GigaLean write key in the X-GigaLean-Key field below, or set GIGALEAN_API_KEY on the server."
+                )
+                raise HTTPException(status_code=exc.status_code, detail=f"{hint} ({exc})") from exc
+            if exc.status_code in (400, 422, 429):
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         sub = sub_resp.get("submission") if isinstance(sub_resp.get("submission"), dict) else {}
@@ -1979,7 +1990,6 @@ def create_app(
         vbm_block_id = ""
         vbm_receipt: dict[str, Any] | None = None
         if body.register_vbm_block:
-            gl_key = (request.headers.get("x-gigalean-key") or os.environ.get("GIGALEAN_API_KEY") or "").strip() or None
             top_node = active_nodes[-1]
             try:
                 vbm_resp = await gigalean.register_vbm_block(

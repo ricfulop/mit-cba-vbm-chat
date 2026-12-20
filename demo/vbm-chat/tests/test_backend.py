@@ -1996,3 +1996,58 @@ def test_sandbox_gigalean_step_never_hangs_running(tmp_path, monkeypatch):
         assert gl_steps[0]["status"] == "running"
         assert gl_steps[-1]["status"] == "warn"
         assert names(ev)[-1] == "turn.done"
+
+
+def test_publish_gigalean_forwards_write_key_and_preserves_401(tmp_path, monkeypatch):
+    def key_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/submissions" and request.method == "POST":
+            if request.headers.get("x-gigalean-key") != "valid-write-key":
+                return httpx.Response(401, json={"ok": False, "error": "Unauthorized: valid X-GigaLean-Key header required."})
+            return httpx.Response(
+                201,
+                json={"ok": True, "submission": {"submission_id": "sub-key-ok", "status": "pending_review"}},
+            )
+        return httpx.Response(404)
+
+    monkeypatch.delenv("GIGALEAN_API_KEY", raising=False)
+    settings = make_settings(tmp_path)
+    bridge = GigaLeanBridge(settings, client=httpx.AsyncClient(transport=httpx.MockTransport(key_handler)))
+    app = create_app(settings, FakeVerifier(), bridge, FakeLlm())
+    with TestClient(app) as c:
+        assert c.get("/api/health").json()["gigalean_write_key_configured"] is False
+        c.post(
+            "/api/claims/verify",
+            json={
+                "session_id": "pub-key-01",
+                "title": "Add Zero",
+                "const_name": "Stored.Pub_KeyZero",
+                "lean_code": "theorem Stored.Pub_KeyZero (n : Nat) : n + 0 = n := rfl",
+                "allow_repair": False,
+            },
+        )
+        # Missing key -> returns 401 (NOT 502 so reverse proxies don't replace body with HTML 502)
+        r_unauth = c.post(
+            "/api/sessions/pub-key-01/publish-gigalean",
+            json={"session_id": "pub-key-01", "title": "Add Zero", "author": "Tester"},
+        )
+        assert r_unauth.status_code == 401
+        assert "X-GigaLean-Key" in r_unauth.json()["detail"]
+
+        # Valid X-GigaLean-Key header -> forwarded to /api/v1/submissions -> 200 OK
+        r_hdr = c.post(
+            "/api/sessions/pub-key-01/publish-gigalean",
+            json={"session_id": "pub-key-01", "title": "Add Zero", "author": "Tester"},
+            headers={"X-GigaLean-Key": "valid-write-key"},
+        )
+        assert r_hdr.status_code == 200
+        assert r_hdr.json()["submission_id"] == "sub-key-ok"
+
+        # Server env GIGALEAN_API_KEY fallback -> 200 OK without header + reflected in /api/health
+        monkeypatch.setenv("GIGALEAN_API_KEY", "valid-write-key")
+        assert c.get("/api/health").json()["gigalean_write_key_configured"] is True
+        r_env = c.post(
+            "/api/sessions/pub-key-01/publish-gigalean",
+            json={"session_id": "pub-key-01", "title": "Add Zero", "author": "Tester"},
+        )
+        assert r_env.status_code == 200
+        assert r_env.json()["submission_id"] == "sub-key-ok"

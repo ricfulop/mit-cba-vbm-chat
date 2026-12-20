@@ -50,6 +50,14 @@ async function readErrorMessage(response) {
     } catch {
       // Not JSON
     }
+    const trimmed = text.trim();
+    if (/^<!doctype\s+html|^<html[\s>]/i.test(trimmed)) {
+      const titleMatch = trimmed.match(/<title[^>]*>([^<]+)<\/title>/i);
+      const title = titleMatch ? titleMatch[1].trim() : "";
+      return title
+        ? `HTTP ${response.status} — ${title}`
+        : `HTTP ${response.status} ${response.statusText || "Upstream gateway error"}`;
+    }
     return text.slice(0, 300);
   } catch {
     return `HTTP ${response.status} ${response.statusText}`;

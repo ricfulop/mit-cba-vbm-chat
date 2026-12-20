@@ -51,6 +51,10 @@ _DB_DUR_RE = re.compile(r"db;dur=([0-9.]+)")
 class GigaLeanBridgeError(RuntimeError):
     """Transport or protocol failure talking to api.gigalean.org."""
 
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
 
 class GigaLeanOffline(GigaLeanBridgeError):
     """Raised internally when ``VBM_OFFLINE`` forbids network access."""
@@ -668,6 +672,7 @@ class GigaLeanBridge:
         notes: str = "",
         license_name: str = "MIT",
         lean_toolchain: str = "leanprover/lean4:v4.36.0",
+        gigalean_key: str | None = None,
         auth_token: str | None = None,
         handle: str | None = None,
     ) -> dict[str, Any]:
@@ -687,6 +692,8 @@ class GigaLeanBridge:
             "notes": notes,
         }
         headers: dict[str, str] = {}
+        if gigalean_key and gigalean_key.strip():
+            headers["X-GigaLean-Key"] = gigalean_key.strip()
         if auth_token:
             headers["Authorization"] = f"Bearer {auth_token}"
         if handle:
@@ -705,7 +712,10 @@ class GigaLeanBridge:
                 detail = "; ".join(str(x) for x in errs) if isinstance(errs, list) else str(errs)
             except ValueError:
                 detail = resp.text[:200]
-            raise GigaLeanBridgeError(f"GigaLean HTTP {resp.status_code}: {detail[:240]}")
+            raise GigaLeanBridgeError(
+                f"GigaLean HTTP {resp.status_code}: {detail[:240]}",
+                status_code=resp.status_code,
+            )
         data = resp.json()
         if not isinstance(data, Mapping):
             raise GigaLeanBridgeError("GigaLean submission returned unexpected payload")
@@ -747,7 +757,10 @@ class GigaLeanBridge:
         except httpx.HTTPError as exc:
             raise GigaLeanBridgeError(f"GigaLean VBM register failed: {type(exc).__name__}") from exc
         if resp.status_code not in (200, 201):
-            raise GigaLeanBridgeError(f"GigaLean VBM register HTTP {resp.status_code}")
+            raise GigaLeanBridgeError(
+                f"GigaLean VBM register HTTP {resp.status_code}",
+                status_code=resp.status_code,
+            )
         data = resp.json()
         if not isinstance(data, Mapping):
             raise GigaLeanBridgeError("GigaLean VBM register returned unexpected payload")

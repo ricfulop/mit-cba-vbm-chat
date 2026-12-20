@@ -17,7 +17,7 @@
   <script defer src="/static/vendor/katex/contrib/copy-tex.min.js"></script>
 
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230b0d10'/%3E%3Cpath d='M4 6l8 13 8-13' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M8.5 6L12 11.5 15.5 6' fill='none' stroke='%2310b981' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=20261219t">
+  <link rel="stylesheet" href="/static/styles.css?v=20261219v">
 </head>
 <body>
   <div class="app-shell">
@@ -1017,9 +1017,9 @@
         <div class="form-row pub-vbm-box">
           <label class="checkbox-control">
             <input type="checkbox" id="pub-register-vbm">
-            <span>Also attempt Layer 3 VBM block registration (requires <code>X-GigaLean-Key</code> when write auth is enabled)</span>
+            <span>Also attempt Layer 3 VBM block registration</span>
           </label>
-          <input id="pub-gigalean-key" class="text-input mono hidden" type="password" autocomplete="off" placeholder="Optional X-GigaLean-Key (sent once, never stored on server)">
+          <input id="pub-gigalean-key" class="text-input mono" type="password" autocomplete="off" placeholder="X-GigaLean-Key (required by api.gigalean.org write auth; sent once, never stored)">
         </div>
         <details class="ap-ev-code">
           <summary>Preview topological Lean 4 bundle</summary>
@@ -1360,6 +1360,6 @@ cd demo/vbm-chat &amp;&amp; VBM_CHAT_ALLOW_LOCAL_CLI=1 VBM_CHAT_LEAN_WORKERS=4 u
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=20261219u"></script>
+  <script type="module" src="/static/app.js?v=20261219v"></script>
 </body>
 </html>

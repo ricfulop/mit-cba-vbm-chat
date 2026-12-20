@@ -257,6 +257,7 @@ async def promote_job_blocks(
                         lean_code=bundle,
                         affiliation=submit_affil,
                         notes=submit_notes,
+                        gigalean_key=gigalean_key,
                         auth_token=auth_token,
                         handle=norm_handle or None,
                     )

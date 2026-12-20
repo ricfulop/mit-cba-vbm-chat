@@ -342,6 +342,7 @@ class HealthResponse(BaseModel):
     models: dict[str, ModelStatus]
     gigalean_snapshot_id: str | None = None
     gigalean_offline: bool = False
+    gigalean_write_key_configured: bool = False
     active_sessions: int = 0
     use_global_cache: bool = True
 
