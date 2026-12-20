@@ -124,6 +124,7 @@ const dom = {
   dagToggleBtn: $("dag-toggle-btn"),
   dagCountBadge: $("dag-count-badge"),
   newChatBtn: $("new-chat-btn"),
+  brandVbmBtn: $("brand-vbm-btn"),
   themeToggleBtn: $("theme-toggle-btn"),
   themeIconSun: $("theme-icon-sun"),
   themeIconMoon: $("theme-icon-moon"),
@@ -3585,6 +3586,7 @@ function bindEvents() {
   dom.dagToggleBtn.addEventListener("click", () => openDagDrawer("", ""));
   dom.settingsBtn.addEventListener("click", () => openSettingsModal());
   dom.newChatBtn.addEventListener("click", () => handleNewChat());
+  dom.brandVbmBtn?.addEventListener("click", () => handleNewChat());
   dom.exportChatBtn?.addEventListener("click", () => openExportModal());
   dom.exportCloseBtn?.addEventListener("click", () => {
     dom.exportModal?.classList.add("hidden");

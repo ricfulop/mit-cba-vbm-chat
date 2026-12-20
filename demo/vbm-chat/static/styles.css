@@ -168,6 +168,34 @@ code {
   font-weight: 400;
 }
 
+.brand-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.brand-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: opacity 0.14s ease, color 0.14s ease;
+}
+
+.brand-link:hover {
+  opacity: 0.72;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .status-pill {
   display: inline-flex;
   align-items: center;
