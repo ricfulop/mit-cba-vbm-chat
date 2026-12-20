@@ -184,6 +184,7 @@ class ClaimRecord(BaseModel):
     reused_blocks: list[str] = Field(default_factory=list)
     static_audit: StaticAuditResult | None = None
     diagnostic: str | None = None
+    expected_reject: bool = False
     gigalean_url: str = ""
     gigalean_repo: str = ""
     gigalean_tier: str = ""

@@ -1177,6 +1177,7 @@ code {
 .claim-card--T3_STATIC { border-left: 3px solid var(--accent-amber); }
 .claim-card--T5_GIGALEAN { border-left: 3px solid var(--accent-sky); }
 .claim-card--UNVERIFIED { border-left: 3px solid var(--text-muted); }
+.claim-card--BLOCKED_EXPECTED { border-left: 3px solid var(--accent-amber); }
 .claim-card--WITHDRAWN {
   border: 1px dashed var(--accent-red-border);
   border-left: 3px solid var(--accent-red);

@@ -1555,6 +1555,7 @@ async def stream_sandbox_turn(
                         claim = claim.model_copy(
                             update={
                                 "trust_level": TrustLevel.UNVERIFIED,
+                                "expected_reject": True,
                                 "attempts": 1,
                                 "elapsed_ms": elapsed_ms,
                                 "diagnostic": f"[{outcome.stage}] {(outcome.error or 'rejected')[:600]}",
@@ -1569,8 +1570,8 @@ async def stream_sandbox_turn(
                                 "turn_id": turn_id,
                                 "step_id": step_id,
                                 "label": st.title,
-                                "detail": f"Blocked at {outcome.stage} (expected)",
-                                "status": "warn",
+                                "detail": f"Blocked by kernel at {outcome.stage} (expected trap)",
+                                "status": "done",
                                 "elapsed_ms": round((time.perf_counter() - cstart) * 1000.0, 1),
                             },
                         )
@@ -1787,7 +1788,10 @@ async def stream_sandbox_turn(
 
         def _format_row(c: ClaimRecord) -> str:
             deps = ", ".join(f"`{d}`" for d in c.direct_deps) if c.direct_deps else "none"
-            if c.trust_level == TrustLevel.UNVERIFIED and c.diagnostic:
+            if c.expected_reject:
+                stage = c.diagnostic.split("]", 1)[0].lstrip("[") if (c.diagnostic and c.diagnostic.startswith("[")) else "elab"
+                status_label = f"Blocked by Kernel (Expected · {stage})"
+            elif c.trust_level == TrustLevel.UNVERIFIED and c.diagnostic:
                 stage = c.diagnostic.split("]", 1)[0].lstrip("[") if c.diagnostic.startswith("[") else "elab"
                 status_label = f"Blocked ({stage})"
             else:

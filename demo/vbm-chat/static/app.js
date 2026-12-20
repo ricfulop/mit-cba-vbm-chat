@@ -2093,12 +2093,15 @@ function renderClaims(turn) {
 
 function buildClaimCard(turn, claim) {
   const trust = claim.trust_level || "UNVERIFIED";
-  const meta = trustMeta(trust);
+  const isExpectedReject = Boolean(claim.expected_reject && trust === "UNVERIFIED");
+  const meta = isExpectedReject
+    ? { label: "Blocked by Kernel (Expected)", badgeClass: "badge--amber" }
+    : trustMeta(trust);
   const cardKey = `${turn.turnId}:${claim.claim_id}`;
   const isExpanded = expandedClaims.has(cardKey);
 
   const card = document.createElement("div");
-  card.className = `claim-card claim-card--${trust}`;
+  card.className = `claim-card claim-card--${isExpectedReject ? "BLOCKED_EXPECTED" : trust}`;
   card.dataset.claimId = claim.claim_id || claim.const_name || "";
 
   const subParts = [];
@@ -2122,6 +2125,7 @@ function buildClaimCard(turn, claim) {
     .join("");
 
   const canVerify =
+    !isExpectedReject &&
     (trust === "T5_GIGALEAN" || trust === "T3_STATIC" || trust === "UNVERIFIED") &&
     Boolean(
       (claim.lean_code && claim.lean_code.trim()) ||
