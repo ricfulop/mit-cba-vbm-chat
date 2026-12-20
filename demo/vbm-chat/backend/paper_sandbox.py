@@ -40,6 +40,7 @@ from .store_manager import SessionStoreManager, extract_statement
 
 Event = tuple[str, dict[str, Any]]
 _DONE = object()
+_GL_GRACE_TIMEOUT_S = 2.0
 
 _MODEL_DISPLAY = {
     ModelId.NEON: "Gemini 4 Neon",
@@ -1637,16 +1638,16 @@ async def stream_sandbox_turn(
 
     queue: asyncio.Queue[Any] = asyncio.Queue()
     gl_done = asyncio.Event()
-    gl_state: dict[str, Any] = {"hits": [], "papers": []}
+    gl_state: dict[str, Any] = {"hits": [], "papers": [], "started": time.perf_counter()}
 
     async def _emit(name: str, data: dict[str, Any]) -> None:
         await queue.put((name, data))
 
-    async def _guard(coro: Any) -> None:
+    async def _guard(name: str, coro: Any) -> None:
         try:
             await coro
         finally:
-            await queue.put(_DONE)
+            await queue.put((_DONE, name))
 
     async def _run_left() -> None:
         if req.skip_left:
@@ -1722,6 +1723,7 @@ async def stream_sandbox_turn(
 
     async def _run_gigalean() -> None:
         gl_started = time.perf_counter()
+        gl_state["started"] = gl_started
         await _emit(
             "right.step",
             {
@@ -1751,6 +1753,7 @@ async def stream_sandbox_turn(
         except TimeoutError:
             gl_err = "timed out (>6s)"
         except asyncio.CancelledError:
+            gl_done.set()
             return
         except GigaLeanBridgeError as exc:
             gl_err = str(exc)[:160]
@@ -2237,40 +2240,65 @@ async def stream_sandbox_turn(
             },
         )
 
-    left_task = asyncio.create_task(_guard(_run_left()))
-    right_task = asyncio.create_task(_guard(_run_right()))
-    gl_task = asyncio.create_task(_guard(_run_gigalean()))
+    left_task = asyncio.create_task(_guard("left", _run_left()))
+    right_task = asyncio.create_task(_guard("right", _run_right()))
+    gl_task = asyncio.create_task(_guard("gigalean", _run_gigalean()))
     wait_for_gl = spec.id == "frontier-2026"
-    finished = 0
-    done_target = 3 if wait_for_gl else 2
-    core_tasks = {left_task, right_task}
-    gl_grace_started = False
+    done_tasks: set[str] = set()
+    gl_grace_deadline: float | None = None
+    gl_step_open = False
     try:
-        while finished < done_target:
-            if not wait_for_gl and not gl_grace_started and all(t.done() for t in core_tasks):
-                if gl_task.done():
+        while True:
+            core_done = "left" in done_tasks and "right" in done_tasks
+            if core_done and "gigalean" in done_tasks:
+                break
+            timeout: float | None = None
+            if core_done and not wait_for_gl:
+                if gl_grace_deadline is None:
+                    gl_grace_deadline = time.monotonic() + _GL_GRACE_TIMEOUT_S
+                remaining = gl_grace_deadline - time.monotonic()
+                if remaining <= 0:
                     break
-                gl_grace_started = True
-                try:
-                    item = await asyncio.wait_for(queue.get(), timeout=0.5)
-                except TimeoutError:
-                    break
-            else:
-                item = await queue.get()
-            if item is _DONE:
-                if wait_for_gl:
-                    finished += 1
-                elif gl_grace_started:
-                    break
-                else:
-                    finished = sum(1 for t in core_tasks if t.done())
+                timeout = remaining
+            try:
+                item = (
+                    await asyncio.wait_for(queue.get(), timeout=timeout)
+                    if timeout is not None
+                    else await queue.get()
+                )
+            except TimeoutError:
+                break
+            if isinstance(item, tuple) and len(item) == 2 and item[0] is _DONE:
+                done_tasks.add(item[1])
                 continue
+            ev_name, ev_data = item
+            if ev_name == "right.step" and isinstance(ev_data, dict) and ev_data.get("step_id") == "gigalean":
+                gl_step_open = ev_data.get("status") == "running"
             yield item
-        # Drain any already-queued events from completed GigaLean task
+        # Drain any already-queued events from completed tasks
         while not queue.empty():
             item = queue.get_nowait()
-            if item is not _DONE:
-                yield item
+            if isinstance(item, tuple) and len(item) == 2 and item[0] is _DONE:
+                done_tasks.add(item[1])
+                continue
+            ev_name, ev_data = item
+            if ev_name == "right.step" and isinstance(ev_data, dict) and ev_data.get("step_id") == "gigalean":
+                gl_step_open = ev_data.get("status") == "running"
+            yield item
+        if gl_step_open:
+            if not gl_task.done():
+                gl_task.cancel()
+            yield (
+                "right.step",
+                {
+                    "turn_id": turn_id,
+                    "step_id": "gigalean",
+                    "label": "Querying live GigaLean index",
+                    "detail": "skipped (index still responding)",
+                    "status": "warn",
+                    "elapsed_ms": round((time.perf_counter() - float(gl_state["started"])) * 1000.0, 1),
+                },
+            )
         yield ("turn.done", {"turn_id": turn_id, "session_id": req.session_id})
     finally:
         for task in (left_task, right_task, gl_task):

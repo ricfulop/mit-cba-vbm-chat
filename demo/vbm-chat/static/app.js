@@ -1909,6 +1909,22 @@ function scheduleProseRender(turnId, side) {
   pendingRenderFrames.set(key, rafId);
 }
 
+function finalizeRunningSteps(turn, fallbackStatus = "warn", fallbackDetail = "skipped") {
+  const steps = turn?.right?.steps;
+  if (!Array.isArray(steps) || !steps.length) return false;
+  let changed = false;
+  for (const s of steps) {
+    if (s && s.status === "running") {
+      s.status = fallbackStatus;
+      if (!s.detail || s.step_id === "gigalean") {
+        s.detail = fallbackDetail;
+      }
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 function renderSteps(turn) {
   const refs = turnEls.get(turn.turnId);
   if (!refs) return;
@@ -3132,11 +3148,19 @@ function makeStreamEventHandler(turn, turnElsMap, { isRemote = false } = {}) {
       }
 
       case "turn.done": {
+        if (finalizeRunningSteps(turn, "warn", "skipped (timed out)")) {
+          renderSteps(turn);
+        }
+        saveSessionTurns(state.sessionId, state.turns, state.totals);
+        if (!isRemote) scheduleChatPersist();
         break;
       }
 
       case "error": {
         const msg = data?.message || "Unexpected stream error";
+        if (finalizeRunningSteps(turn, "error", "interrupted")) {
+          renderSteps(turn);
+        }
         if (!turn.left.done) {
           refs.leftError.textContent = msg;
           refs.leftError.classList.remove("hidden");
@@ -3368,9 +3392,15 @@ async function runSandboxScenario(scenario, recipientModel = "neon") {
   } catch (err) {
     const refs = turnEls.get(turn.turnId);
     if (err.name === "AbortError") {
+      if (finalizeRunningSteps(turn, "warn", "stopped")) {
+        renderSteps(turn);
+      }
       showToast("Sandbox run stopped", "warn");
     } else {
       const msg = err.message || "Sandbox failed";
+      if (finalizeRunningSteps(turn, "error", "interrupted")) {
+        renderSteps(turn);
+      }
       if (refs) {
         refs.rightError.textContent = msg;
         refs.rightError.classList.remove("hidden");
@@ -4115,6 +4145,9 @@ function renderRestoredTurns(turns, totals) {
 
     if (turn.right?.modelName && refs.rightModelBadge) {
       refs.rightModelBadge.textContent = `${turn.right.modelName} · ${turn.verifyMode || "verify"}`;
+    }
+    if (turn.right?.done || turn.right?.text || turn.right?.error) {
+      finalizeRunningSteps(turn, "warn", "completed");
     }
     renderSteps(turn);
     renderGigaLeanEvidence(turn);

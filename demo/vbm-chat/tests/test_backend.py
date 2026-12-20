@@ -1883,3 +1883,59 @@ def test_withdraw_and_restore_cascade_endpoint(env):
     # Restoring an already active block returns 404
     rr_none = c.post(f"/api/sessions/{sid}/restore", json={"const_name": "Stored.WithdrawDemo_PremiseL"})
     assert rr_none.status_code == 404
+
+
+def test_sandbox_gigalean_step_never_hangs_running(tmp_path, monkeypatch):
+    import backend.paper_sandbox as ps
+
+    class SlowGigaLean(FakeGigaLean):
+        def __init__(self, delay_s: float) -> None:
+            super().__init__()
+            self.delay_s = delay_s
+
+        async def search(self, query: str, *, mode: str = "hybrid", verified_only: bool = False, limit: int = 8):
+            await asyncio.sleep(self.delay_s)
+            return await super().search(query, mode=mode, verified_only=verified_only, limit=limit)
+
+    # Case 1: GigaLean finishes after left+right, within the grace window -> emits hits and closes step as "done"
+    monkeypatch.setattr(ps, "_GL_GRACE_TIMEOUT_S", 1.0)
+    app_ok = create_app(make_settings(tmp_path / "ok"), FakeVerifier(), SlowGigaLean(0.15), FakeLlm())
+    with TestClient(app_ok) as c:
+        resp = c.post(
+            "/api/sandbox/run",
+            json={
+                "session_id": "gl-grace-ok",
+                "scenario_id": "withdrawal-diamond",
+                "recipient_model": "neon",
+                "skip_left": True,
+            },
+        )
+        assert resp.status_code == 200
+        ev = parse_sse(resp.text)
+        gl_steps = [d for n, d in ev if n == "right.step" and d.get("step_id") == "gigalean"]
+        assert len(gl_steps) == 2
+        assert gl_steps[0]["status"] == "running"
+        assert gl_steps[-1]["status"] == "done"
+        assert any(n == "right.gigalean" and d.get("hits") for n, d in ev)
+        assert names(ev)[-1] == "turn.done"
+
+    # Case 2: GigaLean exceeds grace window -> cancels cleanly and closes step as "warn" before turn.done
+    monkeypatch.setattr(ps, "_GL_GRACE_TIMEOUT_S", 0.08)
+    app_slow = create_app(make_settings(tmp_path / "slow"), FakeVerifier(), SlowGigaLean(2.0), FakeLlm())
+    with TestClient(app_slow) as c:
+        resp = c.post(
+            "/api/sandbox/run",
+            json={
+                "session_id": "gl-grace-timeout",
+                "scenario_id": "withdrawal-diamond",
+                "recipient_model": "neon",
+                "skip_left": True,
+            },
+        )
+        assert resp.status_code == 200
+        ev = parse_sse(resp.text)
+        gl_steps = [d for n, d in ev if n == "right.step" and d.get("step_id") == "gigalean"]
+        assert len(gl_steps) == 2
+        assert gl_steps[0]["status"] == "running"
+        assert gl_steps[-1]["status"] == "warn"
+        assert names(ev)[-1] == "turn.done"
