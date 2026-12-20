@@ -181,13 +181,14 @@ def test_health_stream_complete_and_error(running_bridge):
     assert err_body["ok"] is False and "boom" in err_body["error"]
 
 
-def test_loopback_tls_mode(tmp_path: Path):
+def test_loopback_tls_mode(tmp_path: Path, monkeypatch):
     import shutil
     import ssl
 
     if not shutil.which("openssl"):
         pytest.skip("openssl not installed")
 
+    monkeypatch.setattr(bridge.Path, "home", lambda: tmp_path)
     server = bridge.create_server(
         "127.0.0.1",
         0,
@@ -195,8 +196,8 @@ def test_loopback_tls_mode(tmp_path: Path):
         token="vbm_bridge_tls_tok_999",
         clis={"neon": "/bin/echo", "fable": None, "astra": None},
         tls=True,
-        cert_dir=tmp_path / "certs",
     )
+    assert (tmp_path / ".local" / "share" / "vbm-bridge" / "loopback.crt").is_file()
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
