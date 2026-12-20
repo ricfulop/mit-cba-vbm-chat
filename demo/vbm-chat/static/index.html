@@ -17,7 +17,7 @@
   <script defer src="/static/vendor/katex/contrib/copy-tex.min.js"></script>
 
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230b0d10'/%3E%3Cpath d='M4 6l8 13 8-13' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M8.5 6L12 11.5 15.5 6' fill='none' stroke='%2310b981' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=20261219i">
+  <link rel="stylesheet" href="/static/styles.css?v=20261219n">
 </head>
 <body>
   <div class="app-shell">
@@ -1085,24 +1085,18 @@
       <div class="modal-body">
         <div class="bridge-option-card">
           <div class="label-between">
-            <h3 class="settings-heading">Option 1 — 1-Command CLI Subscription Bridge (Zero Dependencies)</h3>
+            <h3 class="settings-heading">Option 1 — 1-Command CLI Subscription Bridge (Zero Setup)</h3>
             <span class="badge badge--emerald">Recommended</span>
           </div>
-          <p class="settings-note">Runs strictly on loopback (<code>127.0.0.1</code>) using Python 3 stdlib. Routes model calls through your own logged-in CLI subscription while Lean 4.36 + Mathlib 4 and GigaLean stay hosted here. Your pairing token stays only in browser <code>sessionStorage</code>.<br><strong>Safari note:</strong> Safari blocks <code>https://</code> → <code>http://127.0.0.1</code>. Launch with <code>--tls</code> (above), approve the one-time macOS Login Keychain trust prompt so Safari accepts cross-origin HTTPS to <code>127.0.0.1</code>, and connect with <code>https://127.0.0.1:8787</code> (or open this page in Chrome/Firefox with plain HTTP loopback).</p>
+          <p class="settings-note">Paste this single command in your Terminal to connect your logged-in <code>agy</code>, <code>claude</code>, or <code>codex</code> CLI automatically — works in Safari, Chrome, and Firefox with zero certificates, no Keychain prompts, and no token copy-pasting.</p>
           <div class="bridge-cmd-row">
-            <code id="bridge-modal-cmd-code" class="bridge-cmd-code mono">curl -fsSL https://vbm.gigalean.org/api/local-bridge/install.sh | bash</code>
-            <button id="bridge-modal-copy-cmd-btn" class="ghost-btn btn-sm" type="button">Copy</button>
-            <a id="bridge-modal-download-link" class="ghost-btn btn-sm" href="/api/local-bridge/script" download="vbm_local_bridge.py">Download .py</a>
+            <code id="bridge-modal-cmd-code" class="bridge-cmd-code mono">Generating one-time pairing command…</code>
+            <button id="bridge-modal-copy-cmd-btn" class="primary-btn btn-sm" type="button">Copy</button>
+            <button id="bridge-modal-refresh-code-btn" class="ghost-btn btn-sm" type="button" title="Generate a fresh pairing code">New Code</button>
           </div>
-          <div class="form-grid-2">
-            <div class="form-row">
-              <label class="field-label" for="bridge-modal-url">Bridge URL (loopback only)</label>
-              <input id="bridge-modal-url" class="text-input mono" type="text" autocomplete="off" placeholder="http://127.0.0.1:8787">
-            </div>
-            <div class="form-row">
-              <label class="field-label" for="bridge-modal-token">Pairing Token</label>
-              <input id="bridge-modal-token" class="text-input mono" type="password" autocomplete="off" placeholder="vbm_bridge_...">
-            </div>
+          <div id="bridge-pair-banner" class="bridge-pair-banner">
+            <span id="bridge-pair-dot" class="status-dot status-dot--amber"></span>
+            <span id="bridge-pair-hint">Waiting for you to run the command in Terminal — connects automatically in ~1s.</span>
           </div>
           <div class="bridge-actions-row">
             <label class="checkbox-control">
@@ -1111,9 +1105,27 @@
             </label>
             <div class="bridge-status-group">
               <span id="bridge-modal-status" class="mini-status">Disconnected</span>
-              <button id="bridge-modal-test-btn" class="primary-btn btn-sm" type="button">Connect &amp; Test</button>
+              <button id="bridge-modal-disconnect-btn" class="ghost-btn btn-sm hidden" type="button">Disconnect</button>
             </div>
           </div>
+          <details class="bridge-advanced">
+            <summary>Advanced: manual loopback mode (<code>127.0.0.1:8787</code>)</summary>
+            <p class="settings-note">Prefer direct browser-to-localhost traffic without the HTTPS relay? Run <code>vbm_local_bridge.py</code> without <code>--pair</code> (<a id="bridge-modal-download-link" href="/api/local-bridge/script" download="vbm_local_bridge.py">Download .py</a>) and enter your loopback URL and token below.</p>
+            <div class="form-grid-2">
+              <div class="form-row">
+                <label class="field-label" for="bridge-modal-url">Bridge URL (loopback only)</label>
+                <input id="bridge-modal-url" class="text-input mono" type="text" autocomplete="off" placeholder="http://127.0.0.1:8787">
+              </div>
+              <div class="form-row">
+                <label class="field-label" for="bridge-modal-token">Pairing Token</label>
+                <input id="bridge-modal-token" class="text-input mono" type="password" autocomplete="off" placeholder="vbm_bridge_...">
+              </div>
+            </div>
+            <div class="bridge-actions-row">
+              <span></span>
+              <button id="bridge-modal-test-btn" class="ghost-btn btn-sm" type="button">Connect &amp; Test Loopback</button>
+            </div>
+          </details>
         </div>
 
         <div class="bridge-option-card">
@@ -1348,6 +1360,6 @@ cd demo/vbm-chat &amp;&amp; VBM_CHAT_ALLOW_LOCAL_CLI=1 VBM_CHAT_LEAN_WORKERS=4 u
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=20261219m"></script>
+  <script type="module" src="/static/app.js?v=20261219n"></script>
 </body>
 </html>

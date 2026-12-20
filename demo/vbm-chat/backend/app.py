@@ -17,12 +17,13 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.responses import PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from vbm_v8.protocol import LEAN_COMMIT
 
 from . import DEMO_ROOT
+from .bridge_relay import BridgeRelayError, BridgeRelayHub, JOB_TIMEOUT_S
 from .collab import CollabHub, PeerConnection, color_for_handle
 from .config import Settings
 from .gigalean import GigaLeanBridge, GigaLeanBridgeError, GigaLeanOffline
@@ -249,6 +250,7 @@ def create_app(
     job_store = JobStore(settings.data_dir / "autoresearch_jobs.db")
     workspace_store = WorkspaceStore(settings.data_dir / "workspace.db")
     collab_hub = CollabHub()
+    bridge_relay = BridgeRelayHub()
     orchestrator = ChatOrchestrator(settings, verifier, gigalean, llm, stores, lean_state=lean_state)
     autopilot = AutopilotEngine(settings, verifier, gigalean, llm, stores, lean_state=lean_state)
     job_runner = JobRunner(autopilot, job_store)
@@ -474,7 +476,7 @@ def create_app(
             '  echo "No CLI tools (agy, claude, codex) found in PATH yet — install & log in to use subscription models."',
             'fi',
             "",
-            'exec python3 "${DEST}" --allow-origin "${ORIGIN}" "$@"',
+            'exec python3 "${DEST}" --server "${ORIGIN}" --allow-origin "${ORIGIN}" "$@"',
             "",
         ])
         return PlainTextResponse(
@@ -483,6 +485,209 @@ def create_app(
             headers={
                 "Content-Disposition": 'attachment; filename="install-vbm-bridge.sh"',
                 "Cache-Control": "public, max-age=300",
+            },
+        )
+
+    def _raise_relay(exc: BridgeRelayError) -> None:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+    @app.post("/api/local-bridge/pair")
+    async def local_bridge_pair_create(request: Request) -> dict[str, Any]:
+        _rate_limit(request)
+        return bridge_relay.create_pairing()
+
+    @app.get("/api/local-bridge/pair/{pair_id}/status")
+    async def local_bridge_pair_status(pair_id: str, request: Request) -> dict[str, Any]:
+        token = request.headers.get("x-vbm-bridge-token") or ""
+        try:
+            return bridge_relay.get_pair_status(pair_id, token)
+        except BridgeRelayError as exc:
+            _raise_relay(exc)
+
+    @app.post("/api/local-bridge/pair/{pair_id}/disconnect")
+    async def local_bridge_pair_disconnect(pair_id: str, request: Request) -> dict[str, Any]:
+        token = request.headers.get("x-vbm-bridge-token") or ""
+        try:
+            bridge_relay.disconnect_browser(pair_id, token)
+        except BridgeRelayError as exc:
+            _raise_relay(exc)
+        return {"ok": True}
+
+    @app.post("/api/local-bridge/relay/claim")
+    async def local_bridge_relay_claim(request: Request) -> dict[str, Any]:
+        _rate_limit(request)
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="JSON body must be an object")
+        try:
+            return bridge_relay.claim_pairing(
+                str(body.get("pair_code") or ""),
+                version=str(body.get("version") or "1"),
+                models=body.get("models") if isinstance(body.get("models"), dict) else None,
+            )
+        except BridgeRelayError as exc:
+            _raise_relay(exc)
+
+    @app.get("/api/local-bridge/relay/{pair_id}/next")
+    async def local_bridge_relay_next(
+        pair_id: str,
+        request: Request,
+        timeout: float = Query(default=25.0, ge=1.0, le=30.0),
+    ) -> Any:
+        worker_token = request.headers.get("x-vbm-worker-token") or ""
+        try:
+            job = await bridge_relay.poll_next_job(pair_id, worker_token, timeout_s=timeout)
+        except BridgeRelayError as exc:
+            _raise_relay(exc)
+        if job is None:
+            return Response(status_code=204)
+        return job
+
+    @app.post("/api/local-bridge/relay/{pair_id}/jobs/{job_id}/event")
+    async def local_bridge_relay_job_event(pair_id: str, job_id: str, request: Request) -> dict[str, Any]:
+        worker_token = request.headers.get("x-vbm-worker-token") or ""
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="JSON body must be an object")
+        try:
+            active = bridge_relay.push_job_event(pair_id, worker_token, job_id, body)
+        except BridgeRelayError as exc:
+            _raise_relay(exc)
+        return {"ok": True, "active": active}
+
+    @app.post("/api/local-bridge/relay/{pair_id}/disconnect")
+    async def local_bridge_relay_disconnect(pair_id: str, request: Request) -> dict[str, Any]:
+        worker_token = request.headers.get("x-vbm-worker-token") or ""
+        try:
+            bridge_relay.disconnect_worker(pair_id, worker_token)
+        except BridgeRelayError as exc:
+            _raise_relay(exc)
+        return {"ok": True}
+
+    @app.get("/api/local-bridge/relay/{pair_id}/health")
+    async def local_bridge_relay_health(pair_id: str, request: Request) -> dict[str, Any]:
+        token = request.headers.get("x-vbm-bridge-token") or ""
+        try:
+            return bridge_relay.get_health(pair_id, token)
+        except BridgeRelayError as exc:
+            _raise_relay(exc)
+
+    @app.post("/api/local-bridge/relay/{pair_id}/v1/complete")
+    async def local_bridge_relay_complete(pair_id: str, request: Request) -> dict[str, Any]:
+        token = request.headers.get("x-vbm-bridge-token") or ""
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="JSON body must be an object")
+        try:
+            sess, job = bridge_relay.enqueue_job(pair_id, token, kind="complete", payload=body)
+        except BridgeRelayError as exc:
+            _raise_relay(exc)
+
+        deadline = time.monotonic() + JOB_TIMEOUT_S
+        chunks: list[str] = []
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    bridge_relay.cancel_job(sess, job)
+                    raise HTTPException(status_code=504, detail="Local CLI bridge timed out")
+                try:
+                    ev = await asyncio.wait_for(job.events.get(), timeout=min(remaining, 5.0))
+                except asyncio.TimeoutError:
+                    if not sess.is_worker_alive():
+                        bridge_relay.cancel_job(sess, job)
+                        raise HTTPException(status_code=503, detail="Local CLI bridge disconnected")
+                    continue
+                ev_type = ev.get("event")
+                if ev_type == "delta" and ev.get("delta"):
+                    chunks.append(str(ev["delta"]))
+                elif ev_type == "done":
+                    return {
+                        "ok": True,
+                        "text": str(ev.get("text") if ev.get("text") is not None else "".join(chunks)),
+                        "input_tokens": int(ev.get("input_tokens") or 0),
+                        "output_tokens": int(ev.get("output_tokens") or 0),
+                        "model_name": str(ev.get("model_name") or body.get("model") or ""),
+                        "elapsed_ms": int(ev.get("elapsed_ms") or 0),
+                    }
+                elif ev_type == "error":
+                    raise HTTPException(status_code=502, detail=str(ev.get("message") or "Local CLI error"))
+        finally:
+            bridge_relay.finish_job(sess, job.job_id)
+
+    @app.post("/api/local-bridge/relay/{pair_id}/v1/stream")
+    async def local_bridge_relay_stream(pair_id: str, request: Request) -> StreamingResponse:
+        token = request.headers.get("x-vbm-bridge-token") or ""
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="JSON body must be an object")
+        try:
+            sess, job = bridge_relay.enqueue_job(pair_id, token, kind="stream", payload=body)
+        except BridgeRelayError as exc:
+            _raise_relay(exc)
+
+        async def _gen() -> AsyncIterator[str]:
+            deadline = time.monotonic() + JOB_TIMEOUT_S
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        bridge_relay.cancel_job(sess, job)
+                        return
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        bridge_relay.cancel_job(sess, job)
+                        yield _sse("error", {"message": "Local CLI bridge timed out"})
+                        return
+                    try:
+                        ev = await asyncio.wait_for(job.events.get(), timeout=min(remaining, 15.0))
+                    except asyncio.TimeoutError:
+                        if not sess.is_worker_alive():
+                            bridge_relay.cancel_job(sess, job)
+                            yield _sse("error", {"message": "Local CLI bridge disconnected"})
+                            return
+                        yield ": keepalive\n\n"
+                        continue
+                    ev_type = str(ev.get("event") or "")
+                    if ev_type == "delta":
+                        delta = str(ev.get("delta") or "")
+                        if delta:
+                            yield _sse("delta", {"delta": delta})
+                    elif ev_type == "done":
+                        yield _sse(
+                            "done",
+                            {
+                                "text": str(ev.get("text") or ""),
+                                "input_tokens": int(ev.get("input_tokens") or 0),
+                                "output_tokens": int(ev.get("output_tokens") or 0),
+                                "model_name": str(ev.get("model_name") or body.get("model") or ""),
+                                "elapsed_ms": int(ev.get("elapsed_ms") or 0),
+                            },
+                        )
+                        return
+                    elif ev_type == "error":
+                        yield _sse("error", {"message": str(ev.get("message") or "Local CLI error")})
+                        return
+            finally:
+                bridge_relay.finish_job(sess, job.job_id)
+
+        return StreamingResponse(
+            _gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
             },
         )
 

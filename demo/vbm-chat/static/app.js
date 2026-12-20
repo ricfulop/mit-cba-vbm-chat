@@ -59,10 +59,14 @@ import {
 } from "./render.js?v=20261219h";
 import {
   checkBridgeHealth,
+  createBridgePairing,
+  disconnectBridgeRelay,
+  extractRelayPairId,
   normalizeBridgeUrl,
+  pollBridgePairing,
   runLocalBridgeChatTurn,
   streamSandboxLeftViaBridge,
-} from "./local_bridge.js?v=20261219m";
+} from "./local_bridge.js?v=20261219n";
 import {
   flushChatPersist,
   getActiveProject,
@@ -422,6 +426,11 @@ const dom = {
   bridgeModalCloseBtn: $("bridge-modal-close-btn"),
   bridgeModalCmdCode: $("bridge-modal-cmd-code"),
   bridgeModalCopyCmdBtn: $("bridge-modal-copy-cmd-btn"),
+  bridgeModalRefreshCodeBtn: $("bridge-modal-refresh-code-btn"),
+  bridgeModalDisconnectBtn: $("bridge-modal-disconnect-btn"),
+  bridgePairBanner: $("bridge-pair-banner"),
+  bridgePairDot: $("bridge-pair-dot"),
+  bridgePairHint: $("bridge-pair-hint"),
   bridgeModalUrl: $("bridge-modal-url"),
   bridgeModalToken: $("bridge-modal-token"),
   bridgeModalEnabled: $("bridge-modal-enabled"),
@@ -980,21 +989,209 @@ function openExplorerDrawer(initialQuery = "") {
   dom.explorerQuery.focus();
 }
 
-function isSafariOnHttps() {
-  const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
-  const isSafari = /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS/i.test(ua);
-  return isSafari && window.location.protocol === "https:";
-}
+let bridgePairing = {
+  pairId: "",
+  pairCode: "",
+  browserToken: "",
+  expiresAt: 0,
+  pollTimer: null,
+  inFlight: null,
+};
 
 function defaultBridgeUrl() {
-  return isSafariOnHttps() ? "https://127.0.0.1:8787" : "http://127.0.0.1:8787";
+  return "http://127.0.0.1:8787";
 }
 
 function bridgeCommandText() {
   const origin = window.location.origin;
-  return isSafariOnHttps()
-    ? `curl -fsSL ${origin}/api/local-bridge/install.sh | bash -s -- --tls`
-    : `curl -fsSL ${origin}/api/local-bridge/install.sh | bash`;
+  if (bridgePairing.pairCode) {
+    return `curl -fsSL ${origin}/api/local-bridge/install.sh | bash -s -- --pair ${bridgePairing.pairCode}`;
+  }
+  return `curl -fsSL ${origin}/api/local-bridge/install.sh | bash`;
+}
+
+function stopBridgePairingPoll() {
+  if (bridgePairing.pollTimer) {
+    clearTimeout(bridgePairing.pollTimer);
+    bridgePairing.pollTimer = null;
+  }
+}
+
+function updateBridgePairBanner() {
+  const banner = dom.bridgePairBanner;
+  const dot = dom.bridgePairDot;
+  const hint = dom.bridgePairHint;
+  const discBtn = dom.bridgeModalDisconnectBtn;
+  if (discBtn) {
+    discBtn.classList.toggle("hidden", !state.localBridge.connected);
+  }
+  if (!banner || !dot || !hint) return;
+  if (state.localBridge.connected) {
+    const ready = Object.entries(state.localBridge.models || {})
+      .filter(([, meta]) => meta?.ready)
+      .map(([id]) => MODEL_LABELS[id] || id);
+    banner.classList.add("is-connected");
+    dot.className = "status-dot status-dot--emerald";
+    hint.textContent = ready.length
+      ? `Paired automatically (${ready.join(", ")}) — you can close this window and start chatting.`
+      : "Bridge connected, but no CLI tools (agy, claude, codex) were found in PATH.";
+    return;
+  }
+  banner.classList.remove("is-connected");
+  if (bridgePairing.pairCode && Date.now() < bridgePairing.expiresAt) {
+    dot.className = "status-dot status-dot--amber";
+    hint.textContent = `Waiting for pairing code ${bridgePairing.pairCode} — run the command in Terminal to connect automatically.`;
+  } else {
+    dot.className = "status-dot status-dot--muted";
+    hint.textContent = "Click New Code to generate a one-time pairing command.";
+  }
+}
+
+function scheduleBridgePairingPoll() {
+  stopBridgePairingPoll();
+  if (!bridgePairing.pairId || !bridgePairing.browserToken || state.localBridge.connected) {
+    return;
+  }
+  if (Date.now() >= bridgePairing.expiresAt) {
+    bridgePairing.pairCode = "";
+    updateBridgePairBanner();
+    return;
+  }
+  const modalOpen = dom.bridgeModal && !dom.bridgeModal.classList.contains("hidden");
+  const delayMs = modalOpen ? 1500 : 2500;
+  bridgePairing.pollTimer = setTimeout(async () => {
+    bridgePairing.pollTimer = null;
+    if (!bridgePairing.pairId || state.localBridge.connected) return;
+    try {
+      const st = await pollBridgePairing({
+        pairId: bridgePairing.pairId,
+        token: bridgePairing.browserToken,
+      });
+      if (st?.connected) {
+        const relayUrl = `${window.location.origin}/api/local-bridge/relay/${bridgePairing.pairId}`;
+        const token = bridgePairing.browserToken;
+        state.localBridge = {
+          ...state.localBridge,
+          url: relayUrl,
+          token,
+          enabled: true,
+          connected: true,
+          models: st.models || {},
+          error: "",
+        };
+        bridgePairing = {
+          pairId: "",
+          pairCode: "",
+          browserToken: "",
+          expiresAt: 0,
+          pollTimer: null,
+          inFlight: null,
+        };
+        if (dom.bridgeModalEnabled) dom.bridgeModalEnabled.checked = true;
+        if (dom.settingBridgeEnabled) dom.settingBridgeEnabled.checked = true;
+        if (dom.bridgeModalUrl) dom.bridgeModalUrl.value = relayUrl;
+        if (dom.bridgeModalToken) dom.bridgeModalToken.value = token;
+        if (dom.settingBridgeUrl) dom.settingBridgeUrl.value = relayUrl;
+        if (dom.settingBridgeToken) dom.settingBridgeToken.value = token;
+        saveLocalBridge(state.localBridge);
+        updateModelDots();
+        renderBridgeStatus();
+        renderHealthSnapshotInSettings();
+        const ready = Object.entries(state.localBridge.models || {})
+          .filter(([, meta]) => meta?.ready)
+          .map(([id]) => MODEL_LABELS[id] || id);
+        showToast(
+          ready.length ? `Local CLI bridge paired (${ready.join(", ")})` : "Local CLI bridge paired",
+          "success"
+        );
+        return;
+      }
+      if (st?.claimed && !st?.connected) {
+        // Claimed earlier and already disconnected
+        bridgePairing.pairCode = "";
+        updateBridgePairBanner();
+        return;
+      }
+    } catch {
+      // Transient network hiccup or expired pairing; retry until expiresAt
+    }
+    scheduleBridgePairingPoll();
+  }, delayMs);
+}
+
+async function ensureBridgePairing({ forceNew = false } = {}) {
+  const validExisting =
+    !forceNew &&
+    bridgePairing.pairId &&
+    bridgePairing.pairCode &&
+    Date.now() + 30_000 < bridgePairing.expiresAt;
+  if (validExisting) {
+    if (dom.bridgeModalCmdCode) dom.bridgeModalCmdCode.textContent = bridgeCommandText();
+    if (dom.bridgeCmdCode) dom.bridgeCmdCode.textContent = bridgeCommandText();
+    updateBridgePairBanner();
+    scheduleBridgePairingPoll();
+    return bridgePairing.pairCode;
+  }
+  if (bridgePairing.inFlight && !forceNew) {
+    return bridgePairing.inFlight;
+  }
+  stopBridgePairingPoll();
+  if (dom.bridgeModalCmdCode) dom.bridgeModalCmdCode.textContent = "Generating one-time pairing command…";
+  const req = (async () => {
+    try {
+      const data = await createBridgePairing();
+      bridgePairing.pairId = data.pair_id;
+      bridgePairing.pairCode = data.pair_code;
+      bridgePairing.browserToken = data.browser_token;
+      bridgePairing.expiresAt = Date.now() + Number(data.expires_in_s || 600) * 1000;
+      if (dom.bridgeModalCmdCode) dom.bridgeModalCmdCode.textContent = bridgeCommandText();
+      if (dom.bridgeCmdCode) dom.bridgeCmdCode.textContent = bridgeCommandText();
+      updateBridgePairBanner();
+      scheduleBridgePairingPoll();
+      return data.pair_code;
+    } catch (err) {
+      if (dom.bridgeModalCmdCode) dom.bridgeModalCmdCode.textContent = bridgeCommandText();
+      if (dom.bridgePairHint) {
+        dom.bridgePairHint.textContent = err?.message || "Could not create pairing code — try New Code or manual loopback below.";
+      }
+      return "";
+    } finally {
+      bridgePairing.inFlight = null;
+    }
+  })();
+  bridgePairing.inFlight = req;
+  return req;
+}
+
+async function disconnectLocalBridge() {
+  stopBridgePairingPoll();
+  const relayId = extractRelayPairId(state.localBridge.url);
+  if (relayId && state.localBridge.token) {
+    await disconnectBridgeRelay({ pairId: relayId, token: state.localBridge.token });
+  }
+  state.localBridge = {
+    ...state.localBridge,
+    url: defaultBridgeUrl(),
+    token: "",
+    enabled: false,
+    connected: false,
+    models: {},
+    error: "",
+  };
+  saveLocalBridge(state.localBridge);
+  if (dom.bridgeModalEnabled) dom.bridgeModalEnabled.checked = false;
+  if (dom.settingBridgeEnabled) dom.settingBridgeEnabled.checked = false;
+  if (dom.bridgeModalUrl) dom.bridgeModalUrl.value = defaultBridgeUrl();
+  if (dom.bridgeModalToken) dom.bridgeModalToken.value = "";
+  if (dom.settingBridgeUrl) dom.settingBridgeUrl.value = defaultBridgeUrl();
+  if (dom.settingBridgeToken) dom.settingBridgeToken.value = "";
+  updateModelDots();
+  renderBridgeStatus();
+  renderHealthSnapshotInSettings();
+  showToast("Disconnected local CLI bridge", "info");
+  if (dom.bridgeModal && !dom.bridgeModal.classList.contains("hidden")) {
+    await ensureBridgePairing({ forceNew: true });
+  }
 }
 
 function bridgeLocalComputeText() {
@@ -1007,17 +1204,18 @@ function bridgeLocalComputeText() {
 
 function openBridgeModal() {
   closeAllOverlays();
-  if (dom.bridgeModalCmdCode) dom.bridgeModalCmdCode.textContent = bridgeCommandText();
-  const displayUrl =
-    isSafariOnHttps() && !state.localBridge.connected && state.localBridge.url === "http://127.0.0.1:8787"
-      ? "https://127.0.0.1:8787"
-      : state.localBridge.url || defaultBridgeUrl();
-  if (dom.bridgeModalUrl) dom.bridgeModalUrl.value = displayUrl;
+  if (dom.bridgeModalUrl) dom.bridgeModalUrl.value = state.localBridge.url || defaultBridgeUrl();
   if (dom.bridgeModalToken) dom.bridgeModalToken.value = state.localBridge.token;
   if (dom.bridgeModalEnabled) dom.bridgeModalEnabled.checked = state.localBridge.enabled;
   renderBridgeStatus();
   dom.backdrop.classList.remove("hidden");
   dom.bridgeModal?.classList.remove("hidden");
+  if (!state.localBridge.connected) {
+    ensureBridgePairing({ forceNew: false });
+  } else {
+    if (dom.bridgeModalCmdCode) dom.bridgeModalCmdCode.textContent = bridgeCommandText();
+    updateBridgePairBanner();
+  }
 }
 
 function isBridgeReadyForModel(modelId) {
@@ -1074,6 +1272,7 @@ function renderBridgeStatus() {
         ? "status-dot status-dot--amber"
         : "status-dot status-dot--muted";
   }
+  updateBridgePairBanner();
 }
 
 async function testBridgeConnection({ silent = false, source = "settings" } = {}) {
@@ -3336,11 +3535,25 @@ function bindEvents() {
   });
   dom.bridgeModalCopyCmdBtn?.addEventListener("click", async () => {
     try {
+      if (!state.localBridge.connected && !bridgePairing.pairCode) {
+        await ensureBridgePairing({ forceNew: false });
+      }
       await navigator.clipboard.writeText(bridgeCommandText());
-      showToast("Copied 1-command bridge installer", "success");
+      showToast("Copied 1-command bridge installer — paste in Terminal to auto-pair", "success");
     } catch {
       showToast("Copy failed — select the command text manually", "warn");
     }
+  });
+  dom.bridgeModalRefreshCodeBtn?.addEventListener("click", async () => {
+    if (state.localBridge.connected) {
+      await disconnectLocalBridge();
+    } else {
+      await ensureBridgePairing({ forceNew: true });
+      showToast("Generated a fresh pairing code", "info");
+    }
+  });
+  dom.bridgeModalDisconnectBtn?.addEventListener("click", () => {
+    disconnectLocalBridge();
   });
   dom.bridgeModalCopyLocalBtn?.addEventListener("click", async () => {
     try {

@@ -29,6 +29,8 @@ import sys
 import threading
 import time
 from typing import Any
+import urllib.error
+import urllib.request
 
 VERSION = "1"
 ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -666,8 +668,259 @@ def create_server(
     return srv
 
 
+def _build_client_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    try:
+        if not ctx.get_ca_certs() and Path("/etc/ssl/cert.pem").is_file():
+            ctx.load_verify_locations(cafile="/etc/ssl/cert.pem")
+    except OSError:
+        pass
+    return ctx
+
+
+def _relay_http(
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    body: dict[str, Any] | None = None,
+    timeout: float = 35.0,
+    ssl_ctx: ssl.SSLContext | None = None,
+) -> tuple[int, bytes]:
+    hdrs = {"User-Agent": f"VBM-Local-Bridge/{VERSION}", "Accept": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    data = None
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        hdrs["Content-Type"] = "application/json; charset=utf-8"
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
+
+
+def _models_payload(clis: dict[str, str | None]) -> dict[str, dict[str, Any]]:
+    return {
+        mid: {
+            "ready": bool(clis.get(mid)),
+            "model": meta["model"],
+            "label": meta["label"],
+        }
+        for mid, meta in DEFAULT_MODELS.items()
+    }
+
+
+def _execute_relay_job(
+    server_origin: str,
+    pair_id: str,
+    worker_token: str,
+    job: dict[str, Any],
+    *,
+    clis: dict[str, str | None],
+    timeout_s: float,
+    ssl_ctx: ssl.SSLContext,
+) -> None:
+    job_id = str(job.get("job_id") or "")
+    event_url = f"{server_origin}/api/local-bridge/relay/{pair_id}/jobs/{job_id}/event"
+    auth_hdr = {"X-VBM-Worker-Token": worker_token}
+
+    def _post_event(payload: dict[str, Any]) -> bool:
+        try:
+            status, raw = _relay_http("POST", event_url, headers=auth_hdr, body=payload, timeout=15.0, ssl_ctx=ssl_ctx)
+            if status >= 400:
+                return False
+            if raw:
+                data = json.loads(raw.decode("utf-8", errors="replace"))
+                return bool(data.get("active", True))
+            return True
+        except Exception:
+            return False
+
+    try:
+        model = str(job.get("model") or "").strip().lower()
+        if model not in DEFAULT_MODELS:
+            raise ValueError(f"Unsupported model {model!r}; expected one of neon, fable, astra")
+        exe = clis.get(model)
+        if not exe:
+            raise ValueError(f"CLI for {model!r} ({DEFAULT_MODELS[model]['exe']}) is not installed on this machine")
+        override = job.get("model_override")
+        model_name = DEFAULT_MODELS[model]["model"]
+        if override is not None and str(override).strip():
+            cand = str(override).strip()
+            if not MODEL_OVERRIDE_RE.fullmatch(cand):
+                raise ValueError("Invalid model_override identifier")
+            model_name = cand
+        system_prompt = str(job.get("system_prompt") or "")
+        msgs = _norm_messages(job.get("messages"))
+        if not msgs:
+            raise ValueError("messages must contain at least one non-empty message")
+
+        kind = str(job.get("kind") or "stream")
+        buf: list[str] = []
+        last_flush = [time.monotonic()]
+        cancelled = [False]
+
+        def _flush(force: bool = False) -> None:
+            if not buf or cancelled[0]:
+                return
+            now = time.monotonic()
+            joined = "".join(buf)
+            if not force and len(joined) < 256 and (now - last_flush[0]) < 0.06:
+                return
+            buf.clear()
+            last_flush[0] = now
+            if not _post_event({"event": "delta", "delta": joined}):
+                cancelled[0] = True
+
+        def _on_delta(delta: str) -> None:
+            if kind != "stream" or cancelled[0]:
+                return
+            buf.append(delta)
+            _flush(force=False)
+
+        result = _run_cli(
+            model,
+            exe,
+            model_name,
+            system_prompt,
+            msgs,
+            on_delta=_on_delta,
+            timeout_s=timeout_s,
+        )
+        _flush(force=True)
+        if not cancelled[0]:
+            _post_event({"event": "done", **result})
+    except Exception as exc:
+        _post_event({"event": "error", "message": str(exc)[:300]})
+
+
+def run_relay_worker(
+    server_url: str,
+    pair_code: str,
+    *,
+    clis: dict[str, str | None] | None = None,
+    timeout_s: float = CLI_TIMEOUT_S,
+    poll_timeout_s: float = 25.0,
+    stop_event: threading.Event | None = None,
+    quiet: bool = False,
+) -> int:
+    origin = normalize_origin(server_url)
+    if not origin.startswith(("https://", "http://")):
+        print(f"error: invalid --server URL {server_url!r}", file=sys.stderr)
+        return 2
+    detected = detect_clis() if clis is None else clis
+    ssl_ctx = _build_client_ssl_context()
+    claim_url = f"{origin}/api/local-bridge/relay/claim"
+    try:
+        status, raw = _relay_http(
+            "POST",
+            claim_url,
+            body={"pair_code": pair_code.strip(), "version": VERSION, "models": _models_payload(detected)},
+            timeout=15.0,
+            ssl_ctx=ssl_ctx,
+        )
+    except Exception as exc:
+        print(f"error: could not reach {origin}: {exc}", file=sys.stderr)
+        return 1
+    if status != 200:
+        detail = raw.decode("utf-8", errors="replace")[:300]
+        try:
+            parsed = json.loads(detail)
+            detail = str(parsed.get("detail") or parsed.get("error") or detail)
+        except Exception:
+            pass
+        print(f"error: pairing failed (HTTP {status}): {detail}", file=sys.stderr)
+        return 1
+
+    claimed = json.loads(raw.decode("utf-8"))
+    pair_id = str(claimed["pair_id"])
+    worker_token = str(claimed["worker_token"])
+    ready_models = [f"{mid} ({DEFAULT_MODELS[mid]['exe']})" for mid, exe in detected.items() if exe]
+    if not quiet:
+        print("VBM Local CLI Bridge connected!")
+        print(f"  Server:        {origin}")
+        print(f"  Detected CLIs: {', '.join(ready_models) if ready_models else '(none found in PATH)'}")
+        print("  Status:        Paired automatically — return to your browser (no token or certificate needed).")
+        print("Press Ctrl+C to stop.")
+
+    next_url = f"{origin}/api/local-bridge/relay/{pair_id}/next?timeout={int(max(1, min(30, poll_timeout_s)))}"
+    auth_hdr = {"X-VBM-Worker-Token": worker_token}
+    backoff = 1.0
+    try:
+        while stop_event is None or not stop_event.is_set():
+            try:
+                status, raw = _relay_http(
+                    "GET",
+                    next_url,
+                    headers=auth_hdr,
+                    timeout=poll_timeout_s + 10.0,
+                    ssl_ctx=ssl_ctx,
+                )
+            except KeyboardInterrupt:
+                raise
+            except Exception as exc:
+                if stop_event is not None and stop_event.is_set():
+                    break
+                if not quiet:
+                    print(f"  Bridge poll hiccup ({exc}); retrying in {int(backoff)}s...", file=sys.stderr)
+                time.sleep(backoff)
+                backoff = min(backoff * 2.0, 10.0)
+                continue
+
+            backoff = 1.0
+            if status == 204:
+                continue
+            if status in (401, 404, 410):
+                if not quiet:
+                    print("\nBrowser ended the Local Bridge session.")
+                return 0
+            if status != 200:
+                time.sleep(2.0)
+                continue
+            try:
+                job = json.loads(raw.decode("utf-8"))
+            except Exception:
+                continue
+            t = threading.Thread(
+                target=_execute_relay_job,
+                args=(origin, pair_id, worker_token, job),
+                kwargs={"clis": detected, "timeout_s": timeout_s, "ssl_ctx": ssl_ctx},
+                daemon=True,
+            )
+            t.start()
+    except KeyboardInterrupt:
+        if not quiet:
+            print("\nStopping VBM Local CLI Bridge.")
+    finally:
+        try:
+            _relay_http(
+                "POST",
+                f"{origin}/api/local-bridge/relay/{pair_id}/disconnect",
+                headers=auth_hdr,
+                body={},
+                timeout=3.0,
+                ssl_ctx=ssl_ctx,
+            )
+        except Exception:
+            pass
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Opt-in local CLI subscription bridge for VBM v8 x GigaLean Chat")
+    parser.add_argument(
+        "--pair",
+        default="",
+        help="One-time pairing code from the Local Bridge modal (outbound HTTPS relay; works in all browsers including Safari).",
+    )
+    parser.add_argument(
+        "--server",
+        default=os.environ.get("VBM_BRIDGE_SERVER", "https://vbm.gigalean.org"),
+        help="VBM Chat server URL for --pair relay mode (default: https://vbm.gigalean.org).",
+    )
     parser.add_argument("--host", default="127.0.0.1", help="Loopback bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8787, help="Port to bind (default: 8787)")
     parser.add_argument(
@@ -684,9 +937,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--tls",
         action="store_true",
-        help="Serve loopback HTTPS using a local self-signed cert (needed for Safari from https:// sites).",
+        help="Serve loopback HTTPS using a local self-signed cert (needed for Safari in loopback mode).",
     )
     args = parser.parse_args(argv)
+
+    if (args.pair or "").strip():
+        return run_relay_worker(args.server, args.pair)
 
     try:
         safe_host = validate_host(args.host)

@@ -4478,3 +4478,40 @@ code {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.bridge-pair-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-top: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.bridge-pair-banner.is-connected {
+  border-color: var(--accent-emerald-border);
+  background: var(--accent-emerald-bg);
+  color: var(--accent-emerald);
+}
+
+.bridge-advanced {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.bridge-advanced summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-secondary);
+  user-select: none;
+  margin-bottom: 8px;
+}
+
+.bridge-advanced summary:hover {
+  color: var(--text-primary);
+}

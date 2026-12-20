@@ -39,6 +39,22 @@ const RIGHT_SYSTEM_PROMPT = [
   "Never claim a proof is verified unless its label says T0. Finish with a short Verification section.",
 ].join("\n");
 
+export function extractRelayPairId(raw) {
+  const txt = (raw || "").trim();
+  if (!txt) return "";
+  try {
+    const parsed = new URL(txt);
+    const match = parsed.pathname.match(/^\/api\/local-bridge\/relay\/([A-Za-z0-9_-]+)\/?$/);
+    if (!match) return "";
+    if (typeof window !== "undefined" && window.location?.origin && parsed.origin !== window.location.origin) {
+      return "";
+    }
+    return match[1];
+  } catch {
+    return "";
+  }
+}
+
 export function normalizeBridgeUrl(raw) {
   const txt = (raw || "").trim();
   if (!txt) {
@@ -51,13 +67,17 @@ export function normalizeBridgeUrl(raw) {
     throw new Error("Bridge URL is not a valid URL");
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("Bridge URL must use http:// or https:// on loopback (127.0.0.1 or localhost)");
-  }
-  if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
-    throw new Error(`Refusing non-loopback bridge host "${parsed.hostname}". Only 127.0.0.1, localhost, or [::1] are allowed.`);
+    throw new Error("Bridge URL must use http:// or https://");
   }
   if (parsed.username || parsed.password) {
     throw new Error("Bridge URL must not include embedded credentials");
+  }
+  const relayId = extractRelayPairId(txt);
+  if (relayId) {
+    return `${parsed.origin}/api/local-bridge/relay/${relayId}`;
+  }
+  if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error(`Refusing non-loopback bridge host "${parsed.hostname}". Only 127.0.0.1, localhost, [::1], or same-origin relay are allowed.`);
   }
   return parsed.origin;
 }
@@ -73,10 +93,50 @@ async function readBridgeError(resp) {
   try {
     const data = await resp.json();
     if (data?.error) msg = String(data.error);
+    else if (data?.detail) msg = String(data.detail);
   } catch {
     // keep status message
   }
   return msg;
+}
+
+export async function createBridgePairing() {
+  const resp = await fetch("/api/local-bridge/pair", {
+    method: "POST",
+    headers: { Accept: "application/json" },
+  });
+  if (!resp.ok) {
+    throw new Error(await readBridgeError(resp));
+  }
+  const data = await resp.json();
+  if (!data?.ok || !data?.pair_id || !data?.pair_code || !data?.browser_token) {
+    throw new Error("Could not initialize bridge pairing");
+  }
+  return data;
+}
+
+export async function pollBridgePairing({ pairId, token, signal }) {
+  const resp = await fetch(`/api/local-bridge/pair/${encodeURIComponent(pairId)}/status`, {
+    method: "GET",
+    headers: bridgeHeaders(token, false),
+    signal,
+  });
+  if (!resp.ok) {
+    throw new Error(await readBridgeError(resp));
+  }
+  return await resp.json();
+}
+
+export async function disconnectBridgeRelay({ pairId, token }) {
+  if (!pairId || !token) return;
+  try {
+    await fetch(`/api/local-bridge/pair/${encodeURIComponent(pairId)}/disconnect`, {
+      method: "POST",
+      headers: bridgeHeaders(token, false),
+    });
+  } catch {
+    // best-effort disconnect
+  }
 }
 
 export async function checkBridgeHealth({ url, token, signal }) {
