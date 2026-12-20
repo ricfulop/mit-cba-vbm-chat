@@ -19,6 +19,7 @@ import uuid
 from .applied_verticals_a import APPLIED_EQ_BLOCKS_A, build_applied_verticals_a
 from .applied_verticals_b import APPLIED_EQ_BLOCKS_B, build_applied_verticals_b
 from .extra_sandboxes import build_extra_scenarios
+from .gnc_orbital_sandboxes import GNC_ORBITAL_EQ_BLOCKS, build_gnc_orbital_scenarios
 from .gigalean import GigaLeanBridgeError
 from .physics_sandboxes import build_physics_scenarios
 from .llm import LlmError, LlmUsage, ProviderNotConfiguredError
@@ -1216,6 +1217,7 @@ _CATEGORY_ORDER = {
     "energy": 9,
     "ai-safety": 10,
     "zk-finance-rf": 11,
+    "gnc-orbital": 12,
 }
 _SCENARIOS = tuple(
     sorted(
@@ -1225,6 +1227,7 @@ _SCENARIOS = tuple(
             *build_extra_scenarios(_StepSpec, _ScenarioSpec),
             *build_applied_verticals_a(_StepSpec, _ScenarioSpec),
             *build_applied_verticals_b(_StepSpec, _ScenarioSpec),
+            *build_gnc_orbital_scenarios(_StepSpec, _ScenarioSpec),
         ),
         key=lambda s: _CATEGORY_ORDER.get(s.category, 99),
     )
@@ -1440,6 +1443,7 @@ SANDBOX_EQ_BLOCKS: dict[str, str] = {
     ),
     **APPLIED_EQ_BLOCKS_A,
     **APPLIED_EQ_BLOCKS_B,
+    **GNC_ORBITAL_EQ_BLOCKS,
 }
 
 

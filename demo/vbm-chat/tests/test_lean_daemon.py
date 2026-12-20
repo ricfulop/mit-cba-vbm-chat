@@ -306,6 +306,13 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
         "ins-solvency-ratio",
         "rf-link-budget",
         "rf-spectrum-guard",
+        # 6 Guidance & Orbital Mechanics demos
+        "gnc-hohmann-transfer",
+        "gnc-zermelo-powered-descent",
+        "gnc-prop-nav-intercept",
+        "gnc-iss-rendezvous-koz",
+        "gnc-attitude-slew-cmg",
+        "gnc-orbital-conjunction",
     }
 
     # Verify every theorem and expected rejection across all 22 scenarios through the real Lean 4.36 daemon

@@ -1645,11 +1645,12 @@ const SANDBOX_CATEGORIES = [
   { id: "energy", label: "Energy & Grid" },
   { id: "ai-safety", label: "AI Safety" },
   { id: "zk-finance-rf", label: "ZK, Insurance & RF" },
+  { id: "gnc-orbital", label: "Guidance & Orbital" },
 ];
 
 function categoryBadgeClass(category) {
   if (category === "physics" || category === "zk-finance-rf") return "badge--violet";
-  if (category === "code" || category === "aerospace") return "badge--sky";
+  if (category === "code" || category === "aerospace" || category === "gnc-orbital") return "badge--sky";
   if (category === "blind-spots" || category === "energy") return "badge--amber";
   if (category === "scale" || category === "hardware") return "badge--cyan";
   if (category === "biomed" || category === "ai-safety") return "badge--red";

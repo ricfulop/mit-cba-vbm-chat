@@ -1354,6 +1354,13 @@ def test_paper_results_and_sandbox_endpoints(env):
         "ins-solvency-ratio",
         "rf-link-budget",
         "rf-spectrum-guard",
+        # 6 Guidance & Orbital Mechanics demos
+        "gnc-hohmann-transfer",
+        "gnc-zermelo-powered-descent",
+        "gnc-prop-nav-intercept",
+        "gnc-iss-rendezvous-koz",
+        "gnc-attitude-slew-cmg",
+        "gnc-orbital-conjunction",
     }
     assert all(
         s["category"]
@@ -1370,6 +1377,7 @@ def test_paper_results_and_sandbox_endpoints(env):
             "energy",
             "ai-safety",
             "zk-finance-rf",
+            "gnc-orbital",
         }
         for s in sc_list
     )
@@ -1793,9 +1801,9 @@ def test_sandbox_walkthroughs_equations_and_grounded_narration(env):
     from backend.prompts import RIGHT_SYSTEM_PROMPT, SANDBOX_NARRATION_SYSTEM_PROMPT
 
     scenarios = list_scenarios()
-    assert len(scenarios) == 73
-    applied_verticals = ["hardware", "aerospace", "biomed", "energy", "ai-safety", "zk-finance-rf"]
-    tail_cats = [sc.category for sc in scenarios[-36:]]
+    assert len(scenarios) == 79
+    applied_verticals = ["hardware", "aerospace", "biomed", "energy", "ai-safety", "zk-finance-rf", "gnc-orbital"]
+    tail_cats = [sc.category for sc in scenarios[-42:]]
     assert tail_cats == [c for c in applied_verticals for _ in range(6)]
     for sc in scenarios:
         assert sc.id in SANDBOX_EQ_BLOCKS
