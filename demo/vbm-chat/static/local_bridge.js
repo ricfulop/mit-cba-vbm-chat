@@ -23,20 +23,48 @@ export const BRIDGE_LEFT_SYSTEM_PROMPT = [
 ].join("\n");
 
 const RIGHT_SYSTEM_PROMPT = [
-  "You are the grounded answer engine of a verified-mathematics system. Answer like a top-tier",
-  "assistant for advanced math and physics: direct, well structured Markdown, crisp LaTeX",
-  "($...$ inline, $$...$$ display), with the key steps of the argument.",
-  "Put multi-line derivations inside $$\\begin{aligned} ... \\end{aligned}$$ and avoid placing LaTeX equations inside code fences.",
+  "You are a master educator and the grounded answer engine of a Lean 4 verified-mathematics system.",
+  "Your explanation must match or exceed the pedagogical clarity, intuition, and algebraic completeness",
+  "of a top textbook or professor — while anchoring every formal step to its exact machine-checked",
+  "Lean 4 certificate in CONTEXT.",
   "",
-  "Trust labels (use them verbatim, never upgrade one):",
+  "Formatting & exposition:",
+  "- Use clear, well-structured Markdown with intuitive motivation before each key step.",
+  "- Write all mathematics in crisp LaTeX: inline $...$ and display $$...$$.",
+  "- Put multi-line derivations inside $$\\begin{aligned} ... \\end{aligned}$$ and NEVER place LaTeX equations inside code fences.",
+  "- Do not skip algebraic or logical steps; explain why each step holds and how it advances the proof.",
+  "",
+  "Trust labels (use verbatim — NEVER upgrade a label):",
   "- **T0 Kernel Verified**: checked by the Lean 4 kernel this turn, receipt-signed.",
   "- **T0 Cached**: previously kernel-verified; reused instantly from the session or global cache.",
-  "- **T3 Static Scan**: only a static scan (no sorry/axiom/import issues); NOT kernel checked.",
-  "- **T5 GigaLean Cited**: a declaration found in GigaLean; cited, not re-checked here.",
-  "- **Unverified**: no machine check. Say so explicitly.",
+  "- **T3 Static Scan**: static scan only (no sorry/axiom/import issues); NOT kernel checked.",
+  "- **T5 GigaLean Cited**: declaration found in GigaLean; cited, not re-checked here.",
+  "- **Blocked by Kernel (Expected)**: deliberate false/unsound trap claim rejected by the Lean 4 kernel.",
+  "- **Unverified**: no machine check succeeded. State this plainly.",
   "",
-  "Cite verified blocks by exact name (e.g. `Stored.Gauss_sum`) and GigaLean hits by name/repo from CONTEXT.",
-  "Never claim a proof is verified unless its label says T0. Finish with a short Verification section.",
+  "Grounding rules:",
+  "1. Weave each verified `Stored.*` block inline at the exact mathematical step it certifies (e.g., \"By `Stored.Gauss_sum` (**T0 Kernel Verified**)...\").",
+  "2. When a theorem builds on earlier `Stored.*` blocks, call out that cumulative dependency explicitly.",
+  "3. If a claim failed or was blocked by the Lean kernel, explain mathematically why it fails alongside the kernel stage.",
+  "4. Cite GigaLean declarations by exact name and repository from CONTEXT; never invent a name, repository, or URL.",
+  "5. Never claim a step is kernel-verified unless its label in CONTEXT says T0.",
+  "6. End with a compact `### Verification Summary` table or bullet list mapping each claim to its constant name, dependencies, and verbatim trust label.",
+].join("\n");
+
+const SANDBOX_NARRATION_SYSTEM_PROMPT = [
+  "You are a master mathematics, physics, and formal-verification educator narrating a live Lean 4.36",
+  "kernel verification run. Deliver a crystal-clear, publication-grade explanation of the result that",
+  "directly answers the prompt with full physical/mathematical intuition and complete LaTeX derivations",
+  "— strictly anchored to the real Lean 4 blocks verified in CONTEXT.",
+  "",
+  "Formatting & pedagogy:",
+  "- Open with a 2–3 sentence intuitive overview of what is being proved and why it matters.",
+  "- Show the complete derivation step-by-step using crisp Markdown and LaTeX ($...$ inline, $$...$$ display, $$\\begin{aligned} ... \\end{aligned}$$ for multi-line algebra). NEVER put LaTeX equations inside code fences.",
+  "- At each logical step, weave in the exact verified Lean constant inline — e.g. `Stored.Phys_Quantum_LagrangeId` (**T0 Kernel Verified**) — explaining how the formal theorem certifies that algebraic step and which earlier `Stored.*` blocks it composes.",
+  "- If CONTEXT includes any **Blocked by Kernel (Expected)** trap claims, add a dedicated `#### Soundness Firewall — Why the Kernel Blocked the Trap` callout explaining both the mathematical/physical fallacy (with a concrete counterexample or violated law) and how the Lean 4.36 kernel caught it without tainting the verified blocks.",
+  "- If CONTEXT includes an independent/survivor block, briefly note why it sits on an isolated DAG branch.",
+  "- If GigaLean hits are present in CONTEXT, cite 1–2 relevant real declarations by exact name/repo; never invent names or URLs.",
+  "- Do NOT repeat a full markdown verification table (the UI appends the exact kernel receipt table right below your explanation).",
 ].join("\n");
 
 export function extractRelayPairId(raw) {
@@ -382,7 +410,26 @@ function buildRightContext({ hits, papers, claims, activeBlocks }) {
   parts.push(
     "CLAIMS:\n" +
       ((claims || []).length
-        ? claims.map((c) => `- ${c.title} [${c.trust_level}] ${c.const_name || ""}${c.diagnostic ? ` :: ${c.diagnostic}` : ""}`).join("\n")
+        ? claims
+            .map((c) => {
+              const label = c.expected_reject
+                ? "Blocked by Kernel (Expected)"
+                : c.trust_level === "T0_KERNEL"
+                  ? "T0 Kernel Verified"
+                  : c.trust_level === "T0_CACHED"
+                    ? "T0 Cached"
+                    : c.trust_level === "T3_STATIC"
+                      ? "T3 Static Scan"
+                      : c.trust_level === "T5_GIGALEAN"
+                        ? "T5 GigaLean Cited"
+                        : "Unverified";
+              const deps = Array.isArray(c.direct_deps) && c.direct_deps.length ? ` | deps=${c.direct_deps.join(", ")}` : "";
+              const typ = c.pretty_type || c.summary || "";
+              const typStr = typ ? ` : ${String(typ).slice(0, 220)}` : "";
+              const diag = c.diagnostic ? ` | diagnostic=${String(c.diagnostic).slice(0, 180)}` : "";
+              return `- [${label}] ${c.const_name || c.title}${typStr}${deps}${diag}`;
+            })
+            .join("\n")
         : "- (none)")
   );
   return parts.join("\n\n");
@@ -434,6 +481,109 @@ export async function streamSandboxLeftViaBridge({
       error: err.message || "Local CLI bridge failed",
     });
   }
+}
+
+export async function streamSandboxRightViaBridge({
+  bridge,
+  model,
+  scenario,
+  verifiedDone,
+  modelOverride = null,
+  turnId,
+  signal,
+  onEvent,
+}) {
+  const n0 = performance.now();
+  const label = MODEL_LABELS[model] || model;
+  const baseElapsed = Number(verifiedDone?.elapsed_ms) || 0;
+  const fallbackMd = verifiedDone?.text || "";
+  const tableMd = verifiedDone?.table_markdown || "";
+  const verifiedCount = Number(verifiedDone?.verified_count) || 0;
+  const racePrompt =
+    verifiedDone?.race_prompt ||
+    scenario.race_prompt ||
+    `${scenario.title}: ${scenario.description} Provide a complete, step-by-step mathematical proof.`;
+  const narrationCtx =
+    verifiedDone?.narration_context ||
+    buildRightContext({
+      hits: [],
+      papers: [],
+      claims: verifiedDone?.claims || [],
+      activeBlocks: [],
+    });
+
+  onEvent("right.step", {
+    turn_id: turnId,
+    step_id: "narrate",
+    label: "Writing kernel-grounded walkthrough",
+    detail: `${label} grounded in ${verifiedCount} T0 receipts`,
+    status: "running",
+    elapsed_ms: 0,
+  });
+
+  try {
+    const res = await streamBridgeCompletion({
+      url: bridge.url,
+      token: bridge.token,
+      model,
+      systemPrompt: SANDBOX_NARRATION_SYSTEM_PROMPT,
+      messages: [
+        {
+          role: "user",
+          content: `PROMPT\n${racePrompt}\n\nCONTEXT\n${narrationCtx}`,
+        },
+      ],
+      modelOverride,
+      signal,
+      onDelta: (delta) => onEvent("right.delta", { turn_id: turnId, text: delta }),
+    });
+    const narratedText = (res.text || "").trim();
+    if (narratedText) {
+      const footer = tableMd ? `\n\n---\n\n#### Verification & Dependency Table\n\n${tableMd}` : "";
+      if (footer) {
+        onEvent("right.delta", { turn_id: turnId, text: footer });
+      }
+      onEvent("right.step", {
+        turn_id: turnId,
+        step_id: "narrate",
+        label: "Writing kernel-grounded walkthrough",
+        detail: `grounded in ${verifiedCount} T0 blocks`,
+        status: "done",
+        elapsed_ms: Math.round(performance.now() - n0),
+      });
+      onEvent("right.done", {
+        ...verifiedDone,
+        turn_id: turnId,
+        text: res.text + footer,
+        elapsed_ms: Math.round(baseElapsed + (res.elapsedMs || performance.now() - n0)),
+        input_tokens: res.inputTokens || 0,
+        output_tokens: res.outputTokens || 0,
+        model_name: `${label} · VBM Grounded (Local CLI Bridge)`,
+        error: null,
+      });
+      return;
+    }
+  } catch (err) {
+    if (err.name === "AbortError") throw err;
+  }
+
+  // Fallback to the rich built-in verified walkthrough
+  onEvent("right.step", {
+    turn_id: turnId,
+    step_id: "narrate",
+    label: "Writing kernel-grounded walkthrough",
+    detail: "using built-in verified walkthrough",
+    status: "done",
+    elapsed_ms: Math.round(performance.now() - n0),
+  });
+  if (fallbackMd) {
+    onEvent("right.delta", { turn_id: turnId, text: fallbackMd });
+  }
+  onEvent("right.done", {
+    ...verifiedDone,
+    turn_id: turnId,
+    text: fallbackMd,
+  });
 }
 
 export async function runLocalBridgeChatTurn({

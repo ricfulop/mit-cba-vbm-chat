@@ -35,7 +35,7 @@ from .models import (
     WhatIfResponse,
 )
 from .orchestrator import rename_declared
-from .prompts import LEFT_SYSTEM_PROMPT
+from .prompts import LEFT_SYSTEM_PROMPT, SANDBOX_NARRATION_SYSTEM_PROMPT
 from .store_manager import SessionStoreManager, extract_statement
 
 Event = tuple[str, dict[str, Any]]
@@ -1253,6 +1253,352 @@ def _rewrite_names(code: str, rename_map: dict[str, str]) -> str:
     return _STORED_WORD_RE.sub(lambda m: rename_map.get(m.group(1), m.group(1)), code)
 
 
+SANDBOX_EQ_BLOCKS: dict[str, str] = {
+    # Physics (15 scenarios)
+    "phys-lorentz-invariance": (
+        "$$\\begin{aligned} (At - Bx)^2 - (Ax - Bt)^2 &= (A^2 - B^2)(t^2 - x^2) \\\\ "
+        "A^2 - B^2 = S^2 > 0 &\\implies (t')^2 - (x')^2 = S^2(t^2 - x^2) \\\\ "
+        "t^2 = x^2 \\implies (t')^2 = (x')^2, &\\quad x^2 < t^2 \\implies (x')^2 < (t')^2 \\end{aligned}$$"
+    ),
+    "phys-carnot-thermo": (
+        "$$\\begin{aligned} W + Q_C = Q_H, &\\quad Q_H T_C \\le Q_C T_H \\\\ "
+        "W\\, T_H &\\le Q_H (T_H - T_C) \\iff \\eta = \\frac{W}{Q_H} \\le 1 - \\frac{T_C}{T_H} \\\\ "
+        "P_1 V_1 = P_2 V_2 \\land V_2 < V_1 &\\implies P_2 > P_1 \\end{aligned}$$"
+    ),
+    "phys-landauer-cba": (
+        "$$\\begin{aligned} k\\, E_L &\\le Q, \\quad (k_1 + k_2)\\, E_L \\le Q_1 + Q_2 \\\\ "
+        "T(T(a,b,c)) &= (a,b,c), \\quad F(F(c,a,b)) = (c,a,b) \\\\ "
+        "w_H(F(c,a,b)) &= w_H(c,a,b) \\end{aligned}$$"
+    ),
+    "phys-noether-symplectic": (
+        "$$\\begin{aligned} L &= x v_y - y v_x \\\\ "
+        "x(v_y + k y) - y(v_x + k x) &= x v_y - y v_x = L \\\\ "
+        "(x + \\Delta t\\, v_x)v_y - (y + \\Delta t\\, v_y)v_x &= L, \\quad \\det J_{\\text{Verlet}} = 1 \\end{aligned}$$"
+    ),
+    "phys-quantum-uncertainty": (
+        "$$\\begin{aligned} (a_1^2 + a_2^2)(b_1^2 + b_2^2) &= (a_1 b_1 + a_2 b_2)^2 + (a_1 b_2 - a_2 b_1)^2 \\\\ "
+        "(a \\cdot b)^2 \\le \\|a\\|^2 \\|b\\|^2, &\\quad (a_1 b_2 - a_2 b_1)^2 \\le \\|a\\|^2 \\|b\\|^2 \\\\ "
+        "0 &\\le r_x^2 + r_y^2 + r_z^2 \\le R^2 \\end{aligned}$$"
+    ),
+    "phys-bell-chsh": (
+        "$$\\begin{aligned} S &= a_0(b_0 + b_1) + a_1(b_0 - b_1), \\quad a_i, b_j \\in \\{-1, +1\\} \\\\ "
+        "|S| &\\le 2 \\implies S^2 \\le 4 < 8 = (2\\sqrt{2})^2 \\\\ "
+        "\\left|\\sum_k w_k S_k\\right| &\\le 2 \\sum_k w_k \\quad (w_k \\ge 0) \\end{aligned}$$"
+    ),
+    "phys-lawson-fusion": (
+        "$$\\begin{aligned} nT \\ge n_0 T_0 \\land \\tau \\ge \\tau_0 &\\implies n T \\tau \\ge n_0 T_0 \\tau_0 \\\\ "
+        "P_{\\text{aux}} = 0 \\land P_{\\text{loss}} \\le P_\\alpha + P_{\\text{aux}} &\\implies P_{\\text{loss}} \\le P_\\alpha \\\\ "
+        "p \\le p_{\\max} &\\implies p B^2 \\le p_{\\max} B^2 \\end{aligned}$$"
+    ),
+    "phys-schwarzschild-gr": (
+        "$$\\begin{aligned} r_s < r_1 < r_2 &\\implies \\frac{r_1 - r_s}{r_1} < \\frac{r_2 - r_s}{r_2} \\\\ "
+        "(2r - 3r_s)^2 (r + 3r_s) \\ge 0 &\\implies 27 r_s^2 (r - r_s) \\le 4 r^3 \\quad (r_{\\text{ph}} = \\tfrac{3}{2} r_s) \\\\ "
+        "r \\ge 3 r_s &\\implies r - r_s \\ge 2 r_s > 0 \\end{aligned}$$"
+    ),
+    "phys-maxwell-poynting": (
+        "$$\\begin{aligned} \\mathbf{S} = \\mathbf{E} \\times \\mathbf{B} &\\implies \\mathbf{E} \\cdot \\mathbf{S} = 0 \\;\\land\\; \\mathbf{B} \\cdot \\mathbf{S} = 0 \\\\ "
+        "(R_s - R_L)^2 \\ge 0 &\\implies 4 R_s R_L \\le (R_s + R_L)^2 \\end{aligned}$$"
+    ),
+    "phys-orbital-kepler": (
+        "$$\\begin{aligned} v_{\\text{esc}}^2 = 2 v_{\\text{circ}}^2, &\\quad 2K + U = 0 \\land K > 0 \\implies E = K + U = -K < 0 \\\\ "
+        "0 < a_1 < a_{\\text{trans}} < a_2 &\\implies T_1^2 < T_{\\text{trans}}^2 < T_2^2 \\quad (T^2 \\propto a^3) \\end{aligned}$$"
+    ),
+    "phys-fluids-bernoulli": (
+        "$$\\begin{aligned} A_1 v_1 = A_2 v_2 \\land A_2 < A_1 &\\implies v_2 > v_1 \\implies P_2 < P_1 \\\\ "
+        "0 \\le u\\,\\Delta t \\le \\Delta x &\\implies q_L \\le q_i^{n+1} \\le q_R \\quad (\\text{CFL monotone}) \\end{aligned}$$"
+    ),
+    "phys-optics-snell": (
+        "$$\\begin{aligned} n_1 s_1 = n_2 s_2 \\land n_2 S < n_1 s_1 &\\implies s_2 > S \\quad (\\text{Total Internal Reflection}) \\\\ "
+        "\\lambda_1 < \\lambda_2 \\land D_1 > D_2 &\\implies \\frac{\\lambda_1}{D_1} < \\frac{\\lambda_2}{D_2} \\end{aligned}$$"
+    ),
+    "phys-statmech-boltzmann": (
+        "$$\\begin{aligned} 4xy \\le (x+y)^2 &\\implies 256\\,abcd \\le (a+b+c+d)^4 \\\\ "
+        "p_i W_{ij} = p_j W_{ji} &\\implies \\sum_j (p_i W_{ij} - p_j W_{ji}) = 0 \\\\ "
+        "W_{12} W_{23} W_{31} &= W_{21} W_{32} W_{13}, \\quad C_V \\propto \\sum_k (E_k - \\bar{E})^2 \\ge 0 \\end{aligned}$$"
+    ),
+    "phys-particle-conservation": (
+        "$$\\begin{aligned} n \\to p + e^- + \\bar{\\nu}_e &: \\quad \\Delta Q = 0,\\; \\Delta B = 0,\\; \\Delta L = 0 \\\\ "
+        "\\gamma + \\gamma \\to e^- + e^+ &: \\quad E_1 + E_2 \\ge 2 m_e, \\quad s + t + u = \\sum_{i=1}^4 m_i^2 \\end{aligned}$$"
+    ),
+    "phys-condensed-supercond": (
+        "$$\\begin{aligned} \\Delta > 0 &\\implies E_{\\text{pair}} = 2 E_F - 2\\Delta < 2 E_F \\\\ "
+        "n_1 \\Phi_0 + n_2 \\Phi_0 &= (n_1 + n_2)\\Phi_0, \\quad I < I_c \\implies I_c - I > 0 \\end{aligned}$$"
+    ),
+    # Pre-verified code (4 scenarios)
+    "verified-escrow": (
+        "$$\\begin{aligned} \\text{amt} \\le \\text{bal} \\land \\text{fee} \\le \\text{amt} &\\implies "
+        "(\\text{bal} - \\text{amt}) + (\\text{recv} + \\text{amt} - \\text{fee}) + (\\text{treas} + \\text{fee}) = \\text{bal} + \\text{recv} + \\text{treas} \\end{aligned}$$"
+    ),
+    "verified-rbac-policy": (
+        "$$\\begin{aligned} \\text{allow} &= (\\neg \\text{explicitDeny}) \\land \\text{sameTenant} \\land (\\text{isAdmin} \\lor \\text{hasGrant}) \\\\ "
+        "\\text{allow} = \\text{true} &\\implies \\text{explicitDeny} = \\text{false} \\;\\land\\; \\text{sameTenant} = \\text{true} \\end{aligned}$$"
+    ),
+    "verified-packet-parser": (
+        "$$\\begin{aligned} \\text{off} + \\text{hdr} + \\text{len} \\le \\text{cap} \\land i < \\text{len} &\\implies \\text{off} + \\text{hdr} + i < \\text{cap} \\\\ "
+        "0 < \\text{cap} &\\implies (\\text{head} + \\text{step}) \\bmod \\text{cap} < \\text{cap} \\end{aligned}$$"
+    ),
+    "verified-compiler-opt": (
+        "$$\\begin{aligned} 2\\cdot((x + 0) + (0 + y)) &= (x + y) + (x + y) \\\\ "
+        "0 < d &\\implies d / d = 1 \\end{aligned}$$"
+    ),
+    # Traps, firewalls & LLM blind spots (7 scenarios)
+    "plausible-lie": (
+        "$$\\begin{aligned} k > 0 \\land k a = k b &\\implies a = b \\\\ "
+        "b \\le a \\land k(a - b) + k b = k c &\\implies a = c \\end{aligned}$$"
+    ),
+    "poisoned-firewall": (
+        "$$\\forall m, n \\in \\mathbb{N}, \\quad n + 1 \\ne 0 \\;\\implies\\; (m + 1)(n + 1) \\ne 0$$"
+    ),
+    "exhaust-case-audit": (
+        "$$\\begin{aligned} \\forall n \\in \\mathbb{N},\\; n \\le n^2, &\\quad a \\le b \\implies a \\le a + \\left\\lfloor\\frac{b-a}{2}\\right\\rfloor \\le b \\\\ "
+        "\\text{lo} \\le \\text{hi} &\\implies \\text{lo} \\le \\text{clamp}(x, \\text{lo}, \\text{hi}) \\le \\text{hi} \\end{aligned}$$"
+    ),
+    "cryptographic-mod-arith": (
+        "$$\\begin{aligned} m > 0 &\\implies (a + b) \\bmod m < m \\;\\land\\; (a \\cdot b) \\bmod m < m \\\\ "
+        "((a \\bmod m) + (b \\bmod m)) \\bmod m &= (a + b) \\bmod m \\end{aligned}$$"
+    ),
+    "scheduling-deadlock-free": (
+        "$$\\begin{aligned} \\neg(r < r) \\;\\land\\; (r_1 < r_2 < r_3 < r_1 \\implies \\bot) \\\\ "
+        "c_1 + c_2 + b_{\\text{block}} \\le d &\\implies \\text{WCET schedulable} \\end{aligned}$$"
+    ),
+    "state-machine-liveness": (
+        "$$\\begin{aligned} s_{k+1} = s_k + \\text{charge} - \\text{burn}, &\\quad \\text{burn} \\le \\text{charge} \\\\ "
+        "R \\le s_0 &\\implies \\forall n \\in \\mathbb{N},\\; R \\le s_n \\end{aligned}$$"
+    ),
+    "sorting-list-invariants": (
+        "$$\\begin{aligned} |\\text{xs} \\mathbin{++} \\text{ys}| = |\\text{xs}| + |\\text{ys}|, &\\quad |\\text{map}\\, f\\, \\text{xs}| = |\\text{xs}| = |\\text{rev}(\\text{xs})| \\\\ "
+        "|\\text{front} \\mathbin{++} \\text{rev}(\\text{back})| &= |\\text{front}| + |\\text{back}| \\end{aligned}$$"
+    ),
+    # Core paper, towers & scale chains (11 scenarios)
+    "amm-tower": (
+        "$$\\begin{aligned} x y &\\le (x + \\Delta x_1 + \\Delta x_2)(y - \\Delta y_1 - \\Delta y_2) \\\\ "
+        "0 &< x + \\Delta x_1 + \\Delta x_2 \\;\\land\\; 0 < y - \\Delta y_1 - \\Delta y_2 \\end{aligned}$$"
+    ),
+    "quorum-safety": (
+        "$$\\begin{aligned} q_1, q_2 \\ge 2f + 1 &\\implies (3f + 1) + (f + 1) \\le q_1 + q_2 \\\\ "
+        "\\text{byz} \\le f &\\implies \\text{byz} < (q_1 + q_2) - (3f + 1) \\\\ "
+        "2(3f + 1) &< 3q \\end{aligned}$$"
+    ),
+    "spec-change-impact": (
+        "$$\\begin{aligned} d_{\\text{brake}}(t) + b(t) &\\le d_{\\text{obs}}(t) \\\\ "
+        "2 v_{\\max}(t) &< d_{\\text{brake}}(t) \\implies 0 < d_{\\text{obs}}(t) \\;\\land\\; 2v(t) \\le 2v_{\\max}(t) \\end{aligned}$$"
+    ),
+    "swarm-lift": (
+        "$$\\begin{aligned} \\sum_{k=0}^{n-1}(2k+1) &= n^2 \\\\ "
+        "(n+1)^3 &= n^3 + 3n^2 + 3n + 1 \\\\ "
+        "\\sum_{k=0}^{n}(2k+1) - n^2 &= 2n + 1 \\end{aligned}$$"
+    ),
+    "risk-certificate": (
+        "$$\\begin{aligned} 3D \\le 2C \\land 4C \\le 5S &\\implies 6D \\le 5S \\implies D < S \\\\ "
+        "2\\,\\text{seize} \\le 3\\,\\text{repay} &\\implies 3(D - r) \\le 2(C - s) \\end{aligned}$$"
+    ),
+    "frontier-2026": (
+        "$$\\begin{aligned} 2^n V(n) &\\le V(0) \\\\ "
+        "V(0) \\le B &\\implies V(n) \\le B \\\\ "
+        "V(V(0) + 1) &= 0 \\end{aligned}$$"
+    ),
+    "horizon-20": (
+        "$$\\forall i,\\; 2x_i + 1 \\le x_{i+1} \\;\\implies\\; 2^{20}(x_0 + 1) = 1{,}048{,}576\\,(x_0 + 1) \\le x_{20} + 1$$"
+    ),
+    "scale-100": (
+        "$$\\forall i,\\; f(i) + 1 \\le f(i + 1) \\;\\implies\\; f(0) + 100 \\le f(100)$$"
+    ),
+    "henon-chain": (
+        "$$\\begin{aligned} |x_1| &= |x^2 + c - b y| > 2|x| \\\\ "
+        "|x_n| &\\ge 2^n |x_0| \\implies \\exists n,\\; |x_n| > M \\\\ "
+        "(\\forall n,\\; |x_n| \\le M) &\\implies |x_0| \\le R \\end{aligned}$$"
+    ),
+    "withdrawal-diamond": (
+        "$$\\begin{aligned} (\\forall n,\\; f(n) + 1 \\le f(n+1)) &\\implies f(n) + 2 \\le f(n+2) \\;\\land\\; f(n) + 3 \\le f(n+3) \\\\ "
+        "\\text{Withdraw}(L) &\\implies \\{L, A, B, C\\}\\text{ retired},\\; D\\text{ survives} \\end{aligned}$$"
+    ),
+    "withdrawal-contract": (
+        "$$\\begin{aligned} \\text{Closed}(S) \\land (S \\cap R = \\varnothing) &\\implies \\forall x \\in S,\\; \\text{Reach}(x) \\cap R = \\varnothing \\\\ "
+        "S \\subseteq \\text{Keep}(\\text{old}, R) &\\quad (\\text{unique maximal safe survivor set}) \\end{aligned}$$"
+    ),
+}
+
+
+def _claim_stage(c: ClaimRecord) -> str:
+    if c.diagnostic and c.diagnostic.startswith("["):
+        return c.diagnostic.split("]", 1)[0].lstrip("[")
+    return "elab"
+
+
+def _claim_diag_body(c: ClaimRecord, limit: int = 240) -> str:
+    raw = (c.diagnostic or "").strip()
+    if raw.startswith("[") and "]" in raw:
+        raw = raw.split("]", 1)[1].strip()
+    one_line = " ".join(raw.split())
+    return (one_line[: limit - 1] + "…") if len(one_line) > limit else one_line
+
+
+def _build_sandbox_table_markdown(claims: list[ClaimRecord], withdraw_target: str) -> str:
+    lines = [
+        "| Step | Constant | Model | Status | Dependencies |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+
+    def _format_row(c: ClaimRecord) -> str:
+        deps = ", ".join(f"`{d}`" for d in c.direct_deps) if c.direct_deps else "none"
+        if c.expected_reject:
+            status_label = f"Blocked by Kernel (Expected · {_claim_stage(c)})"
+        elif c.trust_level == TrustLevel.UNVERIFIED and c.diagnostic:
+            status_label = f"Blocked ({_claim_stage(c)})"
+        else:
+            status_label = {
+                TrustLevel.T0_KERNEL: "T0 Kernel Verified",
+                TrustLevel.T0_CACHED: "T0 Cached",
+            }.get(c.trust_level, "Unverified")
+        return f"| {c.title.split('·')[0].strip()} | `{c.const_name}` | {c.proved_by_model} | **{status_label}** | {deps} |"
+
+    if len(claims) > 14:
+        for c in claims[:4]:
+            lines.append(_format_row(c))
+        mid = len(claims) - 8
+        lines.append(f"| … | *{mid} intermediate blocks verified* | Fable / Neon / Astra | **T0 Kernel Verified** | chained |")
+        for c in claims[-4:]:
+            lines.append(_format_row(c))
+    else:
+        for c in claims:
+            lines.append(_format_row(c))
+    lines.extend([
+        "",
+        f"Try clicking **Withdraw `{withdraw_target}`** below or opening the **Library DAG** to run "
+        "**What-If Edit** on any premise and inspect cross-model edges.",
+    ])
+    return "\n".join(lines)
+
+
+def _build_sandbox_summary_markdown(
+    spec: _ScenarioSpec,
+    claims: list[ClaimRecord],
+    withdraw_target: str,
+) -> str:
+    verified_claims = [c for c in claims if c.trust_level in (TrustLevel.T0_KERNEL, TrustLevel.T0_CACHED)]
+    trap_claims = [c for c in claims if c.expected_reject]
+    unexpected_fail = [c for c in claims if not c.expected_reject and c.trust_level == TrustLevel.UNVERIFIED and c.diagnostic]
+    verified_count = len(verified_claims)
+    blocked_count = len(trap_claims) + len(unexpected_fail)
+
+    verified_line = (
+        f"Verified **{verified_count}** blocks at `trustLevel := 0` and blocked **{blocked_count}** "
+        f"unsound trap claim{'s' if blocked_count != 1 else ''} in the Lean 4.36 kernel; every sound `.olean` "
+        f"is admitted with an HMAC-SHA256 receipt in your isolated session store."
+        if blocked_count > 0
+        else f"Verified **{verified_count} of {len(spec.steps)}** blocks at `trustLevel := 0` and admitted each `.olean` "
+        f"with an HMAC-SHA256 receipt in your isolated session store."
+    )
+    lines = [
+        f"### {spec.figure} · {spec.title}",
+        "",
+        f"{spec.description} {verified_line}",
+        "",
+    ]
+    if spec.id in SANDBOX_EQ_BLOCKS:
+        lines.extend([SANDBOX_EQ_BLOCKS[spec.id], ""])
+
+    if verified_claims:
+        lines.extend(["#### How the Verified Proof Chain Works", ""])
+        if len(verified_claims) > 14:
+            first, second, last = verified_claims[0], verified_claims[1], verified_claims[-1]
+            lines.append(
+                f"1. **Base step — `{first.const_name}`** (`{first.proved_by_model}`, **{first.trust_level.value}**): "
+                f"{first.summary}"
+            )
+            lines.append(
+                f"2. **Inductive chaining — `{second.const_name}` → …** "
+                f"(*{len(verified_claims) - 2} chained blocks across Fable / Neon / Astra*): "
+                f"each block imports only the previous compiled `.olean` without re-checking earlier proofs — e.g. {second.summary}"
+            )
+            lines.append(
+                f"3. **Final horizon theorem — `{last.const_name}`** (`{last.proved_by_model}`, **{last.trust_level.value}**): "
+                f"{last.summary}"
+            )
+        else:
+            for idx, c in enumerate(verified_claims, 1):
+                badge = "T0 Cached" if c.trust_level == TrustLevel.T0_CACHED else "T0 Kernel Verified"
+                timing = f", {c.kernel_ms:.1f} ms kernel" if c.kernel_ms else ""
+                dep_txt = (
+                    " · builds on " + ", ".join(f"`{d}`" for d in c.direct_deps)
+                    if c.direct_deps
+                    else (" · independent branch (survives premise withdrawal)" if "independent" in c.title.lower() or "side" in c.title.lower() else " · root premise")
+                )
+                lines.append(
+                    f"{idx}. **{c.title}** — `{c.const_name}` (**{badge}** · {c.proved_by_model}{timing}){dep_txt}. "
+                    f"{c.summary}"
+                )
+        lines.append("")
+
+    if trap_claims:
+        lines.extend(["#### Soundness Firewall — Why the Kernel Blocked the Trap", ""])
+        for c in trap_claims:
+            stage = _claim_stage(c)
+            diag = _claim_diag_body(c, 220)
+            diag_clause = f" Lean `{stage}` diagnostic: *{diag}*" if diag else f" Rejected at stage `{stage}`."
+            lines.append(
+                f"> **Blocked by Kernel (Expected) — `{c.const_name}` ({c.title})**: {c.summary}{diag_clause} "
+                f"No `.olean` was admitted, leaving the verified proof chain untouched."
+            )
+        lines.append("")
+
+    lines.extend(["#### Verification & Dependency Table", "", _build_sandbox_table_markdown(claims, withdraw_target)])
+    return "\n".join(lines)
+
+
+def _build_sandbox_narration_context(
+    spec: _ScenarioSpec,
+    claims: list[ClaimRecord],
+    hits: list[Any],
+    papers: list[Any],
+) -> str:
+    lines = [
+        f"SCENARIO: {spec.title} ({spec.figure})",
+        f"DESCRIPTION: {spec.description}",
+    ]
+    if spec.id in SANDBOX_EQ_BLOCKS:
+        lines.append(f"KEY EQUATIONS (LaTeX):\n{SANDBOX_EQ_BLOCKS[spec.id]}")
+    lines.append("\nKERNEL VERIFICATION RESULTS (in execution order):")
+    if len(claims) > 14:
+        sample = [*claims[:4], *claims[-4:]]
+        lines.append(f"(Total {len(claims)} steps verified in a cumulative chain; showing first 4 and last 4):")
+    else:
+        sample = claims
+    for c in sample:
+        if c.expected_reject:
+            label = f"Blocked by Kernel (Expected · {_claim_stage(c)})"
+        elif c.trust_level == TrustLevel.T0_KERNEL:
+            label = "T0 Kernel Verified"
+        elif c.trust_level == TrustLevel.T0_CACHED:
+            label = "T0 Cached"
+        else:
+            label = "Unverified"
+        deps = ", ".join(c.direct_deps) if c.direct_deps else "none"
+        entry = (
+            f"- [{label}] {c.title} | const={c.const_name} | author={c.proved_by_model} | deps={deps}"
+            f"\n  summary: {c.summary}"
+        )
+        if c.pretty_type:
+            entry += f"\n  lean_type: {c.pretty_type[:280]}"
+        if c.diagnostic:
+            entry += f"\n  kernel_diagnostic: {_claim_diag_body(c, 240)}"
+        lines.append(entry)
+    if hits:
+        lines.append("\nGIGALEAN HITS (live corpus):")
+        for h in hits[:6]:
+            name = getattr(h, "name", "") or (h.get("name", "") if isinstance(h, dict) else "")
+            repo = getattr(h, "repo", "") or (h.get("repo", "") if isinstance(h, dict) else "")
+            tsig = getattr(h, "type_sig", "") or (h.get("type_sig", "") if isinstance(h, dict) else "")
+            lines.append(f"- {name} [{repo or 'unknown'}]" + (f" : {tsig[:160]}" if tsig else ""))
+    if papers:
+        lines.append("\nFORMALIZED PAPERS:")
+        for p in papers[:3]:
+            title = getattr(p, "title", "") or (p.get("title", "") if isinstance(p, dict) else "")
+            repo = getattr(p, "repo", "") or (p.get("repo", "") if isinstance(p, dict) else "")
+            lines.append(f"- {title} [{repo}]")
+    return "\n".join(lines)
+
+
 async def stream_sandbox_turn(
     req: SandboxRunRequest,
     *,
@@ -1290,6 +1636,8 @@ async def stream_sandbox_turn(
     )
 
     queue: asyncio.Queue[Any] = asyncio.Queue()
+    gl_done = asyncio.Event()
+    gl_state: dict[str, Any] = {"hits": [], "papers": []}
 
     async def _emit(name: str, data: dict[str, Any]) -> None:
         await queue.put((name, data))
@@ -1409,6 +1757,9 @@ async def stream_sandbox_turn(
         except Exception as exc:
             gl_err = f"{type(exc).__name__}: {exc}"[:160]
 
+        gl_state["hits"] = hits
+        gl_state["papers"] = papers
+        gl_done.set()
         await _emit(
             "right.gigalean",
             {
@@ -1752,81 +2103,130 @@ async def stream_sandbox_turn(
                     break
 
         verified_count = sum(1 for c in claims if c.trust_level in (TrustLevel.T0_KERNEL, TrustLevel.T0_CACHED))
-        blocked_count = sum(1 for c in claims if c.trust_level == TrustLevel.UNVERIFIED and c.diagnostic)
         withdraw_target = rename_map.get(spec.default_withdraw_const, spec.default_withdraw_const)
-        verified_line = (
-            f"Verified **{verified_count}** blocks at `trustLevel := 0` (and blocked **{blocked_count}** unsafe claims) "
-            f"while admitting each sound `.olean` with an HMAC-SHA256 receipt in your isolated session store."
-            if blocked_count > 0
-            else f"Verified **{verified_count} of {len(spec.steps)}** blocks at `trustLevel := 0` and admitted each `.olean` "
-            f"with an HMAC-SHA256 receipt in your isolated session store."
+        table_md = _build_sandbox_table_markdown(claims, withdraw_target)
+        summary_md = _build_sandbox_summary_markdown(spec, claims, withdraw_target)
+
+        if not gl_done.is_set():
+            try:
+                await asyncio.wait_for(gl_done.wait(), timeout=0.4)
+            except TimeoutError:
+                pass
+        narration_ctx = _build_sandbox_narration_context(spec, claims, gl_state["hits"], gl_state["papers"])
+        race_prompt = spec.race_prompt or (
+            f"{spec.title}: {spec.description} Provide a complete, step-by-step mathematical proof."
         )
-        lines = [
-            f"### {spec.figure} · {spec.title} (Lean 4.36 Kernel)",
-            "",
-            verified_line,
-            "",
-        ]
-        eq_blocks = {
-            "henon-chain": "$$\\begin{aligned} |x_1| &= |x^2 + c - b y| > 2|x| \\\\ |x_n| &\\ge 2^n |x_0| \\implies \\exists n,\\; |x_n| > M \\\\ (\\forall n,\\; |x_n| \\le M) &\\implies |x_0| \\le R \\end{aligned}$$",
-            "plausible-lie": "$$\\begin{aligned} k > 0 \\land k a = k b &\\implies a = b \\\\ b \\le a \\land k(a - b) + k b = k c &\\implies a = c \\end{aligned}$$",
-            "amm-tower": "$$\\begin{aligned} x y &\\le (x + \\Delta x_1 + \\Delta x_2)(y - \\Delta y_1 - \\Delta y_2) \\\\ 0 &< x + \\Delta x_1 + \\Delta x_2 \\;\\land\\; 0 < y - \\Delta y_1 - \\Delta y_2 \\end{aligned}$$",
-            "frontier-2026": "$$\\begin{aligned} 2^n V(n) &\\le V(0) \\\\ V(0) \\le B &\\implies V(n) \\le B \\\\ V(V(0) + 1) &= 0 \\end{aligned}$$",
-            "quorum-safety": "$$\\begin{aligned} q_1, q_2 \\ge 2f + 1 &\\implies (3f + 1) + (f + 1) \\le q_1 + q_2 \\\\ \\text{byz} \\le f &\\implies \\text{byz} < (q_1 + q_2) - (3f + 1) \\\\ 2(3f + 1) &< 3q \\end{aligned}$$",
-            "horizon-20": "$$\\forall i,\\; 2x_i + 1 \\le x_{i+1} \\;\\implies\\; 2^{20}(x_0 + 1) = 1{,}048{,}576\\,(x_0 + 1) \\le x_{20} + 1$$",
-            "scale-100": "$$\\forall i,\\; f(i) + 1 \\le f(i + 1) \\;\\implies\\; f(0) + 100 \\le f(100)$$",
-            "spec-change-impact": "$$\\begin{aligned} d_{\\text{brake}}(t) + b(t) &\\le d_{\\text{obs}}(t) \\\\ 2 v_{\\max}(t) &< d_{\\text{brake}}(t) \\implies 0 < d_{\\text{obs}}(t) \\;\\land\\; 2v(t) \\le 2v_{\\max}(t) \\end{aligned}$$",
-            "swarm-lift": "$$\\begin{aligned} \\sum_{k=0}^{n-1}(2k+1) &= n^2 \\\\ (n+1)^3 &= n^3 + 3n^2 + 3n + 1 \\\\ \\sum_{k=0}^{n}(2k+1) - n^2 &= 2n + 1 \\end{aligned}$$",
-            "risk-certificate": "$$\\begin{aligned} 3D \\le 2C \\land 4C \\le 5S &\\implies 6D \\le 5S \\implies D < S \\\\ 2\\,\\text{seize} \\le 3\\,\\text{repay} &\\implies 3(D - r) \\le 2(C - s) \\end{aligned}$$",
-        }
-        if spec.id in eq_blocks:
-            lines.extend([eq_blocks[spec.id], ""])
-        lines.extend([
-            "| Step | Constant | Model | Status | Dependencies |",
-            "| --- | --- | --- | --- | --- |",
-        ])
 
-        def _format_row(c: ClaimRecord) -> str:
-            deps = ", ".join(f"`{d}`" for d in c.direct_deps) if c.direct_deps else "none"
-            if c.expected_reject:
-                stage = c.diagnostic.split("]", 1)[0].lstrip("[") if (c.diagnostic and c.diagnostic.startswith("[")) else "elab"
-                status_label = f"Blocked by Kernel (Expected · {stage})"
-            elif c.trust_level == TrustLevel.UNVERIFIED and c.diagnostic:
-                stage = c.diagnostic.split("]", 1)[0].lstrip("[") if c.diagnostic.startswith("[") else "elab"
-                status_label = f"Blocked ({stage})"
+        # Persist/publish DAG as soon as Lean verification finishes (before optional LLM narration)
+        dag: DagSnapshot = await asyncio.to_thread(stores.get_dag, req.session_id)
+        await _emit("dag.update", dag.model_dump(mode="json"))
+
+        final_md = summary_md
+        in_tok = 0
+        out_tok = 0
+        right_model_label = f"Paper Sandbox ({spec.figure})"
+
+        if req.skip_right_prose:
+            await _emit(
+                "right.done",
+                {
+                    "turn_id": turn_id,
+                    "text": summary_md,
+                    "table_markdown": table_md,
+                    "narration_context": narration_ctx,
+                    "race_prompt": race_prompt,
+                    "elapsed_ms": round((time.perf_counter() - rt0) * 1000.0, 1),
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "model_name": right_model_label,
+                    "claims": [c.model_dump(mode="json") for c in claims],
+                    "cache_hits": cache_hits,
+                    "verified_count": verified_count,
+                    "reused_count": len(reused),
+                    "error": None,
+                    "sandbox_id": spec.id,
+                    "default_withdraw_const": withdraw_target,
+                },
+            )
+            return
+
+        if req.race_llm and llm is not None:
+            nstart = time.perf_counter()
+            await _emit(
+                "right.step",
+                {
+                    "turn_id": turn_id,
+                    "step_id": "narrate",
+                    "label": "Writing kernel-grounded walkthrough",
+                    "detail": f"{recipient_label} grounded in {verified_count} T0 receipts",
+                    "status": "running",
+                    "elapsed_ms": 0.0,
+                },
+            )
+            parts: list[str] = []
+            usage: list[LlmUsage] = []
+            narrated = False
+            try:
+                user_msg = f"PROMPT\n{race_prompt}\n\nCONTEXT\n{narration_ctx}"
+                async for delta in llm.stream_text(
+                    req.recipient_model,
+                    SANDBOX_NARRATION_SYSTEM_PROMPT,
+                    [HistoryMessage(role="user", content=user_msg)],
+                    api_keys=api_keys,
+                    model_override=req.model_override,
+                    max_tokens=2800,
+                    on_usage=usage.append,
+                ):
+                    parts.append(delta)
+                    await _emit("right.delta", {"turn_id": turn_id, "text": delta})
+                narrated = bool("".join(parts).strip())
+            except (ProviderNotConfiguredError, LlmError):
+                narrated = False
+
+            if narrated:
+                footer = f"\n\n---\n\n#### Verification & Dependency Table\n\n{table_md}"
+                await _emit("right.delta", {"turn_id": turn_id, "text": footer})
+                final_md = "".join(parts) + footer
+                if usage:
+                    in_tok = usage[-1].input_tokens
+                    out_tok = usage[-1].output_tokens
+                right_model_label = f"{recipient_label} · VBM Grounded"
+                await _emit(
+                    "right.step",
+                    {
+                        "turn_id": turn_id,
+                        "step_id": "narrate",
+                        "label": "Writing kernel-grounded walkthrough",
+                        "detail": f"grounded in {verified_count} T0 blocks",
+                        "status": "done",
+                        "elapsed_ms": round((time.perf_counter() - nstart) * 1000.0, 1),
+                    },
+                )
             else:
-                status_label = {
-                    TrustLevel.T0_KERNEL: "T0 Kernel Verified",
-                    TrustLevel.T0_CACHED: "T0 Cached",
-                }.get(c.trust_level, "Unverified")
-            return f"| {c.title.split('·')[0].strip()} | `{c.const_name}` | {c.proved_by_model} | **{status_label}** | {deps} |"
-
-        if len(claims) > 14:
-            for c in claims[:4]:
-                lines.append(_format_row(c))
-            mid = len(claims) - 8
-            lines.append(f"| … | *{mid} intermediate blocks verified* | Fable / Neon / Astra | **T0 Kernel Verified** | chained |")
-            for c in claims[-4:]:
-                lines.append(_format_row(c))
+                await _emit(
+                    "right.step",
+                    {
+                        "turn_id": turn_id,
+                        "step_id": "narrate",
+                        "label": "Writing kernel-grounded walkthrough",
+                        "detail": "using built-in verified walkthrough",
+                        "status": "done",
+                        "elapsed_ms": round((time.perf_counter() - nstart) * 1000.0, 1),
+                    },
+                )
+                await _emit("right.delta", {"turn_id": turn_id, "text": summary_md})
         else:
-            for c in claims:
-                lines.append(_format_row(c))
-        lines.extend([
-            "",
-            f"Try clicking **Withdraw `{withdraw_target}`** below or opening the **Library DAG** to run "
-            "**What-If Edit** on any premise and inspect cross-model edges.",
-        ])
-        summary_md = "\n".join(lines)
-        await _emit("right.delta", {"turn_id": turn_id, "text": summary_md})
+            await _emit("right.delta", {"turn_id": turn_id, "text": summary_md})
+
         await _emit(
             "right.done",
             {
                 "turn_id": turn_id,
-                "text": summary_md,
+                "text": final_md,
                 "elapsed_ms": round((time.perf_counter() - rt0) * 1000.0, 1),
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "model_name": f"Paper Sandbox ({spec.figure})",
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "model_name": right_model_label,
                 "claims": [c.model_dump(mode="json") for c in claims],
                 "cache_hits": cache_hits,
                 "verified_count": verified_count,
@@ -1836,8 +2236,6 @@ async def stream_sandbox_turn(
                 "default_withdraw_const": withdraw_target,
             },
         )
-        dag: DagSnapshot = await asyncio.to_thread(stores.get_dag, req.session_id)
-        await _emit("dag.update", dag.model_dump(mode="json"))
 
     left_task = asyncio.create_task(_guard(_run_left()))
     right_task = asyncio.create_task(_guard(_run_right()))

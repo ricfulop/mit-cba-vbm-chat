@@ -360,6 +360,7 @@ class SandboxRunRequest(BaseModel):
     use_global_cache: bool = False
     race_llm: bool = False
     skip_left: bool = False
+    skip_right_prose: bool = False
     model_override: str | None = None
     chat_id: str | None = None
     project_id: str | None = None

@@ -1726,3 +1726,98 @@ def test_local_bridge_install_script_endpoint(env):
     assert r_bad.status_code == 200
     assert 'ORIGIN="https://vbm.gigalean.org"' in r_bad.text
     assert "$(id)" not in r_bad.text
+
+
+def test_sandbox_walkthroughs_equations_and_grounded_narration(env):
+    from backend.models import ClaimRecord, TrustLevel
+    from backend.paper_sandbox import (
+        SANDBOX_EQ_BLOCKS,
+        _build_sandbox_summary_markdown,
+        get_scenario,
+        list_scenarios,
+    )
+    from backend.prompts import RIGHT_SYSTEM_PROMPT, SANDBOX_NARRATION_SYSTEM_PROMPT
+
+    scenarios = list_scenarios()
+    assert len(scenarios) == 37
+    for sc in scenarios:
+        assert sc.id in SANDBOX_EQ_BLOCKS
+        assert "$$" in SANDBOX_EQ_BLOCKS[sc.id]
+    assert "Be concise" not in RIGHT_SYSTEM_PROMPT
+    assert "Soundness Firewall" in SANDBOX_NARRATION_SYSTEM_PROMPT
+
+    # Unit check: trap scenario produces both walkthrough and Soundness Firewall callout
+    trap_spec = get_scenario("plausible-lie")
+    trap_claims = [
+        ClaimRecord(
+            claim_id=f"c{st.step_num}",
+            title=st.title,
+            summary=st.summary,
+            const_name=st.const_name,
+            trust_level=TrustLevel.UNVERIFIED if st.expect_reject else TrustLevel.T0_KERNEL,
+            expected_reject=bool(st.expect_reject),
+            proved_by_model="Gemini 4 Neon",
+            direct_deps=list(st.depends_on),
+            diagnostic="[elab] failed to synthesize proof" if st.expect_reject else "",
+        )
+        for st in trap_spec.steps
+    ]
+    trap_md = _build_sandbox_summary_markdown(trap_spec, trap_claims, trap_spec.default_withdraw_const)
+    assert "How the Verified Proof Chain Works" in trap_md
+    assert "Soundness Firewall — Why the Kernel Blocked the Trap" in trap_md
+    assert "Blocked by Kernel (Expected" in trap_md
+    assert SANDBOX_EQ_BLOCKS["plausible-lie"] in trap_md
+
+    c = env.client
+    # 1) Default zero-LLM sandbox run includes walkthrough + equation + table
+    r = c.post(
+        "/api/sandbox/run",
+        json={
+            "session_id": "sess_walkthrough_01",
+            "scenario_id": "henon-chain",
+            "recipient_model": "neon",
+            "race_llm": False,
+        },
+    )
+    assert r.status_code == 200
+    evs = parse_sse(r.text)
+    right_done = [d for ev, d in evs if ev == "right.done"][-1]
+    assert "How the Verified Proof Chain Works" in right_done["text"]
+    assert SANDBOX_EQ_BLOCKS["henon-chain"] in right_done["text"]
+    assert "Stored.Henon_StepDoubles" in right_done["text"]
+
+    # 2) skip_right_prose=True omits right.delta and supplies narration_context + table_markdown for Local Bridge
+    r_skip = c.post(
+        "/api/sandbox/run",
+        json={
+            "session_id": "sess_walkthrough_02",
+            "scenario_id": "henon-chain",
+            "recipient_model": "neon",
+            "race_llm": False,
+            "skip_left": True,
+            "skip_right_prose": True,
+        },
+    )
+    assert r_skip.status_code == 200
+    evs_skip = parse_sse(r_skip.text)
+    assert not [d for ev, d in evs_skip if ev == "right.delta"]
+    done_skip = [d for ev, d in evs_skip if ev == "right.done"][-1]
+    assert "Stored.Henon_StepDoubles" in done_skip["narration_context"]
+    assert "| Step | Constant |" in done_skip["table_markdown"]
+
+    # 3) race_llm=True streams grounded VBM narration + appends receipt table
+    r_race = c.post(
+        "/api/sandbox/run",
+        json={
+            "session_id": "sess_walkthrough_03",
+            "scenario_id": "henon-chain",
+            "recipient_model": "neon",
+            "race_llm": True,
+        },
+    )
+    assert r_race.status_code == 200
+    evs_race = parse_sse(r_race.text)
+    done_race = [d for ev, d in evs_race if ev == "right.done"][-1]
+    assert "VBM Grounded" in done_race["model_name"]
+    assert "#### Verification & Dependency Table" in done_race["text"]
+    assert any(ev == "right.step" and d.get("step_id") == "narrate" and d.get("status") == "done" for ev, d in evs_race)

@@ -66,7 +66,8 @@ import {
   pollBridgePairing,
   runLocalBridgeChatTurn,
   streamSandboxLeftViaBridge,
-} from "./local_bridge.js?v=20261219n";
+  streamSandboxRightViaBridge,
+} from "./local_bridge.js?v=20261219q";
 import {
   flushChatPersist,
   getActiveProject,
@@ -2935,6 +2936,12 @@ function makeStreamEventHandler(turn, turnElsMap, { isRemote = false } = {}) {
         turn.right.error = data.error || null;
         if (data.sandbox_id) turn.sandboxId = data.sandbox_id;
         if (data.default_withdraw_const) turn.defaultWithdrawConst = data.default_withdraw_const;
+        if (data.model_name) {
+          turn.right.modelName = data.model_name;
+          if (refs.rightModelBadge) {
+            refs.rightModelBadge.textContent = `${data.model_name} · ${turn.verifyMode || "verify"}`;
+          }
+        }
 
         if (Array.isArray(data.claims) && data.claims.length > 0) {
           for (const c of data.claims) {
@@ -3129,17 +3136,18 @@ async function runSandboxScenario(scenario, recipientModel = "neon") {
   try {
     const useBridgeRace = Boolean(dom.sandboxRaceToggle?.checked) && shouldUseLocalBridge(recipientModel);
     if (useBridgeRace) {
-      await Promise.all([
-        streamSandboxLeftViaBridge({
-          bridge: state.localBridge,
-          model: recipientModel,
-          scenario,
-          modelOverride: getActiveModelOverride(recipientModel),
-          turnId: tempTurnId,
-          signal: controller.signal,
-          onEvent: handleEvent,
-        }),
-        streamSandboxRun(
+      let verifiedDone = null;
+      const leftPromise = streamSandboxLeftViaBridge({
+        bridge: state.localBridge,
+        model: recipientModel,
+        scenario,
+        modelOverride: getActiveModelOverride(recipientModel),
+        turnId: tempTurnId,
+        signal: controller.signal,
+        onEvent: handleEvent,
+      });
+      const rightPromise = (async () => {
+        await streamSandboxRun(
           {
             session_id: state.sessionId,
             scenario_id: scenario.id,
@@ -3147,6 +3155,7 @@ async function runSandboxScenario(scenario, recipientModel = "neon") {
             use_global_cache: false,
             race_llm: false,
             skip_left: true,
+            skip_right_prose: true,
             model_override: getActiveModelOverride(recipientModel),
             chat_id: chatId,
             project_id: state.activeProjectId || null,
@@ -3154,12 +3163,32 @@ async function runSandboxScenario(scenario, recipientModel = "neon") {
           },
           state.apiKeys,
           (ev, data) => {
-            if (ev !== "turn.done") handleEvent(ev, data);
+            if (ev === "turn.done") return;
+            if (ev === "right.done") {
+              verifiedDone = data;
+              return;
+            }
+            handleEvent(ev, data);
           },
           controller.signal,
           collabRequestCtx()
-        ),
-      ]);
+        );
+        if (verifiedDone && !verifiedDone.error) {
+          await streamSandboxRightViaBridge({
+            bridge: state.localBridge,
+            model: recipientModel,
+            scenario,
+            verifiedDone,
+            modelOverride: getActiveModelOverride(recipientModel),
+            turnId: turn.turnId,
+            signal: controller.signal,
+            onEvent: handleEvent,
+          });
+        } else if (verifiedDone) {
+          handleEvent("right.done", verifiedDone);
+        }
+      })();
+      await Promise.all([leftPromise, rightPromise]);
       handleEvent("turn.done", { turn_id: turn.turnId });
     } else {
       await streamSandboxRun(
