@@ -980,9 +980,21 @@ function openExplorerDrawer(initialQuery = "") {
   dom.explorerQuery.focus();
 }
 
+function isSafariOnHttps() {
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+  const isSafari = /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS/i.test(ua);
+  return isSafari && window.location.protocol === "https:";
+}
+
+function defaultBridgeUrl() {
+  return isSafariOnHttps() ? "https://127.0.0.1:8787" : "http://127.0.0.1:8787";
+}
+
 function bridgeCommandText() {
   const origin = window.location.origin;
-  return `curl -fsSL ${origin}/api/local-bridge/install.sh | bash`;
+  return isSafariOnHttps()
+    ? `curl -fsSL ${origin}/api/local-bridge/install.sh | bash -s -- --tls`
+    : `curl -fsSL ${origin}/api/local-bridge/install.sh | bash`;
 }
 
 function bridgeLocalComputeText() {
@@ -996,7 +1008,11 @@ function bridgeLocalComputeText() {
 function openBridgeModal() {
   closeAllOverlays();
   if (dom.bridgeModalCmdCode) dom.bridgeModalCmdCode.textContent = bridgeCommandText();
-  if (dom.bridgeModalUrl) dom.bridgeModalUrl.value = state.localBridge.url;
+  const displayUrl =
+    isSafariOnHttps() && !state.localBridge.connected && state.localBridge.url === "http://127.0.0.1:8787"
+      ? "https://127.0.0.1:8787"
+      : state.localBridge.url || defaultBridgeUrl();
+  if (dom.bridgeModalUrl) dom.bridgeModalUrl.value = displayUrl;
   if (dom.bridgeModalToken) dom.bridgeModalToken.value = state.localBridge.token;
   if (dom.bridgeModalEnabled) dom.bridgeModalEnabled.checked = state.localBridge.enabled;
   renderBridgeStatus();
@@ -1043,7 +1059,7 @@ function renderBridgeStatus() {
       text = `Local CLI active · ${localCliModels.join(", ")}`;
       isReady = true;
     } else if (b.error) {
-      text = b.error.slice(0, 140);
+      text = b.error;
     }
   }
   for (const el of [dom.settingBridgeStatus, dom.bridgeModalStatus]) {
