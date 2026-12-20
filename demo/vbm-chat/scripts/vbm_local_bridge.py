@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 import hmac
+import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -30,6 +31,7 @@ import threading
 import time
 from typing import Any
 import urllib.error
+import urllib.parse
 import urllib.request
 
 VERSION = "1"
@@ -713,6 +715,73 @@ def _models_payload(clis: dict[str, str | None]) -> dict[str, dict[str, Any]]:
     }
 
 
+class _KeepAliveClient:
+    """Persistent HTTP/1.1 Keep-Alive client so streaming deltas reuse one TLS socket."""
+
+    def __init__(self, origin: str, ssl_ctx: ssl.SSLContext | None, timeout: float = 15.0) -> None:
+        parsed = urllib.parse.urlsplit(origin)
+        self._scheme = parsed.scheme.lower()
+        self._host = parsed.hostname or ""
+        self._port = parsed.port or (443 if self._scheme == "https" else 80)
+        self._ssl_ctx = ssl_ctx
+        self._timeout = timeout
+        self._conn: http.client.HTTPConnection | None = None
+
+    def _ensure_conn(self) -> http.client.HTTPConnection:
+        if self._conn is None:
+            if self._scheme == "https":
+                self._conn = http.client.HTTPSConnection(
+                    self._host, self._port, timeout=self._timeout, context=self._ssl_ctx
+                )
+            else:
+                self._conn = http.client.HTTPConnection(self._host, self._port, timeout=self._timeout)
+        return self._conn
+
+    def close(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+
+    def request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        headers: dict[str, str] | None = None,
+        body: dict[str, Any] | None = None,
+    ) -> tuple[int, bytes]:
+        hdrs = {
+            "User-Agent": f"VBM-Local-Bridge/{VERSION}",
+            "Accept": "application/json",
+            "Connection": "keep-alive",
+        }
+        if headers:
+            hdrs.update(headers)
+        data = None
+        if body is not None:
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            hdrs["Content-Type"] = "application/json; charset=utf-8"
+            hdrs["Content-Length"] = str(len(data))
+        for attempt in range(2):
+            conn = self._ensure_conn()
+            try:
+                conn.request(method, path, body=data, headers=hdrs)
+                resp = conn.getresponse()
+                raw = resp.read()
+                status = resp.status
+                if resp.will_close:
+                    self.close()
+                return status, raw
+            except (http.client.HTTPException, OSError):
+                self.close()
+                if attempt == 1:
+                    raise
+        raise RuntimeError("unreachable")
+
+
 def _execute_relay_job(
     server_origin: str,
     pair_id: str,
@@ -724,12 +793,13 @@ def _execute_relay_job(
     ssl_ctx: ssl.SSLContext,
 ) -> None:
     job_id = str(job.get("job_id") or "")
-    event_url = f"{server_origin}/api/local-bridge/relay/{pair_id}/jobs/{job_id}/event"
+    event_path = f"/api/local-bridge/relay/{pair_id}/jobs/{job_id}/event"
     auth_hdr = {"X-VBM-Worker-Token": worker_token}
+    client = _KeepAliveClient(server_origin, ssl_ctx, timeout=15.0)
 
     def _post_event(payload: dict[str, Any]) -> bool:
         try:
-            status, raw = _relay_http("POST", event_url, headers=auth_hdr, body=payload, timeout=15.0, ssl_ctx=ssl_ctx)
+            status, raw = client.request_json("POST", event_path, headers=auth_hdr, body=payload)
             if status >= 400:
                 return False
             if raw:
@@ -738,6 +808,41 @@ def _execute_relay_job(
             return True
         except Exception:
             return False
+
+    cond = threading.Condition()
+    pending_deltas: list[str] = []
+    terminal_box: list[dict[str, Any]] = []
+    cancelled = [False]
+
+    def _sender_loop() -> None:
+        try:
+            while True:
+                with cond:
+                    if not pending_deltas and not terminal_box:
+                        cond.wait(timeout=0.5)
+                    # Coalesce rapid token bursts briefly (up to 80ms) unless already >= 512 chars or finishing.
+                    if pending_deltas and not terminal_box:
+                        deadline = time.monotonic() + 0.08
+                        while not terminal_box and sum(len(s) for s in pending_deltas) < 512:
+                            rem = deadline - time.monotonic()
+                            if rem <= 0:
+                                break
+                            cond.wait(timeout=rem)
+                    chunk = "".join(pending_deltas)
+                    pending_deltas.clear()
+                    term = terminal_box.pop(0) if terminal_box else None
+                if chunk and not cancelled[0]:
+                    if not _post_event({"event": "delta", "delta": chunk}):
+                        cancelled[0] = True
+                if term is not None:
+                    if not cancelled[0] or term.get("event") == "error":
+                        _post_event(term)
+                    return
+        finally:
+            client.close()
+
+    sender = threading.Thread(target=_sender_loop, daemon=True)
+    sender.start()
 
     try:
         model = str(job.get("model") or "").strip().lower()
@@ -759,27 +864,13 @@ def _execute_relay_job(
             raise ValueError("messages must contain at least one non-empty message")
 
         kind = str(job.get("kind") or "stream")
-        buf: list[str] = []
-        last_flush = [time.monotonic()]
-        cancelled = [False]
-
-        def _flush(force: bool = False) -> None:
-            if not buf or cancelled[0]:
-                return
-            now = time.monotonic()
-            joined = "".join(buf)
-            if not force and len(joined) < 256 and (now - last_flush[0]) < 0.06:
-                return
-            buf.clear()
-            last_flush[0] = now
-            if not _post_event({"event": "delta", "delta": joined}):
-                cancelled[0] = True
 
         def _on_delta(delta: str) -> None:
             if kind != "stream" or cancelled[0]:
                 return
-            buf.append(delta)
-            _flush(force=False)
+            with cond:
+                pending_deltas.append(delta)
+                cond.notify()
 
         result = _run_cli(
             model,
@@ -790,11 +881,15 @@ def _execute_relay_job(
             on_delta=_on_delta,
             timeout_s=timeout_s,
         )
-        _flush(force=True)
-        if not cancelled[0]:
-            _post_event({"event": "done", **result})
+        with cond:
+            terminal_box.append({"event": "done", **result})
+            cond.notify()
     except Exception as exc:
-        _post_event({"event": "error", "message": str(exc)[:300]})
+        with cond:
+            terminal_box.append({"event": "error", "message": str(exc)[:300]})
+            cond.notify()
+    finally:
+        sender.join(timeout=20.0)
 
 
 def run_relay_worker(

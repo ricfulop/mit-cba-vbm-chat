@@ -202,6 +202,32 @@ class ChatVerifierPool:
                     return {**self._cached_health, "busy": True}
                 return self._format_health({"ok": True}, busy=True)
             worker = self._idle.popleft()
+        # Never cold-boot Mathlib inside a 5s health probe (which would SIGKILL it mid-load).
+        proc = getattr(worker, "_proc", None)
+        if proc is None or proc.poll() is not None:
+            def _rewarm(w: LeanDaemonProcess) -> None:
+                try:
+                    reply = w.call(
+                        "HEALTH_CHECK",
+                        {},
+                        deadline=time.monotonic() + self.settings.lean_startup_timeout_s,
+                    )
+                    formatted_bg = self._format_health(reply)
+                    with self._available:
+                        if formatted_bg["ok"]:
+                            self._cached_health = formatted_bg
+                            self._cached_health_at = time.monotonic()
+                except Exception:
+                    pass
+                finally:
+                    with self._available:
+                        self._idle.append(w)
+                        self._available.notify_all()
+
+            threading.Thread(target=_rewarm, args=(worker,), daemon=True).start()
+            if self._cached_health is not None:
+                return {**self._cached_health, "busy": True}
+            return self._format_health({"ok": False, "error": "Lean verifier is warming up"}, starting=True)
         try:
             raw = worker.call("HEALTH_CHECK", {}, deadline=time.monotonic() + min(5.0, self.settings.lean_rpc_timeout_s))
         except Exception as exc:
