@@ -197,7 +197,13 @@ def test_loopback_tls_mode(tmp_path: Path, monkeypatch):
         clis={"neon": "/bin/echo", "fable": None, "astra": None},
         tls=True,
     )
-    assert (tmp_path / ".local" / "share" / "vbm-bridge" / "loopback.crt").is_file()
+    cert_path = tmp_path / ".local" / "share" / "vbm-bridge" / "loopback.crt"
+    assert cert_path.is_file()
+    assert bridge._cert_has_server_auth(shutil.which("openssl"), cert_path)
+    # A stale cert missing extendedKeyUsage=serverAuth is automatically regenerated.
+    cert_path.write_text("stale", encoding="utf-8")
+    regen_cert, _ = bridge._ensure_loopback_tls_cert()
+    assert bridge._cert_has_server_auth(shutil.which("openssl"), regen_cert)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

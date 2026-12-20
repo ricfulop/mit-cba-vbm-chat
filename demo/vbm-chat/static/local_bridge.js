@@ -96,12 +96,12 @@ export async function checkBridgeHealth({ url, token, signal }) {
     const isHttpsPage = typeof window !== "undefined" && window.location?.protocol === "https:";
     if (isHttpsPage && origin.startsWith("http:")) {
       throw new Error(
-        `Browser blocked ${window.location.protocol}// → ${origin} (Safari blocks HTTP loopback from HTTPS pages). Open in Chrome/Firefox, or run bridge with --tls and trust https://127.0.0.1:8787/health once.`
+        `Browser blocked ${window.location.protocol}// → ${origin} (Safari blocks HTTP loopback from HTTPS pages). Open in Chrome/Firefox, or run bridge with --tls and approve the one-time macOS Keychain trust prompt.`
       );
     }
     if (origin.startsWith("https:")) {
       throw new Error(
-        `Could not reach ${origin}. Make sure the bridge is running with --tls and open ${origin}/health once in this browser to trust its local certificate.`
+        `Could not reach ${origin}. Make sure the bridge is running with --tls and its local cert is trusted in your macOS Login Keychain (or browser).`
       );
     }
     throw new Error(`Could not reach local bridge at ${origin}. Make sure vbm_local_bridge.py is running.`);

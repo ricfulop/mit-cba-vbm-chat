@@ -524,14 +524,36 @@ class BridgeHandler(BaseHTTPRequestHandler):
             pass
 
 
+def _cert_has_server_auth(openssl: str, cert_path: Path) -> bool:
+    try:
+        chk = subprocess.run(
+            [openssl, "x509", "-in", str(cert_path), "-noout", "-checkend", "86400"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if chk.returncode != 0:
+            return False
+        txt = subprocess.run(
+            [openssl, "x509", "-in", str(cert_path), "-noout", "-text"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return txt.returncode == 0 and "TLS Web Server Authentication" in txt.stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _ensure_loopback_tls_cert(cert_dir: Path | None = None) -> tuple[Path, Path]:
     base = cert_dir or (Path.home() / ".local" / "share" / "vbm-bridge")
     base.mkdir(parents=True, exist_ok=True)
     cert_path = base / "loopback.crt"
     key_path = base / "loopback.key"
-    if cert_path.is_file() and key_path.is_file():
-        return cert_path, key_path
     openssl = shutil.which("openssl")
+    if cert_path.is_file() and key_path.is_file():
+        if not openssl or _cert_has_server_auth(openssl, cert_path):
+            return cert_path, key_path
     if not openssl:
         raise RuntimeError("openssl is required for --tls loopback HTTPS mode")
     cmd = [
@@ -551,6 +573,12 @@ def _ensure_loopback_tls_cert(cert_dir: Path | None = None) -> tuple[Path, Path]
         "-subj",
         "/CN=127.0.0.1",
         "-addext",
+        "basicConstraints=critical,CA:FALSE",
+        "-addext",
+        "keyUsage=critical,digitalSignature,keyEncipherment",
+        "-addext",
+        "extendedKeyUsage=serverAuth",
+        "-addext",
         "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1",
     ]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
@@ -558,6 +586,49 @@ def _ensure_loopback_tls_cert(cert_dir: Path | None = None) -> tuple[Path, Path]
         raise RuntimeError(f"openssl failed: {(res.stderr or res.stdout).strip()[:240]}")
     os.chmod(key_path, 0o600)
     return cert_path, key_path
+
+
+def _ensure_macos_keychain_trust(cert_path: Path) -> bool:
+    if sys.platform != "darwin":
+        return False
+    security = shutil.which("security")
+    if not security:
+        return False
+    try:
+        chk = subprocess.run(
+            [security, "verify-cert", "-c", str(cert_path), "-p", "ssl", "-s", "127.0.0.1"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if chk.returncode == 0:
+            return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+    keychain = Path.home() / "Library" / "Keychains" / "login.keychain-db"
+    if not keychain.is_file():
+        return False
+    print("  Trusting loopback TLS cert in your macOS Login Keychain for Safari (approve the Touch ID / password prompt)...")
+    try:
+        add = subprocess.run(
+            [
+                security,
+                "add-trusted-cert",
+                "-r",
+                "trustAsRoot",
+                "-p",
+                "ssl",
+                "-k",
+                str(keychain),
+                str(cert_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        return add.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def create_server(
@@ -585,8 +656,10 @@ def create_server(
         clis=detected,
         timeout_s=timeout_s,
     )
+    srv.tls_cert_path: Path | None = None
     if tls:
         cert_path, key_path = _ensure_loopback_tls_cert(cert_dir)
+        srv.tls_cert_path = cert_path
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
         srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
@@ -649,8 +722,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"  Allowed Origins: {', '.join(sorted(server.allowed_origins))}")
     print(f"  Detected CLIs:   {', '.join(ready_models) if ready_models else '(none found in PATH)'}")
     print(f"  Bridge Token:    {server.token}")
-    if args.tls:
-        print(f"\nSafari users: open {scheme}://{host_disp}:{bound_port}/health once in Safari and click 'visit this website' to trust the local certificate.")
+    if args.tls and server.tls_cert_path is not None:
+        if sys.platform == "darwin":
+            if _ensure_macos_keychain_trust(server.tls_cert_path):
+                print("  TLS Cert Trust:  trusted in macOS Login Keychain (Safari ready)")
+            else:
+                print(
+                    "\nSafari requires the loopback cert to be trusted in your macOS Login Keychain for cross-origin fetch:\n"
+                    f"  security add-trusted-cert -r trustAsRoot -p ssl -k ~/Library/Keychains/login.keychain-db {server.tls_cert_path}"
+                )
+        else:
+            print(f"\nBrowser users: open {scheme}://{host_disp}:{bound_port}/health once in your browser to trust the local certificate.")
     print("\nPaste the Bridge URL and Bridge Token into Local Bridge -> Connect & Test.")
     print("Press Ctrl+C to stop.")
     try:

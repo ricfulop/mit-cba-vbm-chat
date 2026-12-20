@@ -62,7 +62,7 @@ import {
   normalizeBridgeUrl,
   runLocalBridgeChatTurn,
   streamSandboxLeftViaBridge,
-} from "./local_bridge.js?v=20261219k";
+} from "./local_bridge.js?v=20261219m";
 import {
   flushChatPersist,
   getActiveProject,
