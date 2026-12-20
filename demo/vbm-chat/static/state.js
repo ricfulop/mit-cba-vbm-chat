@@ -101,7 +101,7 @@ export function loadTheme() {
   } catch {
     // Ignore localStorage failure
   }
-  return "dark";
+  return "light";
 }
 
 export function saveTheme(theme) {

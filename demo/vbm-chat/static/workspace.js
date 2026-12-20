@@ -33,7 +33,7 @@ import {
   upsertChat,
 } from "./api.js?v=20261219h";
 import { escapeHtml } from "./render.js?v=20261219h";
-import { generateChatId, saveActiveTeamId, saveSidebarPref } from "./state.js?v=20261219h";
+import { generateChatId, saveActiveTeamId, saveSidebarPref } from "./state.js?v=20261219j";
 
 const ws = {
   dom: null,

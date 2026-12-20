@@ -62,7 +62,7 @@ import {
   normalizeBridgeUrl,
   runLocalBridgeChatTurn,
   streamSandboxLeftViaBridge,
-} from "./local_bridge.js?v=20261219h";
+} from "./local_bridge.js?v=20261219j";
 import {
   flushChatPersist,
   getActiveProject,
@@ -76,7 +76,7 @@ import {
   syncWorkspaceAuthUI,
   toggleProjectNotesPanel,
   workspaceAuthCtx,
-} from "./workspace.js?v=20261219h";
+} from "./workspace.js?v=20261219j";
 import {
   MODE_HINTS,
   MODEL_LABELS,
@@ -101,7 +101,7 @@ import {
   saveSessionTurns,
   saveTheme,
   state,
-} from "./state.js?v=20261219h";
+} from "./state.js?v=20261219j";
 
 const $ = (id) => document.getElementById(id);
 
