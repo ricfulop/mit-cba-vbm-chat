@@ -2,7 +2,7 @@
  * Pure SVG layered DAG renderer for VBM session proof library.
  */
 
-import { escapeHtml, formatMs } from "./render.js?v=20261219g";
+import { escapeHtml, formatMs } from "./render.js?v=20261219h";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -400,6 +400,8 @@ export function renderDagSvg(container, dag, selectedNodeId, onSelectNode) {
       class: "dag-node",
       tabindex: "0",
       role: "button",
+      "data-block-id": node.block_id,
+      "data-const-name": node.const_name,
       "aria-label": `${node.const_name} (${node.status})`,
     });
 

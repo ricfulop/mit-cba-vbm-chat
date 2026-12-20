@@ -40,9 +40,9 @@ primary_region = "iad"
   min_machines_running = 1
 
   [http_service.concurrency]
-    type = "requests"
-    hard_limit = 200
-    soft_limit = 160
+    type = "connections"
+    hard_limit = 1000
+    soft_limit = 800
 
   [[http_service.checks]]
     grace_period = "60s"

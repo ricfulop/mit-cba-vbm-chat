@@ -754,6 +754,8 @@ class ChatOrchestrator:
         if active:
             ctx += "\n\nVERIFIED BLOCKS ACTIVE IN THIS SESSION:\n" + "\n".join(
                 f"- {b.const_name}: {_clip(b.pretty_type or b.statement, 200)}" for b in active[:20])
+        if req.instructions and req.instructions.strip():
+            ctx += f"\n\nSHARED PROJECT INSTRUCTIONS:\n{req.instructions.strip()[:4000]}"
         if not t.llm_ok:
             return self._offline_text(t, hits, papers, err)
         messages = [*req.history_right, HistoryMessage(role="user", content=f"CONTEXT\n{ctx}\n\nQUESTION\n{req.message}")]

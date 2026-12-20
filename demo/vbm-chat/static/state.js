@@ -22,6 +22,7 @@ const STORAGE_KEYS = {
   SIDEBAR_OPEN: "vbm_chat_sidebar_open",
   ACTIVE_CHAT_ID: "vbm_chat_active_chat_id",
   ACTIVE_PROJECT_ID: "vbm_chat_active_project_id",
+  ACTIVE_TEAM_ID: "vbm_chat_active_team_id",
   TURNS_PREFIX: "vbm_chat_turns_",
 };
 
@@ -235,6 +236,24 @@ export function saveSidebarPref(open) {
   }
 }
 
+export function loadActiveTeamId() {
+  try {
+    return (localStorage.getItem(STORAGE_KEYS.ACTIVE_TEAM_ID) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function saveActiveTeamId(teamId) {
+  try {
+    const clean = (teamId || "").trim();
+    if (!clean) localStorage.removeItem(STORAGE_KEYS.ACTIVE_TEAM_ID);
+    else localStorage.setItem(STORAGE_KEYS.ACTIVE_TEAM_ID, clean);
+  } catch {
+    // Ignore
+  }
+}
+
 export function loadModelOverrides() {
   return {
     neon: readSessionStorage(STORAGE_KEYS.NEON_OVERRIDE, "").trim(),
@@ -327,12 +346,25 @@ export const state = {
   gigaleanSession: loadGigaLeanSession(),
   clientId: loadOrCreateClientId(),
   sidebarOpen: loadSidebarPref(),
+  activeTeamId: loadActiveTeamId(),
+  activeTeamRole: "owner",
+  teams: [],
   activeChatId: "",
   activeProjectId: null,
   projects: [],
   chats: [],
   chatSearch: "",
   guestImportCounts: { projects: 0, chats: 0 },
+  collab: {
+    connected: false,
+    peerId: "",
+    selfPeer: null,
+    peers: [],
+    drafts: {},
+    followingPeerId: null,
+    instructionsRev: 0,
+    instructionsCarets: [],
+  },
   health: null,
   stats: null,
   starters: [],
@@ -414,6 +446,7 @@ export function createTurn({
   followUp = "",
   sandboxId = "",
   defaultWithdrawConst = "",
+  author = null,
 }) {
   return {
     turnId,
@@ -424,6 +457,7 @@ export function createTurn({
     followUp,
     sandboxId,
     defaultWithdrawConst,
+    author,
     left: {
       text: "",
       done: false,

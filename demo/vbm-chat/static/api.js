@@ -2,7 +2,7 @@
  * HTTP REST and SSE streaming client for VBM v8 + GigaLean backend.
  */
 
-function buildHeaders(apiKeys = {}, includeJson = false, gigaleanToken = "") {
+function buildHeaders(apiKeys = {}, includeJson = false, gigaleanToken = "", extra = {}) {
   const headers = {};
   if (includeJson) {
     headers["Content-Type"] = "application/json";
@@ -18,6 +18,15 @@ function buildHeaders(apiKeys = {}, includeJson = false, gigaleanToken = "") {
   }
   if (gigaleanToken && gigaleanToken.trim()) {
     headers.Authorization = `Bearer ${gigaleanToken.trim()}`;
+  }
+  if (extra.clientId && extra.clientId.trim()) {
+    headers["X-Vbm-Client-Id"] = extra.clientId.trim();
+  }
+  if (extra.teamId && extra.teamId.trim()) {
+    headers["X-Vbm-Team-Id"] = extra.teamId.trim();
+  }
+  if (extra.peerId && extra.peerId.trim()) {
+    headers["X-Vbm-Peer-Id"] = extra.peerId.trim();
   }
   return headers;
 }
@@ -137,10 +146,10 @@ export function probeRetiredBlock(sessionId, constName) {
   });
 }
 
-export function runWhatIfSurgery(sessionId, payload) {
+export function runWhatIfSurgery(sessionId, payload, ctx = {}) {
   return fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/what-if`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildHeaders({}, true, ctx.token || "", ctx),
     body: JSON.stringify({ session_id: sessionId, ...payload }),
   });
 }
@@ -167,18 +176,18 @@ export function fetchDag(sessionId) {
   return fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/dag`);
 }
 
-export function verifyClaim(payload, apiKeys = {}) {
+export function verifyClaim(payload, apiKeys = {}, ctx = {}) {
   return fetchJson("/api/claims/verify", {
     method: "POST",
-    headers: buildHeaders(apiKeys, true),
+    headers: buildHeaders(apiKeys, true, ctx.token || "", ctx),
     body: JSON.stringify(payload),
   });
 }
 
-export function withdrawBlock(sessionId, payload) {
+export function withdrawBlock(sessionId, payload, ctx = {}) {
   return fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/withdraw`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildHeaders({}, true, ctx.token || "", ctx),
     body: JSON.stringify(payload),
   });
 }
@@ -279,8 +288,8 @@ async function consumeSse(response, onEvent) {
 /**
  * Parse and dispatch SSE frames from POST /api/chat/stream.
  */
-export async function streamChat(payload, apiKeys, onEvent, signal) {
-  const headers = buildHeaders(apiKeys, true);
+export async function streamChat(payload, apiKeys, onEvent, signal, ctx = {}) {
+  const headers = buildHeaders(apiKeys, true, ctx.token || "", ctx);
   headers.Accept = "text/event-stream";
 
   const response = await fetch("/api/chat/stream", {
@@ -295,8 +304,8 @@ export async function streamChat(payload, apiKeys, onEvent, signal) {
 /**
  * Parse and dispatch SSE frames from POST /api/sandbox/run (zero API key required unless race_llm uses BYOK).
  */
-export async function streamSandboxRun(payload, apiKeys, onEvent, signal) {
-  const headers = buildHeaders(apiKeys || {}, true);
+export async function streamSandboxRun(payload, apiKeys, onEvent, signal, ctx = {}) {
+  const headers = buildHeaders(apiKeys || {}, true, ctx.token || "", ctx);
   headers.Accept = "text/event-stream";
 
   const response = await fetch("/api/sandbox/run", {
@@ -439,6 +448,12 @@ function workspaceHeaders(auth = {}, includeJson = false) {
   if (auth.clientId && auth.clientId.trim()) {
     headers["X-Vbm-Client-Id"] = auth.clientId.trim();
   }
+  if (auth.teamId && auth.teamId.trim()) {
+    headers["X-Vbm-Team-Id"] = auth.teamId.trim();
+  }
+  if (auth.peerId && auth.peerId.trim()) {
+    headers["X-Vbm-Peer-Id"] = auth.peerId.trim();
+  }
   return headers;
 }
 
@@ -519,5 +534,99 @@ export function claimGuestWorkspace(auth = {}) {
   return fetchJson("/api/workspace/claim-guest", {
     method: "POST",
     headers: workspaceHeaders(auth),
+  });
+}
+
+// ------------------------------------------------------------------ Teams API
+export function listTeams(token) {
+  return fetchJson("/api/teams", {
+    headers: token && token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {},
+  });
+}
+
+export function createTeam(payload, token) {
+  return fetchJson("/api/teams", {
+    method: "POST",
+    headers: buildHeaders({}, true, token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getTeamDetail(teamId, token) {
+  return fetchJson(`/api/teams/${encodeURIComponent(teamId)}`, {
+    headers: token && token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {},
+  });
+}
+
+export function updateTeam(teamId, payload, token) {
+  return fetchJson(`/api/teams/${encodeURIComponent(teamId)}`, {
+    method: "PATCH",
+    headers: buildHeaders({}, true, token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteTeam(teamId, token) {
+  return fetchJson(`/api/teams/${encodeURIComponent(teamId)}`, {
+    method: "DELETE",
+    headers: token && token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {},
+  });
+}
+
+export function addTeamMember(teamId, payload, token) {
+  return fetchJson(`/api/teams/${encodeURIComponent(teamId)}/members`, {
+    method: "POST",
+    headers: buildHeaders({}, true, token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateTeamMemberRole(teamId, handle, role, token) {
+  return fetchJson(
+    `/api/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(handle)}`,
+    {
+      method: "PATCH",
+      headers: buildHeaders({}, true, token),
+      body: JSON.stringify({ role }),
+    }
+  );
+}
+
+export function removeTeamMember(teamId, handle, token) {
+  return fetchJson(
+    `/api/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(handle)}`,
+    {
+      method: "DELETE",
+      headers: token && token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {},
+    }
+  );
+}
+
+export function createTeamInvite(teamId, payload, token) {
+  return fetchJson(`/api/teams/${encodeURIComponent(teamId)}/invites`, {
+    method: "POST",
+    headers: buildHeaders({}, true, token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function revokeTeamInvite(teamId, inviteToken, token) {
+  return fetchJson(
+    `/api/teams/${encodeURIComponent(teamId)}/invites/${encodeURIComponent(inviteToken)}`,
+    {
+      method: "DELETE",
+      headers: token && token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {},
+    }
+  );
+}
+
+export function previewTeamInvite(inviteToken) {
+  return fetchJson(`/api/teams/invites/${encodeURIComponent(inviteToken)}`);
+}
+
+export function acceptTeamInvite(inviteToken, token) {
+  return fetchJson(`/api/teams/invites/${encodeURIComponent(inviteToken)}/accept`, {
+    method: "POST",
+    headers: token && token.trim() ? { Authorization: `Bearer ${token.trim()}` } : {},
   });
 }

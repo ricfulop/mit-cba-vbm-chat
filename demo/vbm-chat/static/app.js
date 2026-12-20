@@ -22,9 +22,10 @@ import {
   searchGigaLean,
   streamChat,
   streamSandboxRun,
+  updateProject,
   verifyClaim,
   withdrawBlock,
-} from "./api.js?v=20261219g";
+} from "./api.js?v=20261219h";
 import {
   initAutopilot,
   openAutopilotDrawer,
@@ -32,9 +33,19 @@ import {
   refreshAutopilotModeHint,
   renderAutopilotChallenges,
   syncAutopilotAuthUI,
-} from "./autopilot.js?v=20261219g";
-import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219g";
-import { renderPaperTab } from "./paper.js?v=20261219g";
+} from "./autopilot.js?v=20261219h";
+import {
+  clearLocalTyping,
+  getPeerId,
+  initCollab,
+  loadProjectNotesSnapshot,
+  notifyLocalTyping,
+  notifyViewState,
+  reconnectCollab,
+  syncCollabRoom,
+} from "./collab.js?v=20261219h";
+import { countCrossModelTransfers, renderDagInspector, renderDagSvg, shortModelLabel } from "./dag.js?v=20261219h";
+import { renderPaperTab } from "./paper.js?v=20261219h";
 import {
   escapeHtml,
   formatCompactNumber,
@@ -45,21 +56,27 @@ import {
   safeUrl,
   tierBadgeClass,
   trustMeta,
-} from "./render.js?v=20261219g";
+} from "./render.js?v=20261219h";
 import {
   checkBridgeHealth,
   normalizeBridgeUrl,
   runLocalBridgeChatTurn,
   streamSandboxLeftViaBridge,
-} from "./local_bridge.js?v=20261219g";
+} from "./local_bridge.js?v=20261219h";
 import {
   flushChatPersist,
+  getActiveProject,
+  handlePendingJoinInvite,
   initWorkspace,
+  openChatById,
+  refreshTeams,
   refreshWorkspace,
   renderProjectBanner,
   scheduleChatPersist,
   syncWorkspaceAuthUI,
-} from "./workspace.js?v=20261219g";
+  toggleProjectNotesPanel,
+  workspaceAuthCtx,
+} from "./workspace.js?v=20261219h";
 import {
   MODE_HINTS,
   MODEL_LABELS,
@@ -68,6 +85,7 @@ import {
   clearGigaLeanSession,
   clearLocalBridgeToken,
   createTurn,
+  generateChatId,
   getActiveDagSessionId,
   getActiveModelOverride,
   getModeHint,
@@ -83,7 +101,7 @@ import {
   saveSessionTurns,
   saveTheme,
   state,
-} from "./state.js?v=20261219g";
+} from "./state.js?v=20261219h";
 
 const $ = (id) => document.getElementById(id);
 
@@ -255,8 +273,19 @@ const dom = {
   glCardStats: $("gl-card-stats"),
   glCardLink: $("gl-card-link"),
   glLogoutBtn: $("gl-logout-btn"),
+  collabPresenceBar: $("collab-presence-bar"),
+  collabFollowBanner: $("collab-follow-banner"),
+  collabFollowLabel: $("collab-follow-label"),
+  collabFollowStopBtn: $("collab-follow-stop-btn"),
+  collabDraftsBar: $("collab-drafts-bar"),
+  collabCursorLayer: $("collab-cursor-layer"),
+  dagCursorLayer: $("dag-cursor-layer"),
   sidebarToggleBtn: $("sidebar-toggle-btn"),
   workspaceSidebar: $("workspace-sidebar"),
+  sbWorkspaceSelect: $("sb-workspace-select"),
+  sbNewTeamBtn: $("sb-new-team-btn"),
+  sbTeamManageBtn: $("sb-team-manage-btn"),
+  sbTeamRoleBadge: $("sb-team-role-badge"),
   sbNewChatBtn: $("sb-new-chat-btn"),
   sbNewProjectBtn: $("sb-new-project-btn"),
   sbMobileCloseBtn: $("sb-mobile-close-btn"),
@@ -270,9 +299,15 @@ const dom = {
   projectBanner: $("project-banner"),
   projectBannerName: $("project-banner-name"),
   projectBannerMeta: $("project-banner-meta"),
+  projectNotesBtn: $("project-notes-btn"),
   projectBannerDagBtn: $("project-banner-dag-btn"),
   projectBannerNewChatBtn: $("project-banner-new-chat-btn"),
   projectBannerCloseBtn: $("project-banner-close-btn"),
+  projectNotesPanel: $("project-notes-panel"),
+  projectNotesRev: $("project-notes-rev"),
+  projectNotesCarets: $("project-notes-carets"),
+  projectNotesCloseBtn: $("project-notes-close-btn"),
+  projectNotesTextarea: $("project-notes-textarea"),
   projectModal: $("project-modal"),
   projectModalTitle: $("project-modal-title"),
   projectModalCloseBtn: $("project-modal-close-btn"),
@@ -283,6 +318,36 @@ const dom = {
   projMode: $("proj-mode"),
   projSharedVbm: $("proj-shared-vbm"),
   projSubmitBtn: $("proj-submit-btn"),
+  teamModal: $("team-modal"),
+  teamModalTitle: $("team-modal-title"),
+  teamModalCloseBtn: $("team-modal-close-btn"),
+  teamCreateSection: $("team-create-section"),
+  teamCreateForm: $("team-create-form"),
+  teamNameInput: $("team-name-input"),
+  teamDescInput: $("team-desc-input"),
+  teamCreateSubmitBtn: $("team-create-submit-btn"),
+  teamManageSection: $("team-manage-section"),
+  teamManageForm: $("team-manage-form"),
+  teamManageName: $("team-manage-name"),
+  teamManageDesc: $("team-manage-desc"),
+  teamManageSaveBtn: $("team-manage-save-btn"),
+  teamOwnerAddWrap: $("team-owner-add-wrap"),
+  teamAddMemberForm: $("team-add-member-form"),
+  teamAddHandle: $("team-add-handle"),
+  teamAddRole: $("team-add-role"),
+  teamMembersList: $("team-members-list"),
+  teamOwnerInvitesWrap: $("team-owner-invites-wrap"),
+  teamCreateInviteForm: $("team-create-invite-form"),
+  teamInviteRole: $("team-invite-role"),
+  teamInviteTarget: $("team-invite-target"),
+  teamInvitesList: $("team-invites-list"),
+  teamDeleteBtn: $("team-delete-btn"),
+  joinInviteModal: $("join-invite-modal"),
+  joinInviteCloseBtn: $("join-invite-close-btn"),
+  joinInviteTeamName: $("join-invite-team-name"),
+  joinInviteDesc: $("join-invite-desc"),
+  joinInviteMeta: $("join-invite-meta"),
+  joinInviteAcceptBtn: $("join-invite-accept-btn"),
   exportModal: $("export-modal"),
   exportCloseBtn: $("export-close-btn"),
   expSummary: $("exp-summary"),
@@ -415,14 +480,17 @@ function syncBackdropVisibility() {
     dom.bridgeModal,
     dom.glAuthModal,
     dom.projectModal,
+    dom.teamModal,
+    dom.joinInviteModal,
   ].some((e) => e && !e.classList.contains("hidden"));
   dom.backdrop?.classList.toggle("hidden", !anyOpen);
 }
 
 function closeTopStackedModal() {
-  for (const el of [dom.projectModal, dom.glAuthModal, dom.bridgeModal, dom.publishModal, dom.trustModal, dom.exportModal]) {
+  for (const el of [dom.joinInviteModal, dom.teamModal, dom.projectModal, dom.glAuthModal, dom.bridgeModal, dom.publishModal, dom.trustModal, dom.exportModal]) {
     if (el && !el.classList.contains("hidden")) {
       el.classList.add("hidden");
+      syncBackdropVisibility();
       return true;
     }
   }
@@ -430,6 +498,9 @@ function closeTopStackedModal() {
 }
 
 function closeAllOverlays() {
+  const dagWasOpen = dom.dagDrawer && !dom.dagDrawer.classList.contains("hidden");
+  dom.joinInviteModal?.classList.add("hidden");
+  dom.teamModal?.classList.add("hidden");
   dom.projectModal?.classList.add("hidden");
   dom.glAuthModal?.classList.add("hidden");
   dom.bridgeModal?.classList.add("hidden");
@@ -442,6 +513,9 @@ function closeAllOverlays() {
   dom.explorerDrawer.classList.add("hidden");
   dom.settingsModal.classList.add("hidden");
   dom.backdrop.classList.add("hidden");
+  if (dagWasOpen) {
+    notifyViewState({ active_view: "chat" });
+  }
 }
 
 function openTrustModal(level = "OVERVIEW") {
@@ -627,7 +701,8 @@ async function handleGigaLeanLoginSubmit(ev) {
     renderGigaLeanProfileUI();
     refreshAutopilotJobs();
     syncWorkspaceAuthUI();
-    refreshWorkspace();
+    await refreshWorkspace({ reloadTeams: true });
+    reconnectCollab();
     showToast(`Signed in as @${res.profile.handle}`, "success");
   } catch (err) {
     if (dom.glAuthStatus) {
@@ -657,7 +732,8 @@ async function handleGigaLeanLogout() {
   renderGigaLeanProfileUI();
   refreshAutopilotJobs();
   syncWorkspaceAuthUI();
-  refreshWorkspace();
+  await refreshWorkspace({ reloadTeams: true });
+  reconnectCollab();
   showToast("Signed out of GigaLean", "success");
 }
 
@@ -863,6 +939,7 @@ function openDagDrawer(overrideSessionId = null, label = "") {
   dom.dagDrawer.classList.remove("hidden");
   renderDagView();
   refreshDag();
+  notifyViewState({ active_view: "dag", selected_dag_node_id: state.selectedDagNodeId || "" });
 }
 
 async function adoptTeamSession(sessionId, label) {
@@ -881,6 +958,7 @@ async function adoptTeamSession(sessionId, label) {
   dom.mobilePaneTabs.classList.add("hidden");
   dom.emptyState.classList.remove("hidden");
   syncDagSessionPill();
+  syncCollabRoom();
   closeAllOverlays();
   try {
     const dag = await fetchDag(sessionId);
@@ -1445,15 +1523,25 @@ function isNearBottom(el, threshold = 80) {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
 }
 
+function renderAuthorChipHtml(author) {
+  if (!author || (!author.handle && !author.display_name)) return "";
+  const label = author.handle ? `@${author.handle}` : author.display_name;
+  const av = author.avatar_url
+    ? `<img class="turn-author-avatar" src="${escapeHtml(safeUrl(author.avatar_url))}" alt="">`
+    : `<span class="turn-author-initials">${escapeHtml((author.handle || author.display_name || "?").slice(0, 2).toUpperCase())}</span>`;
+  return `<div class="turn-author-chip">${av}<span class="mono">${escapeHtml(label)}</span></div>`;
+}
+
 function createTurnDOM(turn) {
   showWorkspace();
+  const authorChip = renderAuthorChipHtml(turn.author);
 
   // Left pane turn
   const leftTurnEl = document.createElement("article");
   leftTurnEl.className = "turn";
   leftTurnEl.dataset.turnId = turn.turnId;
   leftTurnEl.innerHTML = `
-    <div class="user-bubble">${escapeHtml(turn.question)}</div>
+    <div class="user-bubble">${authorChip}<div class="user-bubble-text">${escapeHtml(turn.question)}</div></div>
     <div class="assistant-block">
       <div class="turn-meta-bar">
         <span class="badge badge--neutral left-model-badge">${escapeHtml(turn.modelName)}</span>
@@ -1473,7 +1561,7 @@ function createTurnDOM(turn) {
   rightTurnEl.className = "turn";
   rightTurnEl.dataset.turnId = turn.turnId;
   rightTurnEl.innerHTML = `
-    <div class="user-bubble">${escapeHtml(turn.question)}</div>
+    <div class="user-bubble">${authorChip}<div class="user-bubble-text">${escapeHtml(turn.question)}</div></div>
     <div class="assistant-block">
       <div class="turn-meta-bar">
         <span class="badge badge--emerald right-model-badge">${escapeHtml(turn.modelName)} · ${escapeHtml(turn.verifyMode)}</span>
@@ -1787,6 +1875,7 @@ function buildClaimCard(turn, claim) {
 
   const card = document.createElement("div");
   card.className = `claim-card claim-card--${trust}`;
+  card.dataset.claimId = claim.claim_id || claim.const_name || "";
 
   const subParts = [];
   if (claim.const_name) {
@@ -2181,7 +2270,49 @@ function renderFollowUpChip(turn) {
 
 /* ---------- On-Demand Verification & Cascade Withdrawal ---------- */
 
+function collabRequestCtx() {
+  return {
+    ...workspaceAuthCtx(),
+    peerId: getPeerId(),
+  };
+}
+
+function isTeamViewerReadOnly() {
+  return Boolean(state.activeTeamId && state.activeTeamRole === "viewer");
+}
+
+function currentAuthorObj() {
+  const p = state.gigaleanSession?.token ? state.gigaleanSession?.profile : null;
+  if (!p?.handle) return null;
+  return {
+    handle: p.handle,
+    display_name: p.display_name || p.handle,
+    avatar_url: p.avatar_url || "",
+  };
+}
+
+function ensureActiveChatId() {
+  if (!state.activeChatId) {
+    state.activeChatId = generateChatId();
+    syncCollabRoom();
+  }
+  return state.activeChatId;
+}
+
+function activeProjectInstructions() {
+  const proj = getActiveProject();
+  if (!proj) return "";
+  if (dom.projectNotesTextarea && !dom.projectNotesPanel?.classList.contains("hidden")) {
+    return (dom.projectNotesTextarea.value || "").trim();
+  }
+  return (proj.instructions || "").trim();
+}
+
 async function handleVerifyClaim(turn, claim, buttonEl) {
+  if (isTeamViewerReadOnly()) {
+    showToast("Viewers have read-only access in this team", "warn");
+    return;
+  }
   if (buttonEl) {
     buttonEl.disabled = true;
     buttonEl.textContent = "Verifying…";
@@ -2204,7 +2335,8 @@ async function handleVerifyClaim(turn, claim, buttonEl) {
         allow_repair: true,
         use_global_cache: state.useGlobalCache,
       },
-      state.apiKeys
+      state.apiKeys,
+      collabRequestCtx()
     );
 
     upsertClaim(turn, res.claim);
@@ -2234,6 +2366,10 @@ async function handleVerifyClaim(turn, claim, buttonEl) {
 }
 
 async function handleWithdraw(payload, buttonEl) {
+  if (isTeamViewerReadOnly()) {
+    showToast("Viewers have read-only access in this team", "warn");
+    return;
+  }
   if (buttonEl) {
     buttonEl.disabled = true;
     buttonEl.textContent = "Withdrawing…";
@@ -2242,7 +2378,7 @@ async function handleWithdraw(payload, buttonEl) {
   const targetSession = getActiveDagSessionId();
   const isChatSession = targetSession === state.sessionId;
   try {
-    const res = await withdrawBlock(targetSession, payload);
+    const res = await withdrawBlock(targetSession, payload, collabRequestCtx());
     const retiredIds = new Set(res.retired_block_ids || []);
     const retiredNames = new Set(res.retired_const_names || []);
     if (res.root_const_name) retiredNames.add(res.root_const_name);
@@ -2323,6 +2459,10 @@ async function handleProbeRetired(constName, buttonEl, slotEl) {
 }
 
 async function handleWhatIf(constName, newCode, btnEl, resultEl) {
+  if (isTeamViewerReadOnly()) {
+    showToast("Viewers have read-only access in this team", "warn");
+    return;
+  }
   const trimmed = (newCode || "").trim();
   if (!trimmed) return;
   if (btnEl) {
@@ -2333,10 +2473,14 @@ async function handleWhatIf(constName, newCode, btnEl, resultEl) {
   resultEl.innerHTML = '<span class="streaming-placeholder"><span class="spinner"></span>Withdrawing premise and re-verifying downstream cone in Lean 4.36…</span>';
 
   try {
-    const res = await runWhatIfSurgery(getActiveDagSessionId(), {
-      const_name: constName,
-      new_lean_code: trimmed,
-    });
+    const res = await runWhatIfSurgery(
+      getActiveDagSessionId(),
+      {
+        const_name: constName,
+        new_lean_code: trimmed,
+      },
+      collabRequestCtx()
+    );
     if (res.dag) {
       applyDagUpdate(res.dag);
     }
@@ -2392,6 +2536,7 @@ function renderDagView() {
   renderDagSvg(dom.dagSvgWrap, dag, state.selectedDagNodeId, (nodeId) => {
     state.selectedDagNodeId = nodeId;
     renderDagView();
+    notifyViewState({ active_view: "dag", selected_dag_node_id: nodeId || "" });
   });
   renderDagInspector(dom.dagInspector, dag, state.selectedDagNodeId, handleWithdraw, handleProbeRetired, handleWhatIf);
 
@@ -2431,7 +2576,9 @@ function upsertStep(turn, step) {
   }
 }
 
-function makeStreamEventHandler(turn, turnElsMap) {
+const remoteTurnHandlers = new Map();
+
+function makeStreamEventHandler(turn, turnElsMap, { isRemote = false } = {}) {
   const rekeyTurn = (serverTurnId) => {
     if (!serverTurnId || serverTurnId === turn.turnId) return;
     const refs = turnElsMap.get(turn.turnId);
@@ -2454,6 +2601,9 @@ function makeStreamEventHandler(turn, turnElsMap) {
 
     switch (eventName) {
       case "turn.start": {
+        if (data.author && !turn.author) {
+          turn.author = data.author;
+        }
         if (data.model_name) {
           turn.modelName = data.model_name;
           turn.left.modelName = data.model_name;
@@ -2512,7 +2662,7 @@ function makeStreamEventHandler(turn, turnElsMap) {
         renderTurnActions(turn, "left");
         updatePaneHeaders();
         saveSessionTurns(state.sessionId, state.turns, state.totals);
-        scheduleChatPersist();
+        if (!isRemote) scheduleChatPersist();
         scrollPaneToBottom(dom.leftTurns);
         break;
       }
@@ -2603,7 +2753,7 @@ function makeStreamEventHandler(turn, turnElsMap) {
         renderFollowUpChip(turn);
         updatePaneHeaders();
         saveSessionTurns(state.sessionId, state.turns, state.totals);
-        scheduleChatPersist();
+        if (!isRemote) scheduleChatPersist();
         scrollPaneToBottom(dom.rightTurns);
         break;
       }
@@ -2637,8 +2787,100 @@ function makeStreamEventHandler(turn, turnElsMap) {
   };
 }
 
+function handleRemoteStreamEvent(msg) {
+  if (!msg || !msg.event) return;
+  const ev = msg.event;
+  const data = msg.data && typeof msg.data === "object" ? msg.data : {};
+  const turnId = data.turn_id || msg.turn_id || "";
+  if (!turnId && ev !== "dag.update") return;
+  if (ev === "dag.update") {
+    applyDagUpdate(data);
+    return;
+  }
+
+  let turn = state.turns.find((t) => t.turnId === turnId);
+  let handler = remoteTurnHandlers.get(turnId);
+  if (!turn) {
+    turn = createTurn({
+      turnId,
+      question: data.question || msg.question || "Teammate query",
+      model: data.model || state.model,
+      verifyMode: data.verify_mode || "verify",
+      sandboxId: data.sandbox_id || "",
+      defaultWithdrawConst: data.default_withdraw_const || "",
+      author: data.author || msg.author || null,
+    });
+    state.turns.push(turn);
+    createTurnDOM(turn);
+  }
+  if (!handler) {
+    handler = makeStreamEventHandler(turn, turnEls, { isRemote: true });
+    remoteTurnHandlers.set(turnId, handler);
+  }
+  handler(ev, data);
+  if (ev === "turn.done") {
+    remoteTurnHandlers.delete(turnId);
+  }
+}
+
+function handleRemoteDagSync(msg) {
+  if (!msg || !msg.dag) return;
+  applyDagUpdate(msg.dag);
+  const actorLabel = msg.actor?.handle ? `@${msg.actor.handle}` : msg.actor?.display_name || "A teammate";
+
+  if (msg.action === "verify_claim" && msg.claim) {
+    let touched = false;
+    for (const turn of state.turns) {
+      const idx = (turn.right?.claims || []).findIndex(
+        (c) =>
+          (msg.claim.claim_id && c.claim_id === msg.claim.claim_id) ||
+          (msg.claim.const_name && c.const_name === msg.claim.const_name)
+      );
+      if (idx >= 0) {
+        turn.right.claims[idx] = { ...turn.right.claims[idx], ...msg.claim };
+        renderClaims(turn);
+        touched = true;
+      }
+    }
+    if (touched) saveSessionTurns(state.sessionId, state.turns, state.totals);
+    if (msg.claim.const_name) {
+      showToast(`${actorLabel} verified ${msg.claim.const_name}`, "success");
+    }
+  } else if (msg.action === "withdraw") {
+    const retiredIds = new Set(msg.retired_block_ids || []);
+    const retiredNames = new Set(msg.retired_const_names || []);
+    if (msg.root_const_name) retiredNames.add(msg.root_const_name);
+    for (const turn of state.turns) {
+      let touched = false;
+      for (const c of turn.right?.claims || []) {
+        if (
+          (c.block_id && retiredIds.has(c.block_id)) ||
+          (c.const_name && retiredNames.has(c.const_name))
+        ) {
+          c.trust_level = "WITHDRAWN";
+          touched = true;
+        }
+      }
+      if (touched) renderClaims(turn);
+      if (touched || (turn.defaultWithdrawConst && retiredNames.has(turn.defaultWithdrawConst))) {
+        renderFollowUpChip(turn);
+      }
+    }
+    saveSessionTurns(state.sessionId, state.turns, state.totals);
+    showToast(`${actorLabel} withdrew ${msg.root_const_name || "a block"}`, "warn");
+  } else if (msg.action === "what_if") {
+    showToast(`${actorLabel} ran What-If surgery on ${msg.const_name || "a block"}`, "warn");
+  }
+}
+
 async function runSandboxScenario(scenario, recipientModel = "neon") {
   if (!scenario || state.streaming) return;
+  if (isTeamViewerReadOnly()) {
+    showToast("Viewers have read-only access in this team", "warn");
+    return;
+  }
+  const chatId = ensureActiveChatId();
+  clearLocalTyping();
   const tempTurnId = `sb_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
   const turn = createTurn({
     turnId: tempTurnId,
@@ -2647,6 +2889,7 @@ async function runSandboxScenario(scenario, recipientModel = "neon") {
     verifyMode: "verify",
     sandboxId: scenario.id,
     defaultWithdrawConst: scenario.default_withdraw_const || "",
+    author: currentAuthorObj(),
   });
   state.turns.push(turn);
   createTurnDOM(turn);
@@ -2677,12 +2920,16 @@ async function runSandboxScenario(scenario, recipientModel = "neon") {
             race_llm: false,
             skip_left: true,
             model_override: getActiveModelOverride(recipientModel),
+            chat_id: chatId,
+            project_id: state.activeProjectId || null,
+            team_id: state.activeTeamId || null,
           },
           state.apiKeys,
           (ev, data) => {
             if (ev !== "turn.done") handleEvent(ev, data);
           },
-          controller.signal
+          controller.signal,
+          collabRequestCtx()
         ),
       ]);
       handleEvent("turn.done", { turn_id: turn.turnId });
@@ -2695,10 +2942,14 @@ async function runSandboxScenario(scenario, recipientModel = "neon") {
           use_global_cache: false,
           race_llm: Boolean(dom.sandboxRaceToggle?.checked),
           model_override: getActiveModelOverride(recipientModel),
+          chat_id: chatId,
+          project_id: state.activeProjectId || null,
+          team_id: state.activeTeamId || null,
         },
         state.apiKeys,
         handleEvent,
-        controller.signal
+        controller.signal,
+        collabRequestCtx()
       );
     }
   } catch (err) {
@@ -2724,7 +2975,13 @@ async function runSandboxScenario(scenario, recipientModel = "neon") {
 async function sendMessage(rawMessage, followUp = "") {
   const message = rawMessage.trim();
   if (!message || state.streaming) return;
+  if (isTeamViewerReadOnly()) {
+    showToast("Viewers have read-only access in this team", "warn");
+    return;
+  }
 
+  const chatId = ensureActiveChatId();
+  clearLocalTyping();
   const historyLeft = buildHistory("left");
   const historyRight = buildHistory("right");
 
@@ -2735,6 +2992,7 @@ async function sendMessage(rawMessage, followUp = "") {
     model: state.model,
     verifyMode: state.verifyMode,
     followUp,
+    author: currentAuthorObj(),
   });
 
   state.turns.push(turn);
@@ -2757,6 +3015,10 @@ async function sendMessage(rawMessage, followUp = "") {
     model_override: getActiveModelOverride(),
     history_left: historyLeft,
     history_right: historyRight,
+    chat_id: chatId,
+    project_id: state.activeProjectId || null,
+    team_id: state.activeTeamId || null,
+    instructions: activeProjectInstructions(),
   };
 
   const handleEvent = makeStreamEventHandler(turn, turnEls);
@@ -2780,7 +3042,7 @@ async function sendMessage(rawMessage, followUp = "") {
         onEvent: handleEvent,
       });
     } else {
-      await streamChat(payload, state.apiKeys, handleEvent, controller.signal);
+      await streamChat(payload, state.apiKeys, handleEvent, controller.signal, collabRequestCtx());
     }
   } catch (err) {
     const refs = turnEls.get(turn.turnId);
@@ -2865,6 +3127,10 @@ async function handleExplorerSearch(ev) {
 
 async function handleDirectVerify(ev) {
   ev.preventDefault();
+  if (isTeamViewerReadOnly()) {
+    showToast("Viewers have read-only access in this team", "warn");
+    return;
+  }
   const leanCode = dom.directCode.value.trim();
   if (!leanCode) return;
 
@@ -2883,7 +3149,8 @@ async function handleDirectVerify(ev) {
         allow_repair: false,
         use_global_cache: state.useGlobalCache,
       },
-      state.apiKeys
+      state.apiKeys,
+      collabRequestCtx()
     );
 
     if (res.dag) {
@@ -2946,6 +3213,7 @@ async function loadChatDetail(detail) {
     }
   }
   renderProjectBanner();
+  syncCollabRoom();
 }
 
 async function handleNewChat(targetProjectId = undefined, { skipFlush = false } = {}) {
@@ -3003,6 +3271,7 @@ async function handleNewChat(targetProjectId = undefined, { skipFlush = false } 
   updatePaneHeaders();
   renderProjectBanner();
   renderDagView();
+  syncCollabRoom();
   if (window.location.search) {
     window.history.replaceState(null, "", window.location.pathname);
   }
@@ -3128,6 +3397,58 @@ function bindEvents() {
       startNewChat: (pid, opts) => handleNewChat(pid, opts),
       loadChatDetail: (detail) => loadChatDetail(detail),
       openProjectDag: (sessionId, label) => openDagDrawer(sessionId, label),
+      openGigaLeanAuth: () => openGigaLeanAuthModal(),
+      onRoomChanged: () => syncCollabRoom(),
+      onOpenProjectNotes: (proj) => {
+        loadProjectNotesSnapshot({
+          project_id: proj.project_id,
+          text: proj.instructions || "",
+          rev: proj.instructions_rev || 0,
+        });
+        syncCollabRoom();
+      },
+    },
+  });
+
+  initCollab({
+    dom,
+    state,
+    callbacks: {
+      showToast,
+      onRemoteStreamEvent: handleRemoteStreamEvent,
+      onRemoteDagSync: handleRemoteDagSync,
+      onWorkspaceSync: () => {
+        refreshWorkspace();
+      },
+      onTeamSync: () => {
+        refreshTeams();
+      },
+      openDagForFollow: (nodeId) => {
+        if (dom.dagDrawer?.classList.contains("hidden")) {
+          openDagDrawer();
+        }
+        if (nodeId && state.selectedDagNodeId !== nodeId) {
+          state.selectedDagNodeId = nodeId;
+          renderDagView();
+        }
+      },
+      openProjectNotesForFollow: () => {
+        if (state.activeProjectId) {
+          toggleProjectNotesPanel(true);
+        }
+      },
+      openChatForFollow: (chatId) => {
+        if (chatId && chatId !== state.activeChatId) {
+          openChatById(chatId);
+        }
+      },
+      saveProjectInstructionsFallback: async (projectId, text) => {
+        try {
+          await updateProject(projectId, { instructions: text }, workspaceAuthCtx());
+        } catch {
+          // Best-effort offline/disconnected fallback
+        }
+      },
     },
   });
 
@@ -3238,7 +3559,10 @@ function bindEvents() {
     btn.addEventListener("click", () => setMobilePane(btn.dataset.pane));
   });
 
-  dom.queryInput.addEventListener("input", autoResizeTextarea);
+  dom.queryInput.addEventListener("input", () => {
+    autoResizeTextarea();
+    notifyLocalTyping(dom.queryInput.value);
+  });
   dom.queryInput.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && !ev.shiftKey) {
       ev.preventDefault();
@@ -3390,6 +3714,7 @@ async function bootstrap() {
   const shareParam = (params.get("share") || "").trim();
   const sandboxParam = (params.get("sandbox") || "").trim();
   const queryParam = (params.get("q") || "").trim();
+  const joinParam = (params.get("join") || "").trim();
   const modelParam = (params.get("model") || "").trim().toLowerCase();
   const modeParam = (params.get("mode") || "").trim().toLowerCase();
   const raceParam = params.get("race");
@@ -3484,7 +3809,11 @@ async function bootstrap() {
     testBridgeConnection({ silent: true });
   }
   await restoreGigaLeanSession();
-  refreshWorkspace();
+  await refreshWorkspace({ reloadTeams: true });
+  reconnectCollab();
+  if (joinParam) {
+    handlePendingJoinInvite(joinParam);
+  }
 
   // Periodically refresh live GigaLean corpus counts in visible tabs
   setInterval(async () => {

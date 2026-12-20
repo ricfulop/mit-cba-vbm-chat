@@ -15,14 +15,14 @@ import {
   streamAutopilotExplain,
   streamAutopilotJobEvents,
   verifyClaim,
-} from "./api.js?v=20261219g";
+} from "./api.js?v=20261219h";
 import {
   escapeHtml,
   formatCompactNumber,
   formatMs,
   renderInlineRichSafe,
   renderRichContent,
-} from "./render.js?v=20261219g";
+} from "./render.js?v=20261219h";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const TEAM_COLORS = [

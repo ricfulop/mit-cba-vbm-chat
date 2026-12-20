@@ -15,7 +15,7 @@ import secrets
 import time
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -23,6 +23,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from vbm_v8.protocol import LEAN_COMMIT
 
 from . import DEMO_ROOT
+from .collab import CollabHub, PeerConnection, color_for_handle
 from .config import Settings
 from .gigalean import GigaLeanBridge, GigaLeanBridgeError, GigaLeanOffline
 from .llm import ApiKeys, LlmRouter
@@ -72,6 +73,16 @@ from .models import (
     ProjectCreateRequest,
     ProjectSummary,
     ProjectUpdateRequest,
+    TeamCreateRequest,
+    TeamDetail,
+    TeamInviteCreateRequest,
+    TeamInviteInfo,
+    TeamInvitePreview,
+    TeamMemberAddRequest,
+    TeamMemberInfo,
+    TeamMemberRoleRequest,
+    TeamSummary,
+    TeamUpdateRequest,
     WorkspaceClaimResponse,
 )
 from .autoresearch import AutopilotEngine, build_topological_lean_bundle, list_challenges
@@ -237,6 +248,7 @@ def create_app(
     stores = stores or SessionStoreManager(settings)
     job_store = JobStore(settings.data_dir / "autoresearch_jobs.db")
     workspace_store = WorkspaceStore(settings.data_dir / "workspace.db")
+    collab_hub = CollabHub()
     orchestrator = ChatOrchestrator(settings, verifier, gigalean, llm, stores, lean_state=lean_state)
     autopilot = AutopilotEngine(settings, verifier, gigalean, llm, stores, lean_state=lean_state)
     job_runner = JobRunner(autopilot, job_store)
@@ -319,6 +331,8 @@ def create_app(
             "X-OpenAI-Api-Key",
             "X-GigaLean-Key",
             "X-Vbm-Client-Id",
+            "X-Vbm-Team-Id",
+            "X-Vbm-Peer-Id",
         ],
     )
     app.state.settings = settings
@@ -327,6 +341,7 @@ def create_app(
     app.state.job_store = job_store
     app.state.job_runner = job_runner
     app.state.workspace_store = workspace_store
+    app.state.collab_hub = collab_hub
     app.state.stores = stores
     app.state.lean_state = lean_state
 
@@ -475,11 +490,153 @@ def create_app(
     async def sandbox_scenarios() -> list[SandboxScenario]:
         return list_scenarios()
 
+    def _author_from_profile(profile: GigaLeanProfile | None, client_id: str = "") -> dict[str, Any]:
+        if profile is not None:
+            return {
+                "handle": profile.handle,
+                "display_name": profile.display_name or profile.handle,
+                "avatar_url": profile.avatar_url or "",
+                "color": color_for_handle(profile.handle),
+                "authenticated": True,
+            }
+        short = (client_id or "guest")[-6:]
+        guest_handle = f"guest_{short}"
+        return {
+            "handle": guest_handle,
+            "display_name": "Guest",
+            "avatar_url": "",
+            "color": color_for_handle(guest_handle),
+            "authenticated": False,
+        }
+
+    def _new_turn_accumulator(
+        *,
+        question: str,
+        model: str,
+        verify_mode: str,
+        author: dict[str, Any],
+        sandbox_id: str = "",
+    ) -> dict[str, Any]:
+        return {
+            "turnId": "",
+            "question": question,
+            "model": model,
+            "verifyMode": verify_mode,
+            "sandboxId": sandbox_id or None,
+            "defaultWithdrawConst": "",
+            "author": author,
+            "left": {
+                "text": "",
+                "done": False,
+                "elapsedMs": None,
+                "inputTokens": 0,
+                "outputTokens": 0,
+                "modelName": model,
+                "error": None,
+            },
+            "right": {
+                "text": "",
+                "done": False,
+                "elapsedMs": None,
+                "inputTokens": 0,
+                "outputTokens": 0,
+                "modelName": model,
+                "steps": [],
+                "gigalean": None,
+                "claims": [],
+                "cacheHits": 0,
+                "verifiedCount": 0,
+                "reusedCount": 0,
+                "error": None,
+            },
+        }
+
+    def _apply_event_to_turn_acc(acc: dict[str, Any], name: str, payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        tid = payload.get("turn_id")
+        if tid and not acc["turnId"]:
+            acc["turnId"] = str(tid)
+        if name == "turn.start":
+            if payload.get("model_name"):
+                acc["left"]["modelName"] = str(payload["model_name"])
+                acc["right"]["modelName"] = str(payload["model_name"])
+            if payload.get("sandbox_id"):
+                acc["sandboxId"] = str(payload["sandbox_id"])
+            if payload.get("default_withdraw_const"):
+                acc["defaultWithdrawConst"] = str(payload["default_withdraw_const"])
+        elif name == "left.delta":
+            acc["left"]["text"] += str(payload.get("text") or "")
+        elif name == "left.done":
+            acc["left"]["done"] = True
+            if isinstance(payload.get("text"), str) and len(payload["text"]) >= len(acc["left"]["text"]):
+                acc["left"]["text"] = payload["text"]
+            acc["left"]["elapsedMs"] = payload.get("elapsed_ms")
+            acc["left"]["inputTokens"] = int(payload.get("input_tokens") or 0)
+            acc["left"]["outputTokens"] = int(payload.get("output_tokens") or 0)
+            acc["left"]["error"] = payload.get("error")
+        elif name == "right.step":
+            steps = acc["right"]["steps"]
+            sid = payload.get("step_id")
+            idx = next((i for i, s in enumerate(steps) if s.get("step_id") == sid), -1)
+            if idx >= 0:
+                steps[idx] = {**steps[idx], **payload}
+            else:
+                steps.append(dict(payload))
+        elif name == "right.gigalean":
+            acc["right"]["gigalean"] = dict(payload)
+        elif name == "right.delta":
+            acc["right"]["text"] += str(payload.get("text") or "")
+        elif name == "right.claim" and isinstance(payload.get("claim"), dict):
+            claims = acc["right"]["claims"]
+            cid = payload["claim"].get("claim_id")
+            idx = next((i for i, c in enumerate(claims) if c.get("claim_id") == cid), -1)
+            if idx >= 0:
+                claims[idx] = {**claims[idx], **payload["claim"]}
+            else:
+                claims.append(dict(payload["claim"]))
+        elif name == "right.done":
+            acc["right"]["done"] = True
+            if isinstance(payload.get("text"), str) and len(payload["text"]) >= len(acc["right"]["text"]):
+                acc["right"]["text"] = payload["text"]
+            acc["right"]["elapsedMs"] = payload.get("elapsed_ms")
+            acc["right"]["inputTokens"] = int(payload.get("input_tokens") or 0)
+            acc["right"]["outputTokens"] = int(payload.get("output_tokens") or 0)
+            if isinstance(payload.get("claims"), list):
+                acc["right"]["claims"] = list(payload["claims"])
+            acc["right"]["cacheHits"] = int(payload.get("cache_hits") or 0)
+            acc["right"]["verifiedCount"] = int(payload.get("verified_count") or 0)
+            acc["right"]["reusedCount"] = int(payload.get("reused_count") or 0)
+            acc["right"]["error"] = payload.get("error")
+
     @app.post("/api/sandbox/run")
     async def sandbox_run(req: SandboxRunRequest, request: Request) -> StreamingResponse:
         _rate_limit(request)
         _check_session(req.session_id)
         _admit_session(req.session_id)
+        _tok, profile = await _resolve_gigalean_user(request)
+        sender_peer_id = (request.headers.get("x-vbm-peer-id") or "").strip()
+        cid_hdr = (request.headers.get("x-vbm-client-id") or "").strip()
+        author = _author_from_profile(profile, cid_hdr)
+        chat_id = (req.chat_id or "").strip() if req.chat_id else ""
+        scope_key = ""
+        owner_handle = profile.handle if profile else ""
+        if req.team_id or request.headers.get("x-vbm-team-id"):
+            scope_key, owner_handle, _role = await _resolve_workspace_scope(
+                request, require_write=True, team_id_override=req.team_id
+            )
+        elif chat_id:
+            with suppress(HTTPException):
+                scope_key, owner_handle, _role = await _resolve_workspace_scope(request, require_write=True)
+        sc_match = next((s for s in list_scenarios() if s.id == req.scenario_id), None)
+        question_label = f"[{sc_match.figure}] {sc_match.title}" if sc_match else f"Sandbox {req.scenario_id}"
+        acc = _new_turn_accumulator(
+            question=question_label,
+            model=req.recipient_model.value,
+            verify_mode="verify",
+            author=author,
+            sandbox_id=req.scenario_id,
+        )
 
         async def gen() -> AsyncIterator[str]:
             agen = stream_sandbox_turn(
@@ -506,8 +663,47 @@ def create_app(
                     except StopAsyncIteration:
                         nxt = None
                         break
+                    if name == "turn.start" and isinstance(payload, dict):
+                        payload = {**payload, "author": author, "question": question_label}
+                    _apply_event_to_turn_acc(acc, name, payload)
+                    if chat_id:
+                        await collab_hub.broadcast_chat(
+                            chat_id,
+                            {
+                                "type": "turn.stream",
+                                "chat_id": chat_id,
+                                "session_id": req.session_id,
+                                "event": name,
+                                "data": payload,
+                                "author": author,
+                                "question": question_label,
+                            },
+                            exclude_peer_id=sender_peer_id,
+                        )
+                    if name == "dag.update" and isinstance(payload, dict):
+                        await collab_hub.broadcast_session(
+                            req.session_id,
+                            {"type": "dag.sync", "session_id": req.session_id, "dag": payload, "action": "sandbox", "actor": author},
+                            exclude_peer_id=sender_peer_id,
+                        )
                     yield _sse(name, payload)
                     nxt = asyncio.ensure_future(agen.__anext__())
+                if chat_id and scope_key and acc["turnId"] and chat_id_re.fullmatch(chat_id):
+                    with suppress(Exception):
+                        await asyncio.to_thread(
+                            workspace_store.append_or_update_turn,
+                            chat_id,
+                            scope_key,
+                            owner_handle,
+                            acc,
+                            session_id=req.session_id,
+                            project_id=req.project_id,
+                            model=req.recipient_model.value,
+                            verify_mode="verify",
+                        )
+                        await collab_hub.broadcast_scope(
+                            scope_key, {"type": "workspace.sync", "reason": "turn_saved", "chat_id": chat_id}
+                        )
             except Exception as exc:
                 nxt = None
                 log.error("sandbox stream failed: %s", type(exc).__name__)
@@ -547,7 +743,7 @@ def create_app(
         if body.session_id != session_id:
             raise HTTPException(status_code=422, detail="session_id mismatch")
         try:
-            return await run_what_if_surgery(
+            res = await run_what_if_surgery(
                 session_id,
                 body.const_name,
                 body.new_lean_code,
@@ -561,6 +757,21 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        _tok, profile = await _resolve_gigalean_user(request)
+        sender_peer_id = (request.headers.get("x-vbm-peer-id") or "").strip()
+        await collab_hub.broadcast_session(
+            session_id,
+            {
+                "type": "dag.sync",
+                "session_id": session_id,
+                "dag": res.dag.model_dump(mode="json"),
+                "action": "what_if",
+                "const_name": body.const_name,
+                "actor": _author_from_profile(profile, request.headers.get("x-vbm-client-id") or ""),
+            },
+            exclude_peer_id=sender_peer_id,
+        )
+        return res
 
     @app.get("/api/autopilot/challenges", response_model=list[AutopilotChallenge])
     async def autopilot_challenges() -> list[AutopilotChallenge]:
@@ -703,20 +914,266 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Unknown GigaLean researcher: {handle}")
         return profile
 
-    # ------------------------------------------------------------------ Projects & Chat History
+    # ------------------------------------------------------------------ Projects, Chat History & Teams
     client_id_re = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
     chat_id_re = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
+    team_id_re = re.compile(r"^team_[a-f0-9]{8,24}$")
 
-    async def _resolve_workspace_scope(request: Request) -> tuple[str, str]:
+    async def _require_gigalean_user(request: Request) -> GigaLeanProfile:
         _tok, profile = await _resolve_gigalean_user(request)
+        if profile is None:
+            raise HTTPException(status_code=401, detail="Sign in with GigaLean first.")
+        await asyncio.to_thread(
+            workspace_store.sync_member_profile,
+            profile.handle,
+            display_name=profile.display_name,
+            avatar_url=profile.avatar_url,
+            affiliation=profile.affiliation,
+        )
+        return profile
+
+    async def _resolve_workspace_scope(
+        request: Request,
+        *,
+        require_write: bool = False,
+        team_id_override: str | None = None,
+    ) -> tuple[str, str, str]:
+        """Return ``(scope_key, owner_handle, role)`` honoring optional ``X-Vbm-Team-Id``."""
+        team_id = (
+            team_id_override
+            or request.headers.get("x-vbm-team-id")
+            or request.query_params.get("team_id")
+            or ""
+        ).strip()
+        _tok, profile = await _resolve_gigalean_user(request)
+        if team_id:
+            if not team_id_re.fullmatch(team_id):
+                raise HTTPException(status_code=422, detail="Invalid team_id format.")
+            if profile is None:
+                raise HTTPException(status_code=401, detail="Sign in with GigaLean to access team workspaces.")
+            role = await asyncio.to_thread(workspace_store.get_member_role, team_id, profile.handle)
+            if role is None:
+                raise HTTPException(status_code=403, detail="You are not a member of this team.")
+            if require_write and role == "viewer":
+                raise HTTPException(status_code=403, detail="Viewers have read-only access in this team.")
+            return f"team:{team_id}", profile.handle, role
         if profile is not None:
-            return f"gl:{profile.handle}", profile.handle
+            return f"gl:{profile.handle}", profile.handle, "owner"
         cid = (request.headers.get("x-vbm-client-id") or "").strip()
         if cid and client_id_re.fullmatch(cid):
-            return f"guest:{cid}", ""
+            return f"guest:{cid}", "", "owner"
         raise HTTPException(
             status_code=400, detail="Missing X-Vbm-Client-Id header or GigaLean sign-in."
         )
+
+    # ------------------------------------------------------------------ Teams CRUD, Members & Invites
+    @app.get("/api/teams", response_model=list[TeamSummary])
+    async def list_teams(request: Request) -> list[TeamSummary]:
+        profile = await _require_gigalean_user(request)
+        rows = await asyncio.to_thread(workspace_store.list_teams_for_handle, profile.handle)
+        return [TeamSummary.model_validate(r) for r in rows]
+
+    @app.post("/api/teams", response_model=TeamSummary)
+    async def create_team(req: TeamCreateRequest, request: Request) -> TeamSummary:
+        _rate_limit(request)
+        profile = await _require_gigalean_user(request)
+        try:
+            raw = await asyncio.to_thread(
+                workspace_store.create_team,
+                name=req.name,
+                description=req.description,
+                creator_handle=profile.handle,
+                creator_display_name=profile.display_name or profile.handle,
+                creator_avatar_url=profile.avatar_url or "",
+                creator_affiliation=profile.affiliation or "",
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return TeamSummary.model_validate(raw)
+
+    @app.get("/api/teams/invites/{token}", response_model=TeamInvitePreview)
+    async def preview_team_invite(token: str) -> TeamInvitePreview:
+        raw = await asyncio.to_thread(workspace_store.get_invite_preview, token)
+        return TeamInvitePreview.model_validate(raw)
+
+    @app.post("/api/teams/invites/{token}/accept", response_model=TeamSummary)
+    async def accept_team_invite(token: str, request: Request) -> TeamSummary:
+        _rate_limit(request)
+        profile = await _require_gigalean_user(request)
+        try:
+            raw = await asyncio.to_thread(
+                workspace_store.accept_invite,
+                token,
+                handle=profile.handle,
+                display_name=profile.display_name or profile.handle,
+                avatar_url=profile.avatar_url or "",
+                affiliation=profile.affiliation or "",
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await collab_hub.broadcast_scope(
+            f"team:{raw['team_id']}",
+            {"type": "team.sync", "team_id": raw["team_id"], "reason": "member_joined", "handle": profile.handle},
+        )
+        return TeamSummary.model_validate(raw)
+
+    @app.get("/api/teams/{team_id}", response_model=TeamDetail)
+    async def get_team_detail(team_id: str, request: Request) -> TeamDetail:
+        profile = await _require_gigalean_user(request)
+        raw = await asyncio.to_thread(workspace_store.get_team_detail, team_id, profile.handle)
+        if raw is None:
+            raise HTTPException(status_code=404, detail=f"Team not found or access denied: {team_id}")
+        return TeamDetail.model_validate(raw)
+
+    @app.patch("/api/teams/{team_id}", response_model=TeamSummary)
+    async def update_team(team_id: str, req: TeamUpdateRequest, request: Request) -> TeamSummary:
+        profile = await _require_gigalean_user(request)
+        role = await asyncio.to_thread(workspace_store.get_member_role, team_id, profile.handle)
+        if role != "owner":
+            raise HTTPException(status_code=403, detail="Only team owners can update team settings.")
+        raw = await asyncio.to_thread(
+            workspace_store.update_team, team_id, name=req.name, description=req.description
+        )
+        if raw is None:
+            raise HTTPException(status_code=404, detail=f"Unknown team: {team_id}")
+        await collab_hub.broadcast_scope(
+            f"team:{team_id}", {"type": "team.sync", "team_id": team_id, "reason": "updated"}
+        )
+        return TeamSummary.model_validate(raw)
+
+    @app.delete("/api/teams/{team_id}")
+    async def delete_team(team_id: str, request: Request) -> dict[str, Any]:
+        profile = await _require_gigalean_user(request)
+        role = await asyncio.to_thread(workspace_store.get_member_role, team_id, profile.handle)
+        if role != "owner":
+            raise HTTPException(status_code=403, detail="Only team owners can delete a team.")
+        deleted, orphaned = await asyncio.to_thread(workspace_store.delete_team, team_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Unknown team: {team_id}")
+        for sid in orphaned:
+            with suppress(Exception):
+                await asyncio.to_thread(stores.delete_session, sid)
+        await collab_hub.broadcast_scope(
+            f"team:{team_id}", {"type": "team.sync", "team_id": team_id, "reason": "deleted"}
+        )
+        return {"ok": True, "deleted": True}
+
+    @app.post("/api/teams/{team_id}/members", response_model=TeamMemberInfo)
+    async def add_team_member(
+        team_id: str, req: TeamMemberAddRequest, request: Request
+    ) -> TeamMemberInfo:
+        _rate_limit(request)
+        profile = await _require_gigalean_user(request)
+        role = await asyncio.to_thread(workspace_store.get_member_role, team_id, profile.handle)
+        if role != "owner":
+            raise HTTPException(status_code=403, detail="Only team owners can add members.")
+        target = req.handle.strip().lstrip("@").lower()
+        display_name, avatar_url, affiliation = "", "", ""
+        with suppress(Exception):
+            gl_prof = await gigalean.get_profile(target)
+            if gl_prof is not None:
+                display_name = gl_prof.display_name or ""
+                avatar_url = gl_prof.avatar_url or ""
+                affiliation = gl_prof.affiliation or ""
+        try:
+            raw = await asyncio.to_thread(
+                workspace_store.add_or_update_member,
+                team_id,
+                handle=target,
+                role=req.role.value,
+                display_name=display_name,
+                avatar_url=avatar_url,
+                affiliation=affiliation,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        await collab_hub.broadcast_scope(
+            f"team:{team_id}", {"type": "team.sync", "team_id": team_id, "reason": "member_added", "handle": target}
+        )
+        return TeamMemberInfo.model_validate(raw)
+
+    @app.patch("/api/teams/{team_id}/members/{handle}", response_model=TeamMemberInfo)
+    async def change_team_member_role(
+        team_id: str, handle: str, req: TeamMemberRoleRequest, request: Request
+    ) -> TeamMemberInfo:
+        profile = await _require_gigalean_user(request)
+        role = await asyncio.to_thread(workspace_store.get_member_role, team_id, profile.handle)
+        if role != "owner":
+            raise HTTPException(status_code=403, detail="Only team owners can change member roles.")
+        try:
+            raw = await asyncio.to_thread(
+                workspace_store.update_member_role, team_id, handle, req.role.value
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await collab_hub.broadcast_scope(
+            f"team:{team_id}", {"type": "team.sync", "team_id": team_id, "reason": "member_updated"}
+        )
+        return TeamMemberInfo.model_validate(raw)
+
+    @app.delete("/api/teams/{team_id}/members/{handle}")
+    async def remove_team_member(team_id: str, handle: str, request: Request) -> dict[str, Any]:
+        profile = await _require_gigalean_user(request)
+        norm_target = handle.strip().lstrip("@").lower()
+        role = await asyncio.to_thread(workspace_store.get_member_role, team_id, profile.handle)
+        if role is None:
+            raise HTTPException(status_code=403, detail="Not a member of this team.")
+        if role != "owner" and norm_target != profile.handle:
+            raise HTTPException(status_code=403, detail="Only owners can remove other members.")
+        try:
+            removed = await asyncio.to_thread(workspace_store.remove_member, team_id, norm_target)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not removed:
+            raise HTTPException(status_code=404, detail=f"Member @{norm_target} not found.")
+        await collab_hub.broadcast_scope(
+            f"team:{team_id}", {"type": "team.sync", "team_id": team_id, "reason": "member_removed"}
+        )
+        return {"ok": True, "removed": True}
+
+    @app.post("/api/teams/{team_id}/invites", response_model=TeamInviteInfo)
+    async def create_team_invite(
+        team_id: str, req: TeamInviteCreateRequest, request: Request
+    ) -> TeamInviteInfo:
+        _rate_limit(request)
+        profile = await _require_gigalean_user(request)
+        role = await asyncio.to_thread(workspace_store.get_member_role, team_id, profile.handle)
+        if role != "owner":
+            raise HTTPException(status_code=403, detail="Only team owners can create invite links.")
+        try:
+            raw = await asyncio.to_thread(
+                workspace_store.create_invite,
+                team_id,
+                created_by=profile.handle,
+                role=req.role,
+                target_handle=req.target_handle,
+                max_uses=req.max_uses,
+                expires_in_hours=req.expires_in_hours,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return TeamInviteInfo.model_validate(raw)
+
+    @app.delete("/api/teams/{team_id}/invites/{token}")
+    async def revoke_team_invite(team_id: str, token: str, request: Request) -> dict[str, Any]:
+        profile = await _require_gigalean_user(request)
+        role = await asyncio.to_thread(workspace_store.get_member_role, team_id, profile.handle)
+        if role != "owner":
+            raise HTTPException(status_code=403, detail="Only team owners can revoke invites.")
+        revoked = await asyncio.to_thread(workspace_store.revoke_invite, team_id, token)
+        if not revoked:
+            raise HTTPException(status_code=404, detail="Invite not found.")
+        return {"ok": True, "revoked": True}
 
     def _hydrate_project(raw: dict[str, Any]) -> ProjectSummary:
         if raw.get("shared_vbm") and raw.get("vbm_session_id"):
@@ -729,14 +1186,14 @@ def create_app(
 
     @app.get("/api/projects", response_model=list[ProjectSummary])
     async def list_projects(request: Request) -> list[ProjectSummary]:
-        scope_key, _owner = await _resolve_workspace_scope(request)
+        scope_key, _owner, _role = await _resolve_workspace_scope(request)
         rows = await asyncio.to_thread(workspace_store.list_projects, scope_key)
         return [await asyncio.to_thread(_hydrate_project, r) for r in rows]
 
     @app.post("/api/projects", response_model=ProjectSummary)
     async def create_project(req: ProjectCreateRequest, request: Request) -> ProjectSummary:
         _rate_limit(request)
-        scope_key, owner_handle = await _resolve_workspace_scope(request)
+        scope_key, owner_handle, _role = await _resolve_workspace_scope(request, require_write=True)
         raw = await asyncio.to_thread(
             workspace_store.create_project,
             scope_key,
@@ -748,13 +1205,16 @@ def create_app(
             default_verify_mode=req.default_verify_mode.value,
             instructions=req.instructions,
         )
+        await collab_hub.broadcast_scope(
+            scope_key, {"type": "workspace.sync", "reason": "project_created", "project_id": raw["project_id"]}
+        )
         return await asyncio.to_thread(_hydrate_project, raw)
 
     @app.patch("/api/projects/{project_id}", response_model=ProjectSummary)
     async def update_project(
         project_id: str, req: ProjectUpdateRequest, request: Request
     ) -> ProjectSummary:
-        scope_key, _owner = await _resolve_workspace_scope(request)
+        scope_key, _owner, _role = await _resolve_workspace_scope(request, require_write=True)
         raw = await asyncio.to_thread(
             workspace_store.update_project,
             project_id,
@@ -769,6 +1229,13 @@ def create_app(
         )
         if raw is None:
             raise HTTPException(status_code=404, detail=f"Unknown project: {project_id}")
+        if req.instructions is not None:
+            await collab_hub.sync_external_instructions(
+                project_id, scope_key, str(raw["instructions"]), int(raw.get("instructions_rev") or 0)
+            )
+        await collab_hub.broadcast_scope(
+            scope_key, {"type": "workspace.sync", "reason": "project_updated", "project_id": project_id}
+        )
         return await asyncio.to_thread(_hydrate_project, raw)
 
     @app.delete("/api/projects/{project_id}")
@@ -777,7 +1244,7 @@ def create_app(
         request: Request,
         delete_chats: bool = Query(False),
     ) -> dict[str, Any]:
-        scope_key, _owner = await _resolve_workspace_scope(request)
+        scope_key, _owner, _role = await _resolve_workspace_scope(request, require_write=True)
         deleted, orphaned = await asyncio.to_thread(
             workspace_store.delete_project, project_id, scope_key, delete_chats=delete_chats
         )
@@ -786,6 +1253,9 @@ def create_app(
         for sid in orphaned:
             with suppress(Exception):
                 await asyncio.to_thread(stores.delete_session, sid)
+        await collab_hub.broadcast_scope(
+            scope_key, {"type": "workspace.sync", "reason": "project_deleted", "project_id": project_id}
+        )
         return {"ok": True, "deleted": True}
 
     @app.get("/api/chats", response_model=list[ChatSummary])
@@ -796,7 +1266,7 @@ def create_app(
         q: str = Query(""),
         limit: int = Query(100, ge=1, le=200),
     ) -> list[ChatSummary]:
-        scope_key, _owner = await _resolve_workspace_scope(request)
+        scope_key, _owner, _role = await _resolve_workspace_scope(request)
         rows = await asyncio.to_thread(
             workspace_store.list_chats,
             scope_key,
@@ -809,7 +1279,7 @@ def create_app(
 
     @app.get("/api/chats/{chat_id}", response_model=ChatDetail)
     async def get_chat(chat_id: str, request: Request) -> ChatDetail:
-        scope_key, _owner = await _resolve_workspace_scope(request)
+        scope_key, _owner, _role = await _resolve_workspace_scope(request)
         raw = await asyncio.to_thread(workspace_store.get_chat, chat_id, scope_key)
         if raw is None:
             raise HTTPException(status_code=404, detail=f"Unknown chat: {chat_id}")
@@ -826,7 +1296,7 @@ def create_app(
     ) -> ChatSummary:
         if not chat_id_re.fullmatch(chat_id):
             raise HTTPException(status_code=422, detail="Invalid chat_id format.")
-        scope_key, owner_handle = await _resolve_workspace_scope(request)
+        scope_key, owner_handle, _role = await _resolve_workspace_scope(request, require_write=True)
         try:
             raw = await asyncio.to_thread(
                 workspace_store.upsert_chat,
@@ -847,13 +1317,19 @@ def create_app(
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        sender_peer_id = (request.headers.get("x-vbm-peer-id") or "").strip()
+        await collab_hub.broadcast_scope(
+            scope_key,
+            {"type": "workspace.sync", "reason": "chat_updated", "chat_id": chat_id},
+            exclude_peer_id=sender_peer_id,
+        )
         return ChatSummary.model_validate(raw)
 
     @app.patch("/api/chats/{chat_id}", response_model=ChatSummary)
     async def update_chat(
         chat_id: str, req: ChatUpdateRequest, request: Request
     ) -> ChatSummary:
-        scope_key, _owner = await _resolve_workspace_scope(request)
+        scope_key, _owner, _role = await _resolve_workspace_scope(request, require_write=True)
         try:
             raw = await asyncio.to_thread(
                 workspace_store.update_chat_meta,
@@ -868,11 +1344,14 @@ def create_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         if raw is None:
             raise HTTPException(status_code=404, detail=f"Unknown chat: {chat_id}")
+        await collab_hub.broadcast_scope(
+            scope_key, {"type": "workspace.sync", "reason": "chat_meta", "chat_id": chat_id}
+        )
         return ChatSummary.model_validate(raw)
 
     @app.delete("/api/chats/{chat_id}")
     async def delete_chat(chat_id: str, request: Request) -> dict[str, Any]:
-        scope_key, _owner = await _resolve_workspace_scope(request)
+        scope_key, _owner, _role = await _resolve_workspace_scope(request, require_write=True)
         deleted, orphaned = await asyncio.to_thread(
             workspace_store.delete_chat, chat_id, scope_key
         )
@@ -881,7 +1360,189 @@ def create_app(
         if orphaned:
             with suppress(Exception):
                 await asyncio.to_thread(stores.delete_session, orphaned)
+        await collab_hub.broadcast_scope(
+            scope_key, {"type": "workspace.sync", "reason": "chat_deleted", "chat_id": chat_id}
+        )
         return {"ok": True, "deleted": True}
+
+    # ------------------------------------------------------------------ Real-Time Collaboration WebSocket (Phases 2 & 3)
+    async def _resolve_ws_room(
+        *,
+        profile: GigaLeanProfile | None,
+        client_id: str,
+        team_id: str,
+        chat_id: str,
+        session_id: str,
+        project_id: str,
+    ) -> tuple[str, str, str, str, str, str]:
+        """Validate access and return ``(scope_key, role, team_id, chat_id, session_id, project_id)``."""
+        team_id = (team_id or "").strip()
+        chat_id = (chat_id or "").strip()
+        session_id = (session_id or "").strip()
+        project_id = (project_id or "").strip()
+
+        if team_id:
+            if not team_id_re.fullmatch(team_id) or profile is None:
+                raise PermissionError("Sign in with GigaLean to join a team room.")
+            role = await asyncio.to_thread(workspace_store.get_member_role, team_id, profile.handle)
+            if role is None:
+                raise PermissionError("Not a member of this team.")
+            scope_key = f"team:{team_id}"
+        elif profile is not None:
+            scope_key, role = f"gl:{profile.handle}", "owner"
+        elif client_id and client_id_re.fullmatch(client_id):
+            scope_key, role = f"guest:{client_id}", "owner"
+        else:
+            raise PermissionError("Missing client identity.")
+
+        if chat_id:
+            c_info = await asyncio.to_thread(workspace_store.get_chat_scope, chat_id)
+            if c_info is not None:
+                c_scope, c_proj, c_sess = c_info
+                if c_scope != scope_key:
+                    raise PermissionError("Chat belongs to another workspace.")
+                if c_proj and not project_id:
+                    project_id = c_proj
+                if c_sess and not session_id:
+                    session_id = c_sess
+        if project_id:
+            p_info = await asyncio.to_thread(workspace_store.get_project_by_id, project_id)
+            if p_info is not None and str(p_info["scope_key"]) != scope_key:
+                raise PermissionError("Project belongs to another workspace.")
+        return scope_key, role, team_id, chat_id, session_id, project_id
+
+    @app.websocket("/api/ws/collab")
+    async def ws_collab(websocket: WebSocket) -> None:
+        await websocket.accept()
+        peer: PeerConnection | None = None
+        try:
+            hello = await asyncio.wait_for(websocket.receive_json(), timeout=10.0)
+            if not isinstance(hello, dict) or hello.get("type") != "hello":
+                await websocket.close(code=4400, reason="Expected hello frame")
+                return
+            token = str(hello.get("token") or "").strip()
+            client_id = str(hello.get("client_id") or "").strip()
+            profile: GigaLeanProfile | None = None
+            if token:
+                with suppress(GigaLeanOffline, GigaLeanBridgeError):
+                    ok, prof, _hk, _cc = await gigalean.auth_me(token)
+                    if ok and prof is not None:
+                        profile = prof
+                        await asyncio.to_thread(
+                            workspace_store.sync_member_profile,
+                            prof.handle,
+                            display_name=prof.display_name,
+                            avatar_url=prof.avatar_url,
+                            affiliation=prof.affiliation,
+                        )
+            try:
+                scope_key, role, team_id, chat_id, session_id, project_id = await _resolve_ws_room(
+                    profile=profile,
+                    client_id=client_id,
+                    team_id=str(hello.get("team_id") or ""),
+                    chat_id=str(hello.get("chat_id") or ""),
+                    session_id=str(hello.get("session_id") or ""),
+                    project_id=str(hello.get("project_id") or ""),
+                )
+            except PermissionError as exc:
+                await websocket.send_json({"type": "error", "message": str(exc)})
+                await websocket.close(code=4403, reason=str(exc)[:100])
+                return
+
+            author = _author_from_profile(profile, client_id)
+            peer = PeerConnection(
+                peer_id=collab_hub.new_peer_id(),
+                ws=websocket,
+                handle=author["handle"],
+                display_name=author["display_name"],
+                avatar_url=author["avatar_url"],
+                color=author["color"],
+                role=role,
+                authenticated=author["authenticated"],
+                scope_key=scope_key,
+                team_id=team_id,
+                chat_id=chat_id,
+                session_id=session_id,
+                project_id=project_id,
+            )
+            peers = await collab_hub.register(peer)
+            doc_snap = (
+                await collab_hub.get_doc_snapshot(project_id, workspace_store)
+                if project_id
+                else None
+            )
+            await collab_hub.send_to_peer(
+                peer,
+                {
+                    "type": "welcome",
+                    "peer": peer.public_dict(),
+                    "peers": peers,
+                    "instructions": doc_snap,
+                },
+            )
+
+            while True:
+                msg = await websocket.receive_json()
+                if not isinstance(msg, dict):
+                    continue
+                mtype = str(msg.get("type") or "")
+                if mtype == "ping":
+                    await collab_hub.send_to_peer(peer, {"type": "pong", "ts": time.time()})
+                elif mtype == "room.switch":
+                    try:
+                        n_scope, n_role, n_team, n_chat, n_sess, n_proj = await _resolve_ws_room(
+                            profile=profile,
+                            client_id=client_id,
+                            team_id=str(msg.get("team_id") or ""),
+                            chat_id=str(msg.get("chat_id") or ""),
+                            session_id=str(msg.get("session_id") or ""),
+                            project_id=str(msg.get("project_id") or ""),
+                        )
+                    except PermissionError as exc:
+                        await collab_hub.send_to_peer(peer, {"type": "error", "message": str(exc)})
+                        continue
+                    peers = await collab_hub.switch_room(
+                        peer,
+                        scope_key=n_scope,
+                        team_id=n_team,
+                        role=n_role,
+                        chat_id=n_chat,
+                        session_id=n_sess,
+                        project_id=n_proj,
+                    )
+                    doc_snap = (
+                        await collab_hub.get_doc_snapshot(n_proj, workspace_store)
+                        if n_proj
+                        else None
+                    )
+                    await collab_hub.send_to_peer(
+                        peer,
+                        {
+                            "type": "room.ready",
+                            "peer": peer.public_dict(),
+                            "peers": peers,
+                            "instructions": doc_snap,
+                        },
+                    )
+                elif mtype == "typing.update":
+                    await collab_hub.handle_typing(peer, msg)
+                elif mtype == "cursor.move":
+                    await collab_hub.handle_cursor_move(peer, msg)
+                elif mtype == "cursor.leave":
+                    await collab_hub.handle_cursor_leave(peer)
+                elif mtype == "view.state":
+                    await collab_hub.handle_view_state(peer, msg)
+                elif mtype == "follow.set":
+                    await collab_hub.handle_follow(peer, msg)
+                elif mtype == "instructions.patch":
+                    await collab_hub.handle_instructions_patch(peer, msg, workspace_store)
+        except (WebSocketDisconnect, asyncio.TimeoutError):
+            pass
+        except Exception as exc:
+            log.debug("ws_collab closed: %s", type(exc).__name__)
+        finally:
+            if peer is not None:
+                await collab_hub.unregister(peer.peer_id)
 
     @app.get("/api/workspace/guest-summary")
     async def guest_workspace_summary(request: Request) -> dict[str, int]:
@@ -1162,9 +1823,37 @@ def create_app(
             raise HTTPException(status_code=413, detail=f"message exceeds {settings.max_message_chars} characters")
         _admit_session(req.session_id)
         keys = _api_keys(request)
+        _tok, profile = await _resolve_gigalean_user(request)
+        sender_peer_id = (request.headers.get("x-vbm-peer-id") or "").strip()
+        cid_hdr = (request.headers.get("x-vbm-client-id") or "").strip()
+        author = _author_from_profile(profile, cid_hdr)
+        chat_id = (req.chat_id or "").strip() if req.chat_id else ""
+        scope_key = ""
+        owner_handle = profile.handle if profile else ""
+        if req.team_id or request.headers.get("x-vbm-team-id"):
+            scope_key, owner_handle, _role = await _resolve_workspace_scope(
+                request, require_write=True, team_id_override=req.team_id
+            )
+        elif chat_id:
+            with suppress(HTTPException):
+                scope_key, owner_handle, _role = await _resolve_workspace_scope(request, require_write=True)
+
+        # Pull live shared Project Instructions if present
+        eff_req = req
+        if req.project_id and not (req.instructions and req.instructions.strip()):
+            snap = await collab_hub.get_doc_snapshot(req.project_id, workspace_store)
+            if snap and snap.get("text"):
+                eff_req = req.model_copy(update={"instructions": str(snap["text"])})
+
+        acc = _new_turn_accumulator(
+            question=req.message,
+            model=req.model.value,
+            verify_mode=req.verify_mode.value,
+            author=author,
+        )
 
         async def gen() -> AsyncIterator[str]:
-            agen = orchestrator.stream_turn(req, keys)
+            agen = orchestrator.stream_turn(eff_req, keys)
             nxt: asyncio.Future[Any] | None = None
             try:
                 nxt = asyncio.ensure_future(agen.__anext__())
@@ -1178,8 +1867,47 @@ def create_app(
                     except StopAsyncIteration:
                         nxt = None
                         break
+                    if name == "turn.start" and isinstance(payload, dict):
+                        payload = {**payload, "author": author, "question": req.message}
+                    _apply_event_to_turn_acc(acc, name, payload)
+                    if chat_id:
+                        await collab_hub.broadcast_chat(
+                            chat_id,
+                            {
+                                "type": "turn.stream",
+                                "chat_id": chat_id,
+                                "session_id": req.session_id,
+                                "event": name,
+                                "data": payload,
+                                "author": author,
+                                "question": req.message,
+                            },
+                            exclude_peer_id=sender_peer_id,
+                        )
+                    if name == "dag.update" and isinstance(payload, dict):
+                        await collab_hub.broadcast_session(
+                            req.session_id,
+                            {"type": "dag.sync", "session_id": req.session_id, "dag": payload, "action": "chat", "actor": author},
+                            exclude_peer_id=sender_peer_id,
+                        )
                     yield _sse(name, payload)
                     nxt = asyncio.ensure_future(agen.__anext__())
+                if chat_id and scope_key and acc["turnId"] and chat_id_re.fullmatch(chat_id):
+                    with suppress(Exception):
+                        await asyncio.to_thread(
+                            workspace_store.append_or_update_turn,
+                            chat_id,
+                            scope_key,
+                            owner_handle,
+                            acc,
+                            session_id=req.session_id,
+                            project_id=req.project_id,
+                            model=req.model.value,
+                            verify_mode=req.verify_mode.value,
+                        )
+                        await collab_hub.broadcast_scope(
+                            scope_key, {"type": "workspace.sync", "reason": "turn_saved", "chat_id": chat_id}
+                        )
             except Exception as exc:
                 nxt = None
                 log.error("chat stream failed: %s", type(exc).__name__)
@@ -1202,7 +1930,22 @@ def create_app(
         _rate_limit(request)
         _check_session(req.session_id)
         _admit_session(req.session_id)
-        return await orchestrator.verify_single_claim(req, _api_keys(request))
+        res = await orchestrator.verify_single_claim(req, _api_keys(request))
+        _tok, profile = await _resolve_gigalean_user(request)
+        sender_peer_id = (request.headers.get("x-vbm-peer-id") or "").strip()
+        await collab_hub.broadcast_session(
+            req.session_id,
+            {
+                "type": "dag.sync",
+                "session_id": req.session_id,
+                "dag": res.dag.model_dump(mode="json"),
+                "action": "verify_claim",
+                "claim": res.claim.model_dump(mode="json"),
+                "actor": _author_from_profile(profile, request.headers.get("x-vbm-client-id") or ""),
+            },
+            exclude_peer_id=sender_peer_id,
+        )
+        return res
 
     @app.get("/api/sessions/{session_id}/dag", response_model=DagSnapshot)
     async def session_dag(session_id: str) -> DagSnapshot:
@@ -1210,16 +1953,34 @@ def create_app(
         return await asyncio.to_thread(stores.get_dag, session_id)
 
     @app.post("/api/sessions/{session_id}/withdraw", response_model=WithdrawResponse)
-    async def withdraw(session_id: str, body: WithdrawRequest) -> WithdrawResponse:
+    async def withdraw(session_id: str, body: WithdrawRequest, request: Request) -> WithdrawResponse:
         _check_session(session_id)
         if not body.const_name and not body.block_id:
             raise HTTPException(status_code=422, detail="const_name or block_id is required")
         try:
-            return await asyncio.to_thread(
-                stores.withdraw, session_id, const_name=body.const_name, block_id=body.block_id
-            )
+            async with orchestrator._session_locks[session_id]:
+                res = await asyncio.to_thread(
+                    stores.withdraw, session_id, const_name=body.const_name, block_id=body.block_id
+                )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="no active block matches") from exc
+        _tok, profile = await _resolve_gigalean_user(request)
+        sender_peer_id = (request.headers.get("x-vbm-peer-id") or "").strip()
+        await collab_hub.broadcast_session(
+            session_id,
+            {
+                "type": "dag.sync",
+                "session_id": session_id,
+                "dag": res.dag.model_dump(mode="json"),
+                "action": "withdraw",
+                "root_const_name": res.root_const_name,
+                "retired_block_ids": res.retired_block_ids,
+                "retired_const_names": res.retired_const_names,
+                "actor": _author_from_profile(profile, request.headers.get("x-vbm-client-id") or ""),
+            },
+            exclude_peer_id=sender_peer_id,
+        )
+        return res
 
     @app.delete("/api/sessions/{session_id}")
     async def delete_session(session_id: str) -> dict[str, bool]:

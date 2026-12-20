@@ -240,6 +240,10 @@ class ChatRequest(BaseModel):
     verified_only: bool = False
     use_global_cache: bool = True
     model_override: str | None = None
+    chat_id: str | None = None
+    project_id: str | None = None
+    team_id: str | None = None
+    instructions: str | None = Field(None, max_length=4000)
     history_left: list[HistoryMessage] = Field(default_factory=list, max_length=24)
     history_right: list[HistoryMessage] = Field(default_factory=list, max_length=24)
 
@@ -356,6 +360,9 @@ class SandboxRunRequest(BaseModel):
     race_llm: bool = False
     skip_left: bool = False
     model_override: str | None = None
+    chat_id: str | None = None
+    project_id: str | None = None
+    team_id: str | None = None
 
     @field_validator("session_id")
     @classmethod
@@ -926,6 +933,7 @@ class ProjectSummary(BaseModel):
     default_model: ModelId = ModelId.NEON
     default_verify_mode: VerifyMode = VerifyMode.FAST
     instructions: str = ""
+    instructions_rev: int = 0
     chat_count: int = 0
     active_blocks: int = 0
     created_at: float
@@ -977,6 +985,7 @@ class ChatSummary(BaseModel):
     turn_count: int = 0
     verified_count: int = 0
     preview: str = ""
+    version: int = 0
     created_at: float
     updated_at: float
 
@@ -991,3 +1000,90 @@ class WorkspaceClaimResponse(BaseModel):
     ok: bool = True
     projects_moved: int = 0
     chats_moved: int = 0
+
+
+# ------------------------------------------------------------------ Teams & Live Collaboration
+class TeamRole(StrEnum):
+    OWNER = "owner"
+    MEMBER = "member"
+    VIEWER = "viewer"
+
+
+class TeamCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    description: str = Field("", max_length=600)
+
+
+class TeamUpdateRequest(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=100)
+    description: str | None = Field(None, max_length=600)
+
+
+class TeamMemberInfo(BaseModel):
+    handle: str
+    display_name: str = ""
+    avatar_url: str = ""
+    affiliation: str = ""
+    role: TeamRole = TeamRole.MEMBER
+    joined_at: float = 0.0
+
+
+class TeamMemberAddRequest(BaseModel):
+    handle: str = Field(..., min_length=1, max_length=80)
+    role: TeamRole = TeamRole.MEMBER
+
+
+class TeamMemberRoleRequest(BaseModel):
+    role: TeamRole
+
+
+class TeamInviteCreateRequest(BaseModel):
+    role: Literal["member", "viewer"] = "member"
+    target_handle: str = Field("", max_length=80)
+    max_uses: int = Field(0, ge=0, le=500)
+    expires_in_hours: float | None = Field(168.0, ge=1.0, le=720.0)
+
+
+class TeamInviteInfo(BaseModel):
+    token: str
+    team_id: str
+    created_by: str
+    role: str = "member"
+    target_handle: str = ""
+    max_uses: int = 0
+    uses: int = 0
+    expires_at: float | None = None
+    revoked: bool = False
+    created_at: float = 0.0
+
+
+class TeamInvitePreview(BaseModel):
+    valid: bool = True
+    reason: str = ""
+    team_id: str = ""
+    team_name: str = ""
+    team_description: str = ""
+    member_count: int = 0
+    role: str = "member"
+    created_by: str = ""
+    target_handle: str = ""
+    expires_at: float | None = None
+
+
+class TeamSummary(BaseModel):
+    team_id: str
+    name: str
+    slug: str = ""
+    description: str = ""
+    created_by: str = ""
+    my_role: TeamRole = TeamRole.MEMBER
+    member_count: int = 1
+    project_count: int = 0
+    chat_count: int = 0
+    created_at: float
+    updated_at: float
+
+
+class TeamDetail(TeamSummary):
+    members: list[TeamMemberInfo] = Field(default_factory=list)
+    invites: list[TeamInviteInfo] = Field(default_factory=list)

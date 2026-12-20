@@ -17,7 +17,7 @@
   <script defer src="/static/vendor/katex/contrib/copy-tex.min.js"></script>
 
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230b0d10'/%3E%3Cpath d='M4 6l8 13 8-13' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M8.5 6L12 11.5 15.5 6' fill='none' stroke='%2310b981' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=20261219g">
+  <link rel="stylesheet" href="/static/styles.css?v=20261219h">
 </head>
 <body>
   <div class="app-shell">
@@ -110,6 +110,8 @@
           </svg>
         </button>
 
+        <div id="collab-presence-bar" class="collab-presence-bar hidden" aria-label="Active teammates"></div>
+
         <button id="gl-profile-btn" class="icon-btn icon-btn--labeled gl-profile-btn" type="button" title="Sign in with your GigaLean @handle profile">
           <img id="gl-profile-avatar" class="gl-avatar hidden" alt="">
           <span id="gl-profile-label">Sign in</span>
@@ -125,8 +127,26 @@
     </header>
 
     <!-- Body: Collapsible Sidebar + Main Workbench -->
+    <div id="collab-follow-banner" class="collab-follow-banner hidden" role="status" aria-live="polite">
+      <span id="collab-follow-label">Following teammate</span>
+      <button id="collab-follow-stop-btn" class="ghost-btn btn-sm" type="button">Stop following</button>
+    </div>
+
     <div class="app-body">
       <aside id="workspace-sidebar" class="workspace-sidebar" aria-label="Projects and chat history">
+        <div class="sb-workspace-row">
+          <select id="sb-workspace-select" class="select-input sb-workspace-select" aria-label="Active workspace">
+            <option value="">Personal Workspace</option>
+          </select>
+          <button id="sb-new-team-btn" class="ghost-btn btn-sm" type="button" title="Create a shared Research Team">+ Team</button>
+          <button id="sb-team-manage-btn" class="icon-btn hidden" type="button" title="Manage team members and invites" aria-label="Manage team">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+          </button>
+          <span id="sb-team-role-badge" class="badge badge--neutral hidden"></span>
+        </div>
         <div class="sb-header">
           <button id="sb-new-chat-btn" class="ghost-btn btn-sm sb-grow-btn" type="button">+ New Chat</button>
           <button id="sb-new-project-btn" class="ghost-btn btn-sm" type="button" title="Create a new project">+ Project</button>
@@ -162,15 +182,34 @@
             <span id="project-banner-meta" class="mono"></span>
           </div>
           <div class="project-banner-actions">
+            <button id="project-notes-btn" class="ghost-btn btn-sm" type="button" title="Collaboratively edit shared project instructions &amp; notes">Shared Notes</button>
             <button id="project-banner-dag-btn" class="ghost-btn btn-sm" type="button">Inspect Library</button>
             <button id="project-banner-new-chat-btn" class="ghost-btn btn-sm" type="button">+ New Chat</button>
             <button id="project-banner-close-btn" class="icon-btn" type="button" title="Show all chats" aria-label="Exit project filter">×</button>
           </div>
         </div>
 
+        <section id="project-notes-panel" class="project-notes-panel hidden" aria-label="Shared project notes and instructions">
+          <div class="project-notes-header">
+            <div class="project-notes-title-row">
+              <strong>Shared Project Notes &amp; Instructions</strong>
+              <span id="project-notes-rev" class="mono mini-status">rev 0</span>
+              <div id="project-notes-carets" class="project-notes-carets"></div>
+            </div>
+            <button id="project-notes-close-btn" class="icon-btn" type="button" aria-label="Close shared project notes">×</button>
+          </div>
+          <textarea
+            id="project-notes-textarea"
+            class="text-input project-notes-textarea"
+            rows="4"
+            placeholder="Add shared assumptions, notation conventions, target theorems, or Lean 4 instructions. Teammates see edits live and every new turn in this project inherits these instructions…"
+          ></textarea>
+        </section>
+
         <!-- Pinned Top Query Composer -->
         <section class="composer-bar" aria-label="Query composer">
       <form id="composer-form" class="composer-card" autocomplete="off">
+        <div id="collab-drafts-bar" class="collab-drafts-bar hidden" aria-live="polite"></div>
         <div class="composer-input-row">
           <textarea
             id="query-input"
@@ -332,6 +371,7 @@
 
       <!-- Split-Screen Workspace -->
       <section id="split-workspace" class="split-workspace hidden" aria-label="Split-screen comparison">
+        <div id="collab-cursor-layer" class="collab-cursor-layer" aria-hidden="true"></div>
         <!-- Left Pane: Standard LLM -->
         <div class="pane pane--left is-mobile-active" id="pane-left">
           <div class="pane-header">
@@ -663,8 +703,11 @@
     </div>
 
     <div class="drawer-body">
-      <div id="dag-svg-wrap" class="dag-svg-wrap">
-        <div class="dag-empty">No verified blocks admitted in this session yet. Run a query in <strong>Verify</strong> mode, click <strong>Verify in Lean 4</strong> on any claim, or submit a theorem below.</div>
+      <div class="dag-stage">
+        <div id="dag-svg-wrap" class="dag-svg-wrap">
+          <div class="dag-empty">No verified blocks admitted in this session yet. Run a query in <strong>Verify</strong> mode, click <strong>Verify in Lean 4</strong> on any claim, or submit a theorem below.</div>
+        </div>
+        <div id="dag-cursor-layer" class="collab-cursor-layer" aria-hidden="true"></div>
       </div>
 
       <div id="dag-inspector" class="dag-inspector hidden"></div>
@@ -1195,9 +1238,115 @@ cd demo/vbm-chat &amp;&amp; VBM_CHAT_ALLOW_LOCAL_CLI=1 VBM_CHAT_LEAN_WORKERS=4 u
     </div>
   </div>
 
+  <!-- Stacked Modal: Create / Manage Research Team -->
+  <div id="team-modal" class="modal modal--top hidden" role="dialog" aria-modal="true" aria-labelledby="team-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="team-modal-title" class="drawer-title">Research Team</h2>
+          <p class="drawer-sub">Collaborate in real time with shared projects, VBM proof libraries, cursors, and notes.</p>
+        </div>
+        <button id="team-modal-close-btn" class="icon-btn" type="button" aria-label="Close team modal">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="team-create-section">
+          <form id="team-create-form" autocomplete="off">
+            <div class="form-row">
+              <label class="field-label" for="team-name-input">Team Name</label>
+              <input id="team-name-input" class="text-input" type="text" required maxlength="100" placeholder="e.g. MIT CBA Formal Proofs Lab">
+            </div>
+            <div class="form-row">
+              <label class="field-label" for="team-desc-input">Description (optional)</label>
+              <textarea id="team-desc-input" class="text-input" rows="2" maxlength="500" placeholder="Research focus, Lean 4 target, or lab group…"></textarea>
+            </div>
+            <div class="modal-footer">
+              <span class="mini-status">Requires GigaLean @handle sign-in</span>
+              <button id="team-create-submit-btn" class="primary-btn" type="submit">Create Team</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="team-manage-section" class="hidden">
+          <form id="team-manage-form" class="team-section-block" autocomplete="off">
+            <div class="form-row">
+              <label class="field-label" for="team-manage-name">Team Name</label>
+              <input id="team-manage-name" class="text-input" type="text" required maxlength="100">
+            </div>
+            <div class="form-row">
+              <label class="field-label" for="team-manage-desc">Description</label>
+              <textarea id="team-manage-desc" class="text-input" rows="2" maxlength="500"></textarea>
+            </div>
+            <div class="form-actions">
+              <button id="team-manage-save-btn" class="primary-btn btn-sm" type="submit">Save Team Details</button>
+            </div>
+          </form>
+
+          <div class="team-section-block">
+            <h3 class="settings-heading">Members</h3>
+            <div id="team-owner-add-wrap">
+              <form id="team-add-member-form" class="team-inline-form" autocomplete="off">
+                <input id="team-add-handle" class="text-input mono" type="text" placeholder="@handle" required>
+                <select id="team-add-role" class="select-input" aria-label="Member role">
+                  <option value="member" selected>member</option>
+                  <option value="viewer">viewer</option>
+                  <option value="owner">owner</option>
+                </select>
+                <button class="primary-btn btn-sm" type="submit">Add</button>
+              </form>
+            </div>
+            <div id="team-members-list" class="team-list"></div>
+          </div>
+
+          <div id="team-owner-invites-wrap" class="team-section-block">
+            <h3 class="settings-heading">Shareable Invite Links</h3>
+            <form id="team-create-invite-form" class="team-inline-form" autocomplete="off">
+              <select id="team-invite-role" class="select-input" aria-label="Invite role">
+                <option value="member" selected>member</option>
+                <option value="viewer">viewer</option>
+                <option value="owner">owner</option>
+              </select>
+              <input id="team-invite-target" class="text-input mono" type="text" placeholder="Optional @handle lock">
+              <button class="ghost-btn btn-sm" type="submit">Create Link</button>
+            </form>
+            <div id="team-invites-list" class="team-list"></div>
+          </div>
+
+          <div class="modal-footer">
+            <span class="mini-status">Team workspaces sync live over WebSockets</span>
+            <button id="team-delete-btn" class="stop-btn btn-sm hidden" type="button">Delete Team</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Stacked Modal: Accept Team Invite -->
+  <div id="join-invite-modal" class="modal modal--top hidden" role="dialog" aria-modal="true" aria-labelledby="join-invite-team-name">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="join-invite-team-name" class="drawer-title">Join Research Team</h2>
+          <p id="join-invite-meta" class="drawer-sub"></p>
+        </div>
+        <button id="join-invite-close-btn" class="icon-btn" type="button" aria-label="Close invite modal">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="join-invite-desc" class="settings-note"></p>
+        <div class="modal-footer">
+          <span class="mini-status">Accepting switches you into this shared team workspace</span>
+          <button id="join-invite-accept-btn" class="primary-btn" type="button">Join Team</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=20261219g"></script>
+  <script type="module" src="/static/app.js?v=20261219h"></script>
 </body>
 </html>
