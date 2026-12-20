@@ -50,8 +50,8 @@ export function normalizeBridgeUrl(raw) {
   } catch {
     throw new Error("Bridge URL is not a valid URL");
   }
-  if (parsed.protocol !== "http:") {
-    throw new Error("Bridge URL must use http:// on loopback (127.0.0.1 or localhost)");
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Bridge URL must use http:// or https:// on loopback (127.0.0.1 or localhost)");
   }
   if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
     throw new Error(`Refusing non-loopback bridge host "${parsed.hostname}". Only 127.0.0.1, localhost, or [::1] are allowed.`);
@@ -84,11 +84,28 @@ export async function checkBridgeHealth({ url, token, signal }) {
   if (!(token || "").trim()) {
     throw new Error("Bridge pairing token is required");
   }
-  const resp = await fetch(`${origin}/health`, {
-    method: "GET",
-    headers: bridgeHeaders(token, false),
-    signal,
-  });
+  let resp;
+  try {
+    resp = await fetch(`${origin}/health`, {
+      method: "GET",
+      headers: bridgeHeaders(token, false),
+      signal,
+    });
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    const isHttpsPage = typeof window !== "undefined" && window.location?.protocol === "https:";
+    if (isHttpsPage && origin.startsWith("http:")) {
+      throw new Error(
+        `Browser blocked ${window.location.protocol}// → ${origin} (Safari blocks HTTP loopback from HTTPS pages). Open in Chrome/Firefox, or run bridge with --tls and trust https://127.0.0.1:8787/health once.`
+      );
+    }
+    if (origin.startsWith("https:")) {
+      throw new Error(
+        `Could not reach ${origin}. Make sure the bridge is running with --tls and open ${origin}/health once in this browser to trust its local certificate.`
+      );
+    }
+    throw new Error(`Could not reach local bridge at ${origin}. Make sure vbm_local_bridge.py is running.`);
+  }
   if (!resp.ok) {
     throw new Error(await readBridgeError(resp));
   }

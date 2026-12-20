@@ -1088,7 +1088,7 @@
             <h3 class="settings-heading">Option 1 — 1-Command CLI Subscription Bridge (Zero Dependencies)</h3>
             <span class="badge badge--emerald">Recommended</span>
           </div>
-          <p class="settings-note">Runs strictly on loopback (<code>127.0.0.1</code>) using Python 3 stdlib. Routes model calls through your own logged-in CLI subscription while Lean 4.36 + Mathlib 4 and GigaLean stay hosted here. Your pairing token stays only in browser <code>sessionStorage</code>.</p>
+          <p class="settings-note">Runs strictly on loopback (<code>127.0.0.1</code>) using Python 3 stdlib. Routes model calls through your own logged-in CLI subscription while Lean 4.36 + Mathlib 4 and GigaLean stay hosted here. Your pairing token stays only in browser <code>sessionStorage</code>.<br><strong>Safari note:</strong> Safari blocks <code>https://</code> → <code>http://127.0.0.1</code>. Use Chrome/Firefox, or launch with <code>--tls</code> (<code>curl -fsSL …/install.sh | bash -s -- --tls</code>), open <code>https://127.0.0.1:8787/health</code> once in Safari to trust the local cert, and enter <code>https://127.0.0.1:8787</code>.</p>
           <div class="bridge-cmd-row">
             <code id="bridge-modal-cmd-code" class="bridge-cmd-code mono">curl -fsSL https://vbm.gigalean.org/api/local-bridge/install.sh | bash</code>
             <button id="bridge-modal-copy-cmd-btn" class="ghost-btn btn-sm" type="button">Copy</button>
@@ -1125,7 +1125,8 @@
           <div class="bridge-cmd-row bridge-cmd-row--top">
             <pre id="bridge-modal-local-code" class="bridge-cmd-code bridge-cmd-code--pre mono">git clone https://github.com/ricfulop/mit-cba-vbm-chat.git &amp;&amp; cd mit-cba-vbm-chat
 ./demo/vbm-chat/scripts/build_lean.sh
-cd demo/vbm-chat &amp;&amp; VBM_CHAT_ALLOW_LOCAL_CLI=1 VBM_CHAT_LEAN_WORKERS=4 uvicorn backend.app:app --port 8080</pre>
+cd demo/vbm-chat &amp;&amp; VBM_CHAT_ALLOW_LOCAL_CLI=1 VBM_CHAT_LEAN_WORKERS=4 uvicorn backend.app:app --port 8080
+# Then open http://127.0.0.1:8080 in your browser (CLI models light up green automatically)</pre>
             <button id="bridge-modal-copy-local-btn" class="ghost-btn btn-sm" type="button">Copy</button>
           </div>
         </div>
@@ -1347,6 +1348,6 @@ cd demo/vbm-chat &amp;&amp; VBM_CHAT_ALLOW_LOCAL_CLI=1 VBM_CHAT_LEAN_WORKERS=4 u
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=20261219j"></script>
+  <script type="module" src="/static/app.js?v=20261219k"></script>
 </body>
 </html>

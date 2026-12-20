@@ -62,7 +62,7 @@ import {
   normalizeBridgeUrl,
   runLocalBridgeChatTurn,
   streamSandboxLeftViaBridge,
-} from "./local_bridge.js?v=20261219j";
+} from "./local_bridge.js?v=20261219k";
 import {
   flushChatPersist,
   getActiveProject,
@@ -1035,8 +1035,16 @@ function renderBridgeStatus() {
       ? `Connected · ${ready.join(", ")}`
       : "Connected · no CLIs detected";
     isReady = ready.length > 0;
-  } else if (b.error) {
-    text = b.error.slice(0, 60);
+  } else {
+    const localCliModels = ["neon", "fable", "astra"]
+      .filter((id) => getModelServerStatus(state.health, id).cli)
+      .map((id) => MODEL_LABELS[id] || id);
+    if (localCliModels.length > 0) {
+      text = `Local CLI active · ${localCliModels.join(", ")}`;
+      isReady = true;
+    } else if (b.error) {
+      text = b.error.slice(0, 140);
+    }
   }
   for (const el of [dom.settingBridgeStatus, dom.bridgeModalStatus]) {
     if (!el) continue;

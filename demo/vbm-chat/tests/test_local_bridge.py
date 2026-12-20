@@ -179,3 +179,40 @@ def test_health_stream_complete_and_error(running_bridge):
     assert exc.value.code == 502
     err_body = json.loads(exc.value.read().decode("utf-8"))
     assert err_body["ok"] is False and "boom" in err_body["error"]
+
+
+def test_loopback_tls_mode(tmp_path: Path):
+    import shutil
+    import ssl
+
+    if not shutil.which("openssl"):
+        pytest.skip("openssl not installed")
+
+    server = bridge.create_server(
+        "127.0.0.1",
+        0,
+        allowed_origins=("https://vbm.gigalean.org",),
+        token="vbm_bridge_tls_tok_999",
+        clis={"neon": "/bin/echo", "fable": None, "astra": None},
+        tls=True,
+        cert_dir=tmp_path / "certs",
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        req = urllib.request.Request(
+            f"https://127.0.0.1:{port}/health",
+            headers={"Origin": "https://vbm.gigalean.org", "X-VBM-Bridge-Token": "vbm_bridge_tls_tok_999"},
+        )
+        with urllib.request.urlopen(req, context=ctx, timeout=5) as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data["ok"] is True and data["models"]["neon"]["ready"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)

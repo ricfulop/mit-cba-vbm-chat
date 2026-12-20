@@ -22,6 +22,7 @@ import re
 import secrets
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -522,6 +523,42 @@ class BridgeHandler(BaseHTTPRequestHandler):
             pass
 
 
+def _ensure_loopback_tls_cert(cert_dir: Path | None = None) -> tuple[Path, Path]:
+    base = cert_dir or (Path.home() / ".local" / "share" / "vbm-bridge")
+    base.mkdir(parents=True, exist_ok=True)
+    cert_path = base / "loopback.crt"
+    key_path = base / "loopback.key"
+    if cert_path.is_file() and key_path.is_file():
+        return cert_path, key_path
+    openssl = shutil.which("openssl")
+    if not openssl:
+        raise RuntimeError("openssl is required for --tls loopback HTTPS mode")
+    cmd = [
+        openssl,
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-sha256",
+        "-days",
+        "365",
+        "-nodes",
+        "-keyout",
+        str(key_path),
+        "-out",
+        str(cert_path),
+        "-subj",
+        "/CN=127.0.0.1",
+        "-addext",
+        "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1",
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+    if res.returncode != 0:
+        raise RuntimeError(f"openssl failed: {(res.stderr or res.stdout).strip()[:240]}")
+    os.chmod(key_path, 0o600)
+    return cert_path, key_path
+
+
 def create_server(
     host: str = "127.0.0.1",
     port: int = 8787,
@@ -530,6 +567,8 @@ def create_server(
     token: str | None = None,
     clis: dict[str, str | None] | None = None,
     timeout_s: float = CLI_TIMEOUT_S,
+    tls: bool = False,
+    cert_dir: Path | None = None,
 ) -> BridgeServer:
     safe_host = validate_host(host)
     origins = frozenset(normalize_origin(o) for o in allowed_origins if normalize_origin(o))
@@ -537,7 +576,7 @@ def create_server(
         raise ValueError("At least one --allow-origin is required")
     secret = (token or "").strip() or f"vbm_bridge_{secrets.token_urlsafe(24)}"
     detected = detect_clis() if clis is None else clis
-    return BridgeServer(
+    srv = BridgeServer(
         (safe_host, port),
         BridgeHandler,
         token=secret,
@@ -545,6 +584,12 @@ def create_server(
         clis=detected,
         timeout_s=timeout_s,
     )
+    if tls:
+        cert_path, key_path = _ensure_loopback_tls_cert(cert_dir)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    return srv
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -561,6 +606,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--token",
         default=os.environ.get("VBM_BRIDGE_TOKEN", ""),
         help="Optional pairing token (auto-generated on launch when omitted).",
+    )
+    parser.add_argument(
+        "--tls",
+        action="store_true",
+        help="Serve loopback HTTPS using a local self-signed cert (needed for Safari from https:// sites).",
     )
     args = parser.parse_args(argv)
 
@@ -581,17 +631,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             "http://localhost:8080",
         ]
 
-    server = create_server(safe_host, args.port, allowed_origins=raw_origins, token=args.token or None)
+    server = create_server(
+        safe_host,
+        args.port,
+        allowed_origins=raw_origins,
+        token=args.token or None,
+        tls=bool(args.tls),
+    )
     host_disp = f"[{safe_host}]" if ":" in safe_host else safe_host
     bound_port = server.server_address[1]
+    scheme = "https" if args.tls else "http"
     ready_models = [f"{mid} ({DEFAULT_MODELS[mid]['exe']})" for mid, exe in server.clis.items() if exe]
 
     print("VBM Local CLI Bridge running (loopback only)")
-    print(f"  Bridge URL:      http://{host_disp}:{bound_port}")
+    print(f"  Bridge URL:      {scheme}://{host_disp}:{bound_port}")
     print(f"  Allowed Origins: {', '.join(sorted(server.allowed_origins))}")
     print(f"  Detected CLIs:   {', '.join(ready_models) if ready_models else '(none found in PATH)'}")
     print(f"  Bridge Token:    {server.token}")
-    print("\nPaste the Bridge URL and Bridge Token into Settings -> Local CLI Subscription Bridge.")
+    if args.tls:
+        print(f"\nSafari users: open {scheme}://{host_disp}:{bound_port}/health once in Safari and click 'visit this website' to trust the local certificate.")
+    print("\nPaste the Bridge URL and Bridge Token into Local Bridge -> Connect & Test.")
     print("Press Ctrl+C to stop.")
     try:
         server.serve_forever()
