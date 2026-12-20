@@ -355,6 +355,7 @@ class SandboxStepPreview(BaseModel):
     author_model: str
     depends_on: list[str] = Field(default_factory=list)
     lean_code: str
+    expect_reject: str | None = None
 
 
 class SandboxScenario(BaseModel):

@@ -1260,6 +1260,7 @@ def list_scenarios() -> list[SandboxScenario]:
                         author_model="Recipient model" if st.author_model == "recipient" else st.author_model,
                         depends_on=list(st.depends_on),
                         lean_code=st.lean_code,
+                        expect_reject=st.expect_reject,
                     )
                     for st in s.steps
                 ],

@@ -4583,3 +4583,157 @@ code {
 .bridge-advanced summary:hover {
   color: var(--text-primary);
 }
+
+/* ---------- 1-Click Sandbox Prompt Inspector ---------- */
+.user-bubble-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.turn-prompt-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.turn-prompt-btn:hover {
+  border-color: var(--accent-sky);
+  color: var(--accent-sky);
+  background: var(--accent-sky-bg);
+}
+
+.modal-card--wide {
+  width: min(780px, calc(100vw - 32px));
+  max-width: 780px;
+}
+
+.prompt-inspector-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: min(74vh, 680px);
+  overflow-y: auto;
+}
+
+.prompt-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prompt-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prompt-section-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.prompt-pre {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.prompt-pre--muted {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.prompt-sys-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.prompt-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prompt-step-card {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prompt-step-card.is-trap {
+  border-color: var(--accent-red-border);
+  background: var(--accent-red-bg);
+}
+
+.prompt-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.prompt-step-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.prompt-step-deps {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.prompt-step-code {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-x: auto;
+  color: var(--text-primary);
+}
+
+.btn-xs {
+  padding: 3px 8px;
+  font-size: 11px;
+  line-height: 1.3;
+}

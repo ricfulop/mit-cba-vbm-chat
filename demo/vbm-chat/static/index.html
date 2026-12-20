@@ -17,7 +17,7 @@
   <script defer src="/static/vendor/katex/contrib/copy-tex.min.js"></script>
 
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230b0d10'/%3E%3Cpath d='M4 6l8 13 8-13' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M8.5 6L12 11.5 15.5 6' fill='none' stroke='%2310b981' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=20261219v">
+  <link rel="stylesheet" href="/static/styles.css?v=20261219x">
 </head>
 <body>
   <div class="app-shell">
@@ -1357,9 +1357,74 @@ cd demo/vbm-chat &amp;&amp; VBM_CHAT_ALLOW_LOCAL_CLI=1 VBM_CHAT_LEAN_WORKERS=4 u
     </div>
   </div>
 
+  <!-- Modal: Sandbox Prompt Inspector -->
+  <div id="sandbox-prompt-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="sandbox-prompt-title">
+    <div class="modal-card modal-card--wide">
+      <div class="modal-header">
+        <div>
+          <h2 id="sandbox-prompt-title" class="drawer-title">Sandbox Prompt</h2>
+          <p id="sandbox-prompt-meta" class="drawer-sub"></p>
+        </div>
+        <button id="sandbox-prompt-close-btn" class="icon-btn" type="button" aria-label="Close prompt inspector">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body prompt-inspector-body">
+        <div class="prompt-section">
+          <div class="prompt-section-head">
+            <span class="prompt-section-label">User Prompt sent to Standard LLM (Left Pane)</span>
+            <button id="sandbox-prompt-copy-user-btn" class="ghost-btn btn-xs" type="button">Copy prompt</button>
+          </div>
+          <pre id="sandbox-prompt-user" class="prompt-pre"></pre>
+        </div>
+
+        <details class="panel-collapsible prompt-sys-details">
+          <summary class="panel-summary">
+            <span class="panel-summary-left">
+              <span class="status-dot status-dot--sky"></span>
+              <span>System Prompts (Standard LLM &amp; Grounded Walkthrough)</span>
+            </span>
+            <span class="mono">2 prompts</span>
+          </summary>
+          <div class="panel-body prompt-sys-body">
+            <div class="prompt-section">
+              <div class="prompt-section-head">
+                <span class="prompt-section-label">Left Pane · Standard LLM System Prompt</span>
+                <button id="sandbox-prompt-copy-sys-left-btn" class="ghost-btn btn-xs" type="button">Copy</button>
+              </div>
+              <pre id="sandbox-prompt-sys-left" class="prompt-pre prompt-pre--muted"></pre>
+            </div>
+            <div class="prompt-section">
+              <div class="prompt-section-head">
+                <span class="prompt-section-label">Right Pane · Grounded Walkthrough System Prompt</span>
+                <button id="sandbox-prompt-copy-sys-right-btn" class="ghost-btn btn-xs" type="button">Copy</button>
+              </div>
+              <pre id="sandbox-prompt-sys-right" class="prompt-pre prompt-pre--muted"></pre>
+            </div>
+          </div>
+        </details>
+
+        <div class="prompt-section">
+          <div class="prompt-section-head">
+            <span class="prompt-section-label" id="sandbox-prompt-steps-label">Lean 4.36 Proof Chain (Right Pane · Kernel Verified)</span>
+            <button id="sandbox-prompt-copy-lean-btn" class="ghost-btn btn-xs" type="button">Copy all Lean 4</button>
+          </div>
+          <div id="sandbox-prompt-steps" class="prompt-steps-list"></div>
+        </div>
+
+        <div class="modal-footer">
+          <span class="mini-status">Exact prompt sent to the LLM &amp; theorems checked by Lean 4.36</span>
+          <button id="sandbox-prompt-run-btn" class="primary-btn btn-sm" type="button">Run in Lean 4</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=20261219w"></script>
+  <script type="module" src="/static/app.js?v=20261219x"></script>
 </body>
 </html>

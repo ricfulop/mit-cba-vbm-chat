@@ -59,6 +59,8 @@ import {
   trustMeta,
 } from "./render.js?v=20261219h";
 import {
+  BRIDGE_LEFT_SYSTEM_PROMPT,
+  SANDBOX_NARRATION_SYSTEM_PROMPT,
   checkBridgeHealth,
   createBridgePairing,
   disconnectBridgeRelay,
@@ -68,7 +70,7 @@ import {
   runLocalBridgeChatTurn,
   streamSandboxLeftViaBridge,
   streamSandboxRightViaBridge,
-} from "./local_bridge.js?v=20261219q";
+} from "./local_bridge.js?v=20261219x";
 import {
   flushChatPersist,
   getActiveProject,
@@ -245,6 +247,20 @@ const dom = {
   trustModal: $("trust-modal"),
   trustCloseBtn: $("trust-close-btn"),
   trustLadder: $("trust-ladder"),
+  sandboxPromptModal: $("sandbox-prompt-modal"),
+  sandboxPromptCloseBtn: $("sandbox-prompt-close-btn"),
+  sandboxPromptTitle: $("sandbox-prompt-title"),
+  sandboxPromptMeta: $("sandbox-prompt-meta"),
+  sandboxPromptUser: $("sandbox-prompt-user"),
+  sandboxPromptSysLeft: $("sandbox-prompt-sys-left"),
+  sandboxPromptSysRight: $("sandbox-prompt-sys-right"),
+  sandboxPromptStepsLabel: $("sandbox-prompt-steps-label"),
+  sandboxPromptSteps: $("sandbox-prompt-steps"),
+  sandboxPromptCopyUserBtn: $("sandbox-prompt-copy-user-btn"),
+  sandboxPromptCopySysLeftBtn: $("sandbox-prompt-copy-sys-left-btn"),
+  sandboxPromptCopySysRightBtn: $("sandbox-prompt-copy-sys-right-btn"),
+  sandboxPromptCopyLeanBtn: $("sandbox-prompt-copy-lean-btn"),
+  sandboxPromptRunBtn: $("sandbox-prompt-run-btn"),
   publishModal: $("publish-modal"),
   publishCloseBtn: $("publish-close-btn"),
   publishForm: $("publish-form"),
@@ -545,6 +561,7 @@ function closeAllOverlays() {
   dom.bridgeModal?.classList.add("hidden");
   dom.publishModal?.classList.add("hidden");
   dom.trustModal?.classList.add("hidden");
+  dom.sandboxPromptModal?.classList.add("hidden");
   dom.exportModal?.classList.add("hidden");
   dom.autopilotDrawer?.classList.add("hidden");
   dom.paperDrawer.classList.add("hidden");
@@ -569,6 +586,82 @@ function openTrustModal(level = "OVERVIEW") {
   if (norm && norm !== "OVERVIEW") {
     dom.trustLadder?.querySelector(`[data-trust-row="${norm}"]`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
+}
+
+let activeInspectedScenario = null;
+
+function buildScenarioLeanPreview(sc) {
+  const header = [
+    `-- ${sc.title} (${sc.figure})`,
+    `-- Prompt: ${sc.race_prompt || sc.description || ""}`,
+    "",
+  ];
+  const body = (sc.steps || []).map((st) => {
+    const tag = st.expect_reject
+      ? `-- Step ${st.step_num}: ${st.title} [EXPECTED KERNEL REJECT (${st.expect_reject})]`
+      : `-- Step ${st.step_num}: ${st.title} (${st.author_model})`;
+    const deps = st.depends_on?.length ? `-- Depends on: ${st.depends_on.join(", ")}` : "";
+    return [tag, deps, st.lean_code || ""].filter(Boolean).join("\n");
+  });
+  return [...header, ...body].join("\n\n");
+}
+
+function openSandboxPromptModal(scenarioOrId) {
+  const sc =
+    typeof scenarioOrId === "string"
+      ? (state.sandboxScenarios || []).find((s) => s.id === scenarioOrId)
+      : scenarioOrId;
+  if (!sc || !dom.sandboxPromptModal) {
+    showToast("Sandbox prompt details unavailable", "warn");
+    return;
+  }
+  activeInspectedScenario = sc;
+  const promptText =
+    sc.race_prompt ||
+    `${sc.title}: ${sc.description || ""} Provide a complete, step-by-step mathematical derivation with all hypotheses stated explicitly.`;
+  const traps = (sc.steps || []).filter((st) => Boolean(st.expect_reject)).length;
+  const verified = (sc.steps || []).length - traps;
+
+  if (dom.sandboxPromptTitle) dom.sandboxPromptTitle.textContent = sc.title;
+  if (dom.sandboxPromptMeta) {
+    dom.sandboxPromptMeta.textContent = `${sc.figure} · ${verified} verified Lean 4.36 blocks${traps ? ` · ${traps} soundness trap${traps > 1 ? "s" : ""}` : ""}`;
+  }
+  if (dom.sandboxPromptUser) dom.sandboxPromptUser.textContent = promptText;
+  if (dom.sandboxPromptSysLeft) dom.sandboxPromptSysLeft.textContent = BRIDGE_LEFT_SYSTEM_PROMPT;
+  if (dom.sandboxPromptSysRight) dom.sandboxPromptSysRight.textContent = SANDBOX_NARRATION_SYSTEM_PROMPT;
+  if (dom.sandboxPromptStepsLabel) {
+    dom.sandboxPromptStepsLabel.textContent = `Lean 4.36 Proof Chain (${(sc.steps || []).length} steps verified by kernel)`;
+  }
+  if (dom.sandboxPromptSteps) {
+    dom.sandboxPromptSteps.innerHTML = (sc.steps || [])
+      .map((st) => {
+        const isTrap = Boolean(st.expect_reject);
+        const badgeHtml = isTrap
+          ? `<span class="badge badge--red">Soundness Trap · Rejected (${escapeHtml(st.expect_reject)})</span>`
+          : `<span class="badge badge--emerald">${escapeHtml(st.author_model || "Lean 4.36")}</span>`;
+        const depsHtml =
+          st.depends_on && st.depends_on.length > 0
+            ? `<div class="prompt-step-deps mono">depends on: ${st.depends_on.map((d) => escapeHtml(d)).join(", ")}</div>`
+            : "";
+        return `
+          <div class="prompt-step-card${isTrap ? " is-trap" : ""}">
+            <div class="prompt-step-head">
+              <span class="prompt-step-title">${escapeHtml(st.title)}</span>
+              ${badgeHtml}
+            </div>
+            ${depsHtml}
+            <pre class="prompt-step-code"><code>${escapeHtml(st.lean_code || "")}</code></pre>
+          </div>
+        `;
+      })
+      .join("");
+  }
+  if (dom.sandboxPromptRunBtn) {
+    dom.sandboxPromptRunBtn.disabled = state.streaming;
+  }
+
+  dom.backdrop.classList.remove("hidden");
+  dom.sandboxPromptModal.classList.remove("hidden");
 }
 
 function triggerDownload(filename, content, mime = "text/plain;charset=utf-8") {
@@ -1713,6 +1806,7 @@ function renderSandboxScenarios() {
       <div class="sandbox-sub">${escapeHtml(sc.subtitle)}</div>
       <div class="sandbox-actions">
         <button type="button" class="primary-btn btn-sm" data-run-sandbox>Run in Lean 4</button>
+        <button type="button" class="ghost-btn btn-sm" data-inspect-prompt="${escapeHtml(sc.id)}" title="Inspect exact LLM prompt and Lean 4.36 theorems">Inspect prompt</button>
         ${
           needsRecipient
             ? `<select class="select-input select-sm" data-recipient aria-label="Recipient model">
@@ -1805,13 +1899,16 @@ function renderAuthorChipHtml(author) {
 function createTurnDOM(turn) {
   showWorkspace();
   const authorChip = renderAuthorChipHtml(turn.author);
+  const promptBtnHtml = turn.sandboxId
+    ? `<button type="button" class="turn-prompt-btn" data-inspect-prompt="${escapeHtml(turn.sandboxId)}" title="Inspect the exact LLM prompt &amp; Lean 4.36 theorems">Inspect prompt</button>`
+    : "";
 
   // Left pane turn
   const leftTurnEl = document.createElement("article");
   leftTurnEl.className = "turn";
   leftTurnEl.dataset.turnId = turn.turnId;
   leftTurnEl.innerHTML = `
-    <div class="user-bubble">${authorChip}<div class="user-bubble-text">${escapeHtml(turn.question)}</div></div>
+    <div class="user-bubble">${authorChip}<div class="user-bubble-row"><div class="user-bubble-text">${escapeHtml(turn.question)}</div>${promptBtnHtml}</div></div>
     <div class="assistant-block">
       <div class="turn-meta-bar">
         <span class="badge badge--neutral left-model-badge">${escapeHtml(turn.modelName)}</span>
@@ -1831,7 +1928,7 @@ function createTurnDOM(turn) {
   rightTurnEl.className = "turn";
   rightTurnEl.dataset.turnId = turn.turnId;
   rightTurnEl.innerHTML = `
-    <div class="user-bubble">${authorChip}<div class="user-bubble-text">${escapeHtml(turn.question)}</div></div>
+    <div class="user-bubble">${authorChip}<div class="user-bubble-row"><div class="user-bubble-text">${escapeHtml(turn.question)}</div>${promptBtnHtml}</div></div>
     <div class="assistant-block">
       <div class="turn-meta-bar">
         <span class="badge badge--emerald right-model-badge">${escapeHtml(turn.modelName)} · ${escapeHtml(turn.verifyMode)}</span>
@@ -3951,6 +4048,32 @@ function bindEvents() {
   dom.dagCloseBtn.addEventListener("click", closeAllOverlays);
   dom.explorerCloseBtn.addEventListener("click", closeAllOverlays);
   dom.settingsCloseBtn.addEventListener("click", closeAllOverlays);
+  dom.sandboxPromptCloseBtn?.addEventListener("click", closeAllOverlays);
+  dom.sandboxPromptCopyUserBtn?.addEventListener("click", async () => {
+    const txt = dom.sandboxPromptUser?.textContent || "";
+    if (!txt) return;
+    const ok = await copyTextToClipboard(txt);
+    showToast(ok ? "Copied full user prompt" : "Copy failed", ok ? "ok" : "error");
+  });
+  dom.sandboxPromptCopySysLeftBtn?.addEventListener("click", async () => {
+    const ok = await copyTextToClipboard(BRIDGE_LEFT_SYSTEM_PROMPT);
+    showToast(ok ? "Copied left-pane system prompt" : "Copy failed", ok ? "ok" : "error");
+  });
+  dom.sandboxPromptCopySysRightBtn?.addEventListener("click", async () => {
+    const ok = await copyTextToClipboard(SANDBOX_NARRATION_SYSTEM_PROMPT);
+    showToast(ok ? "Copied right-pane system prompt" : "Copy failed", ok ? "ok" : "error");
+  });
+  dom.sandboxPromptCopyLeanBtn?.addEventListener("click", async () => {
+    if (!activeInspectedScenario) return;
+    const ok = await copyTextToClipboard(buildScenarioLeanPreview(activeInspectedScenario));
+    showToast(ok ? "Copied Lean 4.36 proof chain" : "Copy failed", ok ? "ok" : "error");
+  });
+  dom.sandboxPromptRunBtn?.addEventListener("click", () => {
+    const sc = activeInspectedScenario;
+    if (!sc || state.streaming) return;
+    closeAllOverlays();
+    runSandboxScenario(sc, state.model);
+  });
   dom.dagRefreshBtn.addEventListener("click", refreshDag);
 
   document.addEventListener("keydown", (ev) => {
@@ -3962,6 +4085,12 @@ function bindEvents() {
   });
 
   document.addEventListener("click", (ev) => {
+    const inspectBtn = ev.target.closest?.("[data-inspect-prompt]");
+    if (inspectBtn) {
+      ev.stopPropagation();
+      openSandboxPromptModal(inspectBtn.dataset.inspectPrompt || "");
+      return;
+    }
     const trustBtn = ev.target.closest?.("[data-trust-explainer]");
     if (trustBtn) {
       ev.stopPropagation();

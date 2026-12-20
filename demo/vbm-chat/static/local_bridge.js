@@ -51,7 +51,7 @@ const RIGHT_SYSTEM_PROMPT = [
   "6. End with a compact `### Verification Summary` table or bullet list mapping each claim to its constant name, dependencies, and verbatim trust label.",
 ].join("\n");
 
-const SANDBOX_NARRATION_SYSTEM_PROMPT = [
+export const SANDBOX_NARRATION_SYSTEM_PROMPT = [
   "You are a master mathematics, physics, and formal-verification educator narrating a live Lean 4.36",
   "kernel verification run. Deliver a crystal-clear, publication-grade explanation of the result that",
   "directly answers the prompt with full physical/mathematical intuition and complete LaTeX derivations",
