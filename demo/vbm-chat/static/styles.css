@@ -223,6 +223,17 @@ code {
   color: var(--text-primary);
 }
 
+.status-pill--bridge.is-disconnected {
+  color: var(--accent-red);
+  border-color: var(--accent-red-border);
+}
+
+.status-pill--bridge.is-disconnected:hover {
+  color: var(--accent-red);
+  background: var(--accent-red-bg);
+  border-color: var(--accent-red);
+}
+
 .status-dot {
   width: 7px;
   height: 7px;
@@ -1842,6 +1853,10 @@ code {
 
   .status-pill {
     display: none;
+  }
+
+  .status-pill--bridge {
+    display: inline-flex;
   }
 
   .hide-sm {

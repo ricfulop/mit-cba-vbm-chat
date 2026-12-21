@@ -17,7 +17,7 @@
   <script defer src="/static/vendor/katex/contrib/copy-tex.min.js"></script>
 
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230b0d10'/%3E%3Cpath d='M4 6l8 13 8-13' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M8.5 6L12 11.5 15.5 6' fill='none' stroke='%2310b981' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=20261219x">
+  <link rel="stylesheet" href="/static/styles.css?v=20261221a">
 </head>
 <body>
   <div class="app-shell">
@@ -46,7 +46,7 @@
         </div>
 
         <button id="corpus-pill" class="status-pill status-pill--interactive" type="button" title="Loading GigaLean corpus statistics…">
-          <span class="status-dot status-dot--sky" id="corpus-dot"></span>
+          <span class="status-dot status-dot--emerald" id="corpus-dot"></span>
           <span id="corpus-pill-text">Connecting to GigaLean…</span>
         </button>
 
@@ -54,17 +54,17 @@
           <span class="status-dot status-dot--muted" id="lean-dot"></span>
           <span id="lean-pill-text">Checking kernel…</span>
         </div>
+
+        <button id="bridge-toggle-btn" class="status-pill status-pill--interactive status-pill--bridge is-disconnected" type="button" title="Install Local Bridge for your own CLI LLM subscription or faster local compute">
+          <span class="status-dot status-dot--red" id="bridge-dot"></span>
+          <span class="hide-sm">Local Bridge</span>
+        </button>
       </div>
 
       <div class="topbar-right">
-        <button id="bridge-toggle-btn" class="icon-btn icon-btn--labeled" type="button" title="Install Local Bridge for your own CLI LLM subscription or faster local compute">
-          <span class="status-dot status-dot--muted" id="bridge-dot"></span>
-          <span class="hide-sm">Local Bridge</span>
-        </button>
-
         <button id="autopilot-toggle-btn" class="icon-btn icon-btn--labeled" type="button" title="Self-Driving Autoresearch Studio (parallel teams, clean refreshes, outside review)">
           <span class="status-dot status-dot--emerald" id="autopilot-dot"></span>
-          <span>Self-Driving</span>
+          <span>Self-Driving / Autoresearch VBM Demo</span>
         </button>
 
         <button id="paper-toggle-btn" class="icon-btn icon-btn--labeled" type="button" title="Explore figures and verified data from the MIT CBA paper">
@@ -1425,6 +1425,6 @@ cd demo/vbm-chat &amp;&amp; VBM_CHAT_ALLOW_LOCAL_CLI=1 VBM_CHAT_LEAN_WORKERS=4 u
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=20261219x"></script>
+  <script type="module" src="/static/app.js?v=20261221a"></script>
 </body>
 </html>

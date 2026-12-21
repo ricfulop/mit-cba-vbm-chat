@@ -1396,12 +1396,16 @@ function renderBridgeStatus() {
     el.textContent = text;
     el.classList.toggle("mini-status--ready", isReady);
   }
+  const isDisconnected = !isReady && !b.connected;
   if (dom.bridgeDot) {
     dom.bridgeDot.className = isReady
       ? "status-dot status-dot--emerald"
       : b.connected
         ? "status-dot status-dot--amber"
-        : "status-dot status-dot--muted";
+        : "status-dot status-dot--red";
+  }
+  if (dom.bridgeToggleBtn) {
+    dom.bridgeToggleBtn.classList.toggle("is-disconnected", isDisconnected);
   }
   updateBridgePairBanner();
   refreshAutopilotModeHint();
@@ -1590,7 +1594,7 @@ function renderStatsPill() {
     return;
   }
 
-  dom.corpusDot.className = s.stale ? "status-dot status-dot--amber" : "status-dot status-dot--sky";
+  dom.corpusDot.className = s.stale ? "status-dot status-dot--amber" : "status-dot status-dot--emerald";
   const compactDecls = formatCompactNumber(s.decl_count);
   const compactFiles = formatCompactNumber(s.formal_files);
   dom.corpusPillText.textContent = `${compactDecls} Lemmas, ${compactFiles} Formal Proofs`;
