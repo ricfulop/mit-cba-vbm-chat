@@ -234,24 +234,24 @@ def amplify_tactic_theorem_code(
         "first | (rfl; done) | (omega; done) | (ring; done) | (linarith; done) "
         "| (nlinarith; done) | (norm_num; done) | (positivity; done) | (grind; done)"
     )
-    core_ladder = "try rfl <;> try omega <;> try decide"
+    core_ladder = "first | (rfl; done) | (omega; done) | (decide; done) | (grind; done)"
 
     if is_unsolved:
         if safe_stored:
             if mathlib_loaded:
                 variants.append(
-                    f"{header}\n  (\n{indented}\n  ) <;> try simp only [{', '.join(safe_stored)}] <;> ({mathlib_ladder})"
+                    f"{header}\n  (\n{indented}\n  ) <;> (try simp only [{', '.join(safe_stored)}]) <;> ({mathlib_ladder})"
                 )
             else:
                 variants.append(
-                    f"{header}\n  (\n{indented}\n  ) <;> try simp only [{', '.join(safe_stored)}] <;> try rfl"
+                    f"{header}\n  (\n{indented}\n  ) <;> (try simp only [{', '.join(safe_stored)}]) <;> ({core_ladder})"
                 )
         if mathlib_loaded:
             variants.append(
                 f"{header}\n  (\n{indented}\n  ) <;> ({mathlib_ladder})"
             )
         variants.append(
-            f"{header}\n  (\n{indented}\n  ) <;> {core_ladder}"
+            f"{header}\n  (\n{indented}\n  ) <;> ({core_ladder})"
         )
     else:
         # Failing-tail recovery: strip the last non-empty tactic line and close with the finisher ladder.
@@ -264,11 +264,11 @@ def amplify_tactic_theorem_code(
                 )
             else:
                 variants.append(
-                    f"{header}\n  (\n{prefix_indented}\n  ) <;> {core_ladder}"
+                    f"{header}\n  (\n{prefix_indented}\n  ) <;> ({core_ladder})"
                 )
             if safe_stored:
                 variants.append(
-                    f"{header}\n  (\n{prefix_indented}\n  ) <;> try simp only [{', '.join(safe_stored)}] <;> try rfl"
+                    f"{header}\n  (\n{prefix_indented}\n  ) <;> (try simp only [{', '.join(safe_stored)}]) <;> ({core_ladder})"
                 )
     return variants[:4]
 
@@ -1148,8 +1148,13 @@ class ChatOrchestrator:
 
             midproof_hits, stuck_goal = await asyncio.gather(_fetch_midproof(), _extract_goal())
 
-            # Adaptive repair fan-out: sample orthogonal strategies concurrently and deduplicate.
-            strategies = _REPAIR_FANOUT_STRATEGIES[:repair_fanout]
+            # Progressive adaptive repair fan-out:
+            # - First repair round (attempt == 1, when >=2 rounds available): k=1 focused repair
+            #   (zero token overhead on 1-shot solvable proofs).
+            # - Escalation round (attempt >= 2, or single-round budget): k=repair_fanout orthogonal
+            #   strategies sampled concurrently and deduplicated.
+            round_fanout = 1 if (attempt == 1 and max_rounds >= 2) else repair_fanout
+            strategies = _REPAIR_FANOUT_STRATEGIES[:round_fanout]
             prompts_list = [
                 repair_prompt(
                     claim.title, ident, code, diagnostic, stage, mathlib, active,

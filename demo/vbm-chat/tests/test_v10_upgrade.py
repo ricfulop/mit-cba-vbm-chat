@@ -64,9 +64,9 @@ def test_p0_amplify_tactic_theorem_code():
     code = "theorem Stored.AddZero (n : Nat) : n + 0 = n := by\n  induction n"
     variants = amplify_tactic_theorem_code(code, stored_names=["Stored.Base", "Nat.add_comm"])
     assert len(variants) == 2
-    assert "try simp only [Stored.Base]" in variants[0]
+    assert "(try simp only [Stored.Base])" in variants[0]
     assert "Nat.add_comm" not in variants[0]
-    assert "try rfl <;> try omega" in variants[1]
+    assert "(rfl; done)" in variants[1] and "(omega; done)" in variants[1] and "(grind; done)" in variants[1]
     assert amplify_tactic_theorem_code("theorem Stored.Term : True := trivial") == []
 
 
@@ -383,5 +383,70 @@ def test_repair_fanout_parallel_orthogonal_strategy_wins(tmp_path: Path):
         assert res.trust_level == TrustLevel.T0_KERNEL
         assert "exact trivial" in res.lean_code
         assert v10_telemetry.snapshot()["fanout_saves"] == before + 1
+
+    asyncio.run(_run())
+
+
+def test_progressive_fanout_uses_k1_then_escalates_to_k2(tmp_path: Path):
+    from backend.llm import ApiKeys, LlmUsage
+    from backend.models import ClaimRecord, ModelId, TrustLevel, VerifyOutcome
+    from backend.orchestrator import ChatOrchestrator, LeanState, v10_telemetry
+    from backend.store_manager import SessionStoreManager
+
+    class _ProgressiveVerifier:
+        def health(self) -> dict[str, Any]:
+            return {"ok": True, "ready": True, "mathlib_loaded": True, "base_mods": ["Mathlib"]}
+
+        async def verify_theorem_async(self, ident, code, **kwargs):
+            if "exact trivial" in code:
+                import hashlib
+
+                out = kwargs.get("out_olean")
+                raw = b"fake-olean-2"
+                if out is not None:
+                    Path(out).parent.mkdir(parents=True, exist_ok=True)
+                    Path(out).write_bytes(raw)
+                return VerifyOutcome(
+                    ok=True, stage="done", ident=ident, pretty_type="True",
+                    olean_path=str(out) if out else "", olean_sha256=hashlib.sha256(raw).hexdigest(),
+                    verdict={"ok": True, "axioms": [], "direct_deps": []},
+                    kernel_ms=1.0, elab_ms=2.0,
+                )
+            return VerifyOutcome(ok=False, stage="elab", ident=ident, error="unsolved goals\n⊢ True")
+
+    class _ProgressiveLlm:
+        def __init__(self) -> None:
+            self.calls: list[bool] = []
+
+        def resolve_model_name(self, model, override=None):
+            return "test-model"
+
+        async def complete_json(self, model, system_prompt, user_prompt, **kwargs):
+            is_ortho = "ORTHOGONAL STRATEGY" in user_prompt
+            self.calls.append(is_ortho)
+            u = LlmUsage(input_tokens=10, output_tokens=10, model_name="test-model", elapsed_ms=1.0)
+            if is_ortho:
+                return {"lean_code": "theorem Stored.Prog : True := by\n  exact trivial"}, u
+            return {"lean_code": "theorem Stored.Prog : True := by\n  skip"}, u
+
+    class _NoopGigaLean:
+        offline = True
+
+    async def _run():
+        settings = _test_settings(tmp_path, lean_enabled=True, gigalean_offline=True, repair_fanout=2, max_repair_rounds=2)
+        stores = SessionStoreManager(settings)
+        llm = _ProgressiveLlm()
+        orch = ChatOrchestrator(settings, _ProgressiveVerifier(), _NoopGigaLean(), llm, stores, lean_state=LeanState(ready=True))
+        claim = ClaimRecord(
+            claim_id="c1", title="Prog test", const_name="Stored.Prog",
+            lean_code="theorem Stored.Prog : True := by\n  skip",
+        )
+        res = await orch._verify_code(
+            "sess-prog-01", claim, ModelId.NEON, None, ApiKeys(),
+            allow_repair=True, use_global=False, turn=None,
+        )
+        assert res.trust_level == TrustLevel.T0_KERNEL
+        # Round 1 used k=1 (False); Round 2 escalated to k=2 (False, True) => 3 total calls (not 4).
+        assert llm.calls == [False, False, True]
 
     asyncio.run(_run())
