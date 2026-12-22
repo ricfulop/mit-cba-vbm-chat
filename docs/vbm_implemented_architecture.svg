@@ -112,17 +112,17 @@
 
   <!-- 2C: Hybrid Premise Retriever -->
   <rect x="588" y="220" width="244" height="82" rx="8" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.4" filter="url(#shadow)"/>
-  <text x="600" y="240" class="font-sans box-title">Hybrid Premise Retriever</text>
-  <text x="600" y="256" class="font-sans box-sub">Local VBM blocks + GigaLean MCP</text>
-  <text x="600" y="271" class="font-mono box-code">store_manager.py · retriever.py</text>
+  <text x="600" y="239" class="font-sans box-title">Hybrid Premise Retriever</text>
+  <text x="600" y="255" class="font-sans box-sub">Lexical tokenizer (BM25) + GigaLean MCP</text>
+  <text x="600" y="270" class="font-mono box-code">retriever.py · store_manager.py</text>
   <text x="600" y="290" class="font-sans metric" fill="#0369A1">91.1% top-8 @ 3.44 ms p95 (1M)</text>
 
   <!-- 2D: Frozen Frontier LLMs -->
   <rect x="868" y="220" width="224" height="82" rx="8" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.4" filter="url(#shadow)"/>
-  <text x="880" y="240" class="font-sans box-title">Frozen Frontier LLMs</text>
-  <text x="880" y="256" class="font-sans box-sub">Claude Fable / Opus · Neon · Open</text>
-  <text x="880" y="271" class="font-mono box-code">llm.py · prompts.py</text>
-  <text x="880" y="290" class="font-sans metric" fill="#475569">Weights static during fast loop</text>
+  <text x="880" y="239" class="font-sans box-title">Frozen Frontier LLMs</text>
+  <text x="880" y="255" class="font-sans box-sub">Native BPE tokenizer (no vocab resize)</text>
+  <text x="880" y="270" class="font-mono box-code">llm.py: Fable / Opus · Neon · Open</text>
+  <text x="880" y="290" class="font-sans metric" fill="#475569">Plain-text Stored.* · weights frozen</text>
 
   <!-- 2E: Adaptive Repair & P2 -->
   <rect x="1128" y="220" width="260" height="82" rx="8" fill="#E0F2FE" stroke="#0072B2" stroke-width="1.8" filter="url(#shadow)"/>
@@ -157,9 +157,9 @@
 
   <!-- 3B: AuditDaemon -->
   <rect x="756" y="370" width="290" height="64" rx="8" fill="#FFFFFF" stroke="#009E73" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="770" y="390" class="font-sans box-title">Independent AuditDaemon</text>
-  <text x="770" y="406" class="font-mono box-code">AuditDaemon.lean · AuditCore · Recheck</text>
-  <text x="770" y="423" class="font-sans metric" fill="#047857">Isolated recheck outside probe process</text>
+  <text x="770" y="389" class="font-sans box-title">Independent AuditDaemon + Parser</text>
+  <text x="770" y="405" class="font-mono box-code">AuditDaemon · Verifier.lean · Recheck</text>
+  <text x="770" y="423" class="font-sans metric" fill="#047857">Lean 4.36 lexer/parser + word firewall</text>
 
   <!-- 3C: Soundness Guards -->
   <rect x="1080" y="370" width="308" height="64" rx="8" fill="#DCFCE7" stroke="#009E73" stroke-width="1.8" filter="url(#shadow)"/>
@@ -241,10 +241,10 @@
 
   <!-- 5B: Consolidation Engine (MID-RIGHT) -->
   <rect x="724" y="642" width="302" height="76" rx="8" fill="#FFFFFF" stroke="#D97706" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="738" y="662" class="font-sans box-title">Offline Consolidation Engine</text>
-  <text x="738" y="678" class="font-sans box-sub">Verified traces only · retention panel check</text>
-  <text x="738" y="693" class="font-mono box-code">hybrid_slow_loop.py · general_anchor.py</text>
-  <text x="738" y="709" class="font-sans metric" fill="#B45309">Dual-anchor preserves prior skills</text>
+  <text x="738" y="661" class="font-sans box-title">Offline Consolidation Engine</text>
+  <text x="738" y="677" class="font-sans box-sub">Base AutoTokenizer (unmodified vocab)</text>
+  <text x="738" y="692" class="font-mono box-code">hybrid_slow_loop.py · general_anchor.py</text>
+  <text x="738" y="709" class="font-sans metric" fill="#B45309">Verified traces only · dual-anchor KL</text>
 
   <!-- 5C: Decoupled KL / Routed Experts (MID-LEFT) -->
   <rect x="386" y="642" width="302" height="76" rx="8" fill="#FEF3C7" stroke="#D97706" stroke-width="1.8" filter="url(#shadow)"/>
@@ -279,7 +279,8 @@
 
   <!-- ==================== FOOTER KPI STRIP ==================== -->
   <rect x="36" y="756" width="1368" height="106" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-  <text x="52" y="776" class="font-sans band-title" fill="#334155">Verified Headline Benchmarks (Archived in mit-cba-vbm main @ c724b54)</text>
+  <text x="52" y="776" class="font-sans band-title" fill="#334155">Verified Headline Benchmarks (mit-cba-vbm main @ c724b54)</text>
+  <text x="1388" y="776" text-anchor="end" class="font-sans band-sub">Tokenization: Unmodified native BPE in LLMs/Slow Loop (2D, 5B) · Lexical BM25 in Retriever (2C) · Lean 4 Parser in Kernel (3)</text>
 
   <!-- 5 KPI cards -->
   <g transform="translate(52, 788)">
