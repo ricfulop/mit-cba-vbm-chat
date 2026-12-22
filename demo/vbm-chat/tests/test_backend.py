@@ -1361,6 +1361,17 @@ def test_paper_results_and_sandbox_endpoints(env):
         "gnc-iss-rendezvous-koz",
         "gnc-attitude-slew-cmg",
         "gnc-orbital-conjunction",
+        # 10 MIT CBA Innovations demos
+        "cba-offline-puf",
+        "cba-digital-materials",
+        "cba-aqufp-zeptojoule",
+        "cba-asynchronous-logic-automata",
+        "cba-microfluidic-bubble-logic",
+        "cba-kirigami-resch-shells",
+        "cba-electropermanent-magnets",
+        "cba-relative-robots-maxl",
+        "cba-nmr-quantum-search",
+        "cba-internet0-pan",
     }
     assert all(
         s["category"]
@@ -1378,6 +1389,7 @@ def test_paper_results_and_sandbox_endpoints(env):
             "ai-safety",
             "zk-finance-rf",
             "gnc-orbital",
+            "cba-innovations",
         }
         for s in sc_list
     )
@@ -1801,10 +1813,14 @@ def test_sandbox_walkthroughs_equations_and_grounded_narration(env):
     from backend.prompts import RIGHT_SYSTEM_PROMPT, SANDBOX_NARRATION_SYSTEM_PROMPT
 
     scenarios = list_scenarios()
-    assert len(scenarios) == 79
+    assert len(scenarios) == 89
     applied_verticals = ["hardware", "aerospace", "biomed", "energy", "ai-safety", "zk-finance-rf", "gnc-orbital"]
-    tail_cats = [sc.category for sc in scenarios[-42:]]
+    tail_cats = [sc.category for sc in scenarios[-52:-10]]
     assert tail_cats == [c for c in applied_verticals for _ in range(6)]
+    assert [sc.category for sc in scenarios[-10:]] == ["cba-innovations"] * 10
+    for sc in scenarios[-10:]:
+        assert all(st.expect_reject is None for st in sc.steps)
+        assert sc.default_withdraw_const == ""
     for sc in scenarios:
         assert sc.id in SANDBOX_EQ_BLOCKS
         assert "$$" in SANDBOX_EQ_BLOCKS[sc.id]

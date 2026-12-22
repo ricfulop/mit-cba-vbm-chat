@@ -313,6 +313,17 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
         "gnc-iss-rendezvous-koz",
         "gnc-attitude-slew-cmg",
         "gnc-orbital-conjunction",
+        # 10 MIT CBA Innovations demos
+        "cba-offline-puf",
+        "cba-digital-materials",
+        "cba-aqufp-zeptojoule",
+        "cba-asynchronous-logic-automata",
+        "cba-microfluidic-bubble-logic",
+        "cba-kirigami-resch-shells",
+        "cba-electropermanent-magnets",
+        "cba-relative-robots-maxl",
+        "cba-nmr-quantum-search",
+        "cba-internet0-pan",
     }
 
     # Verify every theorem and expected rejection across all 22 scenarios through the real Lean 4.36 daemon

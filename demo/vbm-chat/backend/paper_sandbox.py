@@ -18,6 +18,7 @@ import uuid
 
 from .applied_verticals_a import APPLIED_EQ_BLOCKS_A, build_applied_verticals_a
 from .applied_verticals_b import APPLIED_EQ_BLOCKS_B, build_applied_verticals_b
+from .cba_innovations_sandboxes import CBA_INNOVATIONS_EQ_BLOCKS, build_cba_innovations_scenarios
 from .extra_sandboxes import build_extra_scenarios
 from .gnc_orbital_sandboxes import GNC_ORBITAL_EQ_BLOCKS, build_gnc_orbital_scenarios
 from .gigalean import GigaLeanBridgeError
@@ -1218,6 +1219,7 @@ _CATEGORY_ORDER = {
     "ai-safety": 10,
     "zk-finance-rf": 11,
     "gnc-orbital": 12,
+    "cba-innovations": 13,
 }
 _SCENARIOS = tuple(
     sorted(
@@ -1228,6 +1230,7 @@ _SCENARIOS = tuple(
             *build_applied_verticals_a(_StepSpec, _ScenarioSpec),
             *build_applied_verticals_b(_StepSpec, _ScenarioSpec),
             *build_gnc_orbital_scenarios(_StepSpec, _ScenarioSpec),
+            *build_cba_innovations_scenarios(_StepSpec, _ScenarioSpec),
         ),
         key=lambda s: _CATEGORY_ORDER.get(s.category, 99),
     )
@@ -1445,6 +1448,7 @@ SANDBOX_EQ_BLOCKS: dict[str, str] = {
     **APPLIED_EQ_BLOCKS_A,
     **APPLIED_EQ_BLOCKS_B,
     **GNC_ORBITAL_EQ_BLOCKS,
+    **CBA_INNOVATIONS_EQ_BLOCKS,
 }
 
 
@@ -1491,11 +1495,18 @@ def _build_sandbox_table_markdown(claims: list[ClaimRecord], withdraw_target: st
     else:
         for c in claims:
             lines.append(_format_row(c))
-    lines.extend([
-        "",
-        f"Try clicking **Withdraw `{withdraw_target}`** below or opening the **Library DAG** to run "
-        "**What-If Edit** on any premise and inspect cross-model edges.",
-    ])
+    if withdraw_target:
+        lines.extend([
+            "",
+            f"Try clicking **Withdraw `{withdraw_target}`** below or opening the **Library DAG** to run "
+            "**What-If Edit** on any premise and inspect cross-model edges.",
+        ])
+    else:
+        lines.extend([
+            "",
+            "Open the **Library DAG** to inspect every verified theorem dependency and run "
+            "**What-If Edit** on any premise.",
+        ])
     return "\n".join(lines)
 
 

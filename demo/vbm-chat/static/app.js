@@ -1730,6 +1730,7 @@ function autoResizeTextarea() {
 
 const SANDBOX_CATEGORIES = [
   { id: "all", label: "All" },
+  { id: "cba-innovations", label: "MIT CBA Innovations" },
   { id: "physics", label: "Physics" },
   { id: "code", label: "Pre-Verified Code" },
   { id: "blind-spots", label: "LLM Blind Spots" },
