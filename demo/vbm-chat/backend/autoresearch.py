@@ -55,6 +55,7 @@ from .orchestrator import (
     _clip,
     _has_single_decl,
     _has_single_theorem,
+    amplify_tactic_theorem_code,
     keyword_query,
     rename_declared,
 )
@@ -1221,6 +1222,30 @@ class AutopilotEngine:
             outcome = VerifyOutcome(
                 ok=False, stage="infra", ident=ident, error=f"{type(exc).__name__}: {exc}"[:400],
             )
+        # P0 free Lean-side amplification when a tactic proof leaves only unsolved leaf goals.
+        if not outcome.ok and outcome.stage not in ("infra", "emit", "cache"):
+            err_l = (outcome.error or "").lower()
+            if "unsolved goals" in err_l or "open goals" in err_l:
+                for amp_code in amplify_tactic_theorem_code(code, stored_names=mentioned):
+                    try:
+                        amp_out = await self.verifier.verify_theorem_async(
+                            ident,
+                            amp_code,
+                            mod_name=mod_name,
+                            base_import=base_import,
+                            direct_stored_mods=[r.mod_name for r in refs if r.const_name in mentioned],
+                            out_olean=out,
+                            authorized_stored=refs,
+                            retired=retired,
+                            emit=emit_on_success,
+                            timeout_s=self.settings.lean_rpc_timeout_s,
+                        )
+                    except Exception:
+                        continue
+                    if amp_out.ok:
+                        outcome = amp_out
+                        code = amp_code
+                        break
         if not outcome.ok or not emit_on_success:
             return outcome, None, []
 

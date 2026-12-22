@@ -21,8 +21,8 @@ import time
 from pathlib import Path
 from typing import Any, Literal
 
-from vbm_v8.protocol import LEAN_COMMIT, StoredRef, file_sha256
-from vbm_v8.store import (
+from vbm_v9.protocol import LEAN_COMMIT, StoredRef, file_sha256
+from vbm_v9.store import (
     BlockAdmission,
     IncrementalVbmStore,
     StoredBlock,
@@ -235,7 +235,11 @@ class SessionStoreManager:
             ]
             if not visible:
                 return []
-            return store.authorized_closure_refs(visible, family_id=FAMILY_ID)
+            return store.authorized_closure_refs(
+                visible,
+                family_id=FAMILY_ID,
+                verify_olean_on_disk=True,
+            )
 
     def retired_names(self, session_id: str) -> list[str]:
         if not self.exists(session_id):

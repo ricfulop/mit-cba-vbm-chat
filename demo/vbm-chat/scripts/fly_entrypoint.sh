@@ -11,6 +11,7 @@ if [[ "$(id -u)" -eq 0 ]]; then
     ELAN_HOME="${ELAN_HOME:-/opt/elan}" \
     PATH="${PATH}" \
     VBM_V8_SYSROOT="${VBM_V8_SYSROOT:-/opt/elan/toolchains/leanprover--lean4---v4.36.0}" \
+    VBM_V9_PYTHON="${VBM_V9_PYTHON:-/app/inference/dev10/python}" \
     VBM_V8_PYTHON="${VBM_V8_PYTHON:-/app/inference/dev8/python}" \
     VBM_CHAT_DATA_DIR="${VBM_CHAT_DATA_DIR:-/data}" \
     VBM_CHAT_HOST="${VBM_CHAT_HOST:-0.0.0.0}" \

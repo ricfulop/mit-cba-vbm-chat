@@ -17,6 +17,8 @@ from typing import Any
 
 import httpx
 
+from vbm_v9.v10 import extract_missing_lemma_queries
+
 from .config import Settings
 from .models import (
     GigaLeanHit,
@@ -257,8 +259,27 @@ class GigaLeanBridge:
         self._search_inflight: dict[tuple[str, str, str, bool, int], asyncio.Future[GigaLeanSearchResponse]] = {}
         self._auth_cache: OrderedDict[str, tuple[float, tuple[GigaLeanProfile, bool, bool]]] = OrderedDict()
         self._last_snapshot: str | None = None
+        self._consecutive_failures: int = 0
+        self._circuit_open_until: float = 0.0
+        self._circuit_threshold: int = 3
+        self._circuit_cooldown_s: float = 20.0
 
     # ------------------------------------------------------------------ basics
+    @property
+    def circuit_open(self) -> bool:
+        return (
+            self._consecutive_failures >= self._circuit_threshold
+            and time.monotonic() < self._circuit_open_until
+        )
+
+    def _record_success(self) -> None:
+        self._consecutive_failures = 0
+        self._circuit_open_until = 0.0
+
+    def _record_failure(self) -> None:
+        self._consecutive_failures += 1
+        if self._consecutive_failures >= self._circuit_threshold:
+            self._circuit_open_until = time.monotonic() + self._circuit_cooldown_s
     @property
     def offline(self) -> bool:
         return self.settings.gigalean_offline
@@ -376,6 +397,9 @@ class GigaLeanBridge:
         if self.offline:
             resp.error = "GigaLean offline (VBM_OFFLINE=1)"
             return resp
+        if self.circuit_open:
+            resp.error = "GigaLean circuit breaker open (transient upstream error)"
+            return resp
         dom = domain.strip() if domain and domain.strip() else None
         cache_ttl = self.settings.search_cache_ttl_s
         cache_key = (q, mode, dom or "", bool(verified_only), limit)
@@ -465,6 +489,9 @@ class GigaLeanBridge:
             resp.server_db_ms = max(db_ms) if db_ms else None
             if errors and not resp.hits and not resp.papers:
                 resp.error = "; ".join(errors)[:400]
+                self._record_failure()
+            else:
+                self._record_success()
             resp.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
             if cache_ttl > 0 and resp.error is None:
@@ -486,6 +513,39 @@ class GigaLeanBridge:
         finally:
             if inflight_fut is not None:
                 self._search_inflight.pop(cache_key, None)
+
+    async def retrieve_subgoal_lemmas(
+        self,
+        goal_statement: str,
+        diagnostic: str,
+        *,
+        failed_code: str = "",
+        max_queries: int = 4,
+        limit: int = 6,
+    ) -> list[GigaLeanHit]:
+        """P1: Mid-proof subgoal-triggered GigaLean retrieval for missing public lemmas."""
+        if self.offline or self.circuit_open:
+            return []
+        queries = extract_missing_lemma_queries(
+            goal_statement=goal_statement,
+            stuck_subgoal=diagnostic,
+            failed_scripts=[failed_code] if failed_code else (),
+            max_queries=max_queries,
+        )
+        if not queries:
+            return []
+        try:
+            results = await asyncio.gather(
+                *(self.search(q, mode="typesearch", limit=3) for q in queries),
+                return_exceptions=True,
+            )
+        except Exception:
+            return []
+        groups: list[list[GigaLeanHit]] = []
+        for res in results:
+            if isinstance(res, GigaLeanSearchResponse) and res.hits:
+                groups.append(res.hits)
+        return merge_hits(groups, limit)
 
     # -------------------------------------------------------------- static scan
     async def audit_lean(self, lean_code: str) -> StaticAuditResult:

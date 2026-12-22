@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import re
+
+from vbm_v9.v10 import rank_preview_statements
 
 from .models import BlockNode, GigaLeanHit, StarterPrompt, VerifyMode
 
@@ -113,14 +116,43 @@ LEAN 4.36.0 DAEMON RULES (the code is checked by a real kernel; violations are r
   `nlinarith`, `induction`, `rcases`, `exact`, `linarith`, ...). Prefer short, robust proofs."""
 
 
-def _block_lines(active_blocks: Sequence[BlockNode]) -> str:
+def _block_lines(active_blocks: Sequence[BlockNode], *, goal_text: str = "") -> str:
     if not active_blocks:
         return "  (none yet)"
+    if goal_text.strip():
+        payloads = [
+            {
+                "candidate": b.const_name,
+                "statement": (b.pretty_type or b.statement).replace("\n", " ")[:220],
+            }
+            for b in active_blocks
+        ]
+        ranked = rank_preview_statements(goal_text, payloads, top_k=24)
+        rows = []
+        for item in ranked:
+            tag = f"  [rw overlap: {', '.join(item.overlap_tokens[:3])}]" if item.overlap_tokens else ""
+            rows.append(f"  - {item.candidate} : {item.statement}{tag}")
+        return "\n".join(rows) if rows else "  (none yet)"
     rows = []
     for b in active_blocks[:24]:
         typ = (b.pretty_type or b.statement).replace("\n", " ")[:220]
         rows.append(f"  - {b.const_name} : {typ}")
     return "\n".join(rows)
+
+
+def _extract_stuck_goal_block(diagnostic: str) -> str:
+    """Extract the Lean `⊢ ...` goal state lines from a kernel diagnostic for P2 repair context."""
+    if not diagnostic or "⊢" not in diagnostic:
+        return ""
+    lines = diagnostic.splitlines()
+    keep: list[str] = []
+    for i, ln in enumerate(lines):
+        if "⊢" in ln or ln.strip().startswith("case ") or ln.strip().startswith("unsolved goals"):
+            start = max(0, i - 2)
+            for ctx_ln in lines[start : i + 1]:
+                if ctx_ln not in keep:
+                    keep.append(ctx_ln)
+    return "\n".join(keep)[:600]
 
 
 def formalizer_system_prompt(
@@ -179,22 +211,44 @@ def repair_prompt(
     stage: str,
     mathlib_loaded: bool,
     active_blocks: Sequence[BlockNode],
+    *,
+    midproof_hits: Sequence[GigaLeanHit] = (),
+    is_final_round: bool = False,
 ) -> str:
     env = "Mathlib 4 is imported." if mathlib_loaded else "Only Lean core (`Init`) is loaded; no Mathlib."
+    stuck = _extract_stuck_goal_block(diagnostic)
+    stuck_sec = f"\nEXACT STUCK LEAN SUBGOAL:\n{stuck}\n" if stuck else ""
+    hits_lines = [
+        f"  - {h.name}" + (f" [{h.repo}]" if h.repo else "") + (f" : {h.type_sig[:160]}" if h.type_sig else "")
+        for h in midproof_hits[:6]
+        if h.kind != "module"
+    ]
+    midproof_sec = (
+        "\nMID-PROOF GIGALEAN LEMMAS RETRIEVED FOR THIS SUBGOAL:\n" + "\n".join(hits_lines) + "\n"
+        if hits_lines
+        else ""
+    )
+    helper_hint = (
+        "\nFINAL-ROUND STRATEGY: Consider introducing a small standalone `have h_bridge : <sub-equality> := by ...` "
+        "to isolate the tricky algebraic/rewrite step before closing the main goal."
+        if is_final_round
+        else ""
+    )
     return f"""Repair this Lean 4 theorem so the kernel accepts it. Keep the statement's meaning; change the proof.
 Claim: {claim_title}
 Theorem name (must stay exactly): {ident}
 Failure stage: {stage}
 Diagnostic:
 {diagnostic[:2400]}
-
+{stuck_sec}{midproof_sec}
 Current code:
 {lean_code}
 
 {_LEAN_RULES}
 {env}
-Active reusable blocks:
-{_block_lines(active_blocks)}
+Prefer targeted `rw [...]`, `simp only [<listed lemmas or Stored.*>]`, `dsimp`, `omega`, or `rfl`.{helper_hint}
+Active reusable blocks (ranked by rewrite-symbol overlap):
+{_block_lines(active_blocks, goal_text=lean_code + chr(10) + diagnostic)}
 
 Reply with ONE JSON object {{"lean_code": "<full corrected code>"}} and nothing else."""
 

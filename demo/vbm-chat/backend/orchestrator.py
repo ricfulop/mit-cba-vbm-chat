@@ -152,6 +152,39 @@ def _has_single_decl(code: str) -> bool:
     return len(_DECL_RE.findall(strip_comments(code))) == 1
 
 
+_BY_SPLIT_RE = re.compile(r":=\s*by\b")
+
+
+def amplify_tactic_theorem_code(
+    code: str,
+    *,
+    stored_names: Sequence[str] = (),
+) -> list[str]:
+    """P0 free Lean-side amplification for tactic proofs that left unsolved leaf goals.
+
+    Appends bounded zero-leak `simp only [<Stored.*>]` / `rfl` / `omega` leaf finishers
+    using Lean's `<;>` combinator without burning an extra LLM call.
+    """
+    m = _BY_SPLIT_RE.search(code)
+    if not m:
+        return []
+    header = code[: m.end()]
+    body = code[m.end() :].strip()
+    if not body:
+        return []
+    indented = "\n".join(f"    {ln}" if ln.strip() else "" for ln in body.splitlines())
+    variants: list[str] = []
+    safe_stored = [n for n in stored_names if n and not n.endswith("_comm")][:12]
+    if safe_stored:
+        variants.append(
+            f"{header}\n  (\n{indented}\n  ) <;> try simp only [{', '.join(safe_stored)}] <;> try rfl"
+        )
+    variants.append(
+        f"{header}\n  (\n{indented}\n  ) <;> try rfl <;> try omega"
+    )
+    return variants
+
+
 _STOPWORDS = frozenset(
     "a an and are as at be by can chat do does for from give how if in into is it its me my of on or our prove "
     "show that the their then there this to us we what when where which who why with you your please explain "
@@ -674,6 +707,26 @@ class ChatOrchestrator:
                 )
             except Exception as exc:
                 outcome = VerifyOutcome(ok=False, stage="infra", ident=ident, error=f"{type(exc).__name__}: {exc}"[:600])
+            # P0 free Lean-side amplification: if the tactic structure succeeded and only left
+            # unsolved leaf goals, try bounded leaf finishers (~15ms, 0 extra LLM tokens).
+            if not outcome.ok and outcome.stage not in ("infra", "emit", "cache"):
+                err_l = (outcome.error or "").lower()
+                if ("unsolved goals" in err_l or "open goals" in err_l) and _BY_SPLIT_RE.search(code):
+                    for amp_code in amplify_tactic_theorem_code(code, stored_names=mentioned):
+                        try:
+                            amp_out = await self.verifier.verify_theorem_async(
+                                ident, amp_code, mod_name=mod_name, base_import=base_import,
+                                direct_stored_mods=[r.mod_name for r in refs if r.const_name in mentioned],
+                                out_olean=out, authorized_stored=refs, retired=retired, emit=True,
+                                timeout_s=self.settings.lean_rpc_timeout_s,
+                            )
+                        except Exception:
+                            continue
+                        if amp_out.ok:
+                            outcome = amp_out
+                            code = amp_code
+                            claim = claim.model_copy(update={"lean_code": code})
+                            break
             if outcome.ok:
                 try:
                     node = await asyncio.to_thread(
@@ -699,10 +752,22 @@ class ChatOrchestrator:
             diagnostic = outcome.error or "rejected"
             if stage in ("infra", "emit", "cache") or attempt > max_rounds or not turn_llm_ok(turn):
                 break
+            # P1: Mid-proof subgoal-triggered GigaLean retrieval for missing public lemmas.
+            midproof_hits: list[GigaLeanHit] = []
+            retriever = getattr(self.gigalean, "retrieve_subgoal_lemmas", None)
+            if callable(retriever) and not getattr(self.gigalean, "offline", False):
+                try:
+                    midproof_hits = await retriever(statement, diagnostic, failed_code=code)
+                except Exception:
+                    midproof_hits = []
             try:
                 data, usage = await self.llm.complete_json(
                     model, REPAIR_SYSTEM_PROMPT,
-                    repair_prompt(claim.title, ident, code, diagnostic, stage, mathlib, active),
+                    repair_prompt(
+                        claim.title, ident, code, diagnostic, stage, mathlib, active,
+                        midproof_hits=midproof_hits,
+                        is_final_round=(attempt >= max_rounds),
+                    ),
                     api_keys=api_keys, model_override=model_override, max_tokens=3000,
                 )
             except (ProviderNotConfiguredError, LlmError):

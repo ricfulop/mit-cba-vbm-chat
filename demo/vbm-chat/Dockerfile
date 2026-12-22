@@ -16,6 +16,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     ELAN_HOME=/opt/elan \
     PATH="/opt/elan/bin:${PATH}" \
     VBM_V8_SYSROOT=/opt/elan/toolchains/leanprover--lean4---v4.36.0 \
+    VBM_V9_PYTHON=/app/inference/dev10/python \
     VBM_V8_PYTHON=/app/inference/dev8/python \
     VBM_CHAT_DATA_DIR=/data \
     VBM_CHAT_HOST=0.0.0.0 \
@@ -49,10 +50,11 @@ WORKDIR /app
 COPY demo/vbm-chat/requirements.txt /app/demo/vbm-chat/requirements.txt
 RUN pip install --no-cache-dir -r /app/demo/vbm-chat/requirements.txt
 
-# Copy VBM v8 Lean + Python core and standalone chat demo preserving relative paths
+# Copy VBM Lean + v9/v10 Python core and standalone chat demo preserving relative paths
 # (`demo/vbm-chat/lean` resolves `../../../inference/dev8/lean`)
 COPY --chown=vbm:vbm inference/dev8/lean /app/inference/dev8/lean
 COPY --chown=vbm:vbm inference/dev8/python /app/inference/dev8/python
+COPY --chown=vbm:vbm inference/dev10/python /app/inference/dev10/python
 COPY --chown=vbm:vbm demo/vbm-chat /app/demo/vbm-chat
 
 RUN chmod +x /app/demo/vbm-chat/scripts/build_lean.sh /app/demo/vbm-chat/scripts/fly_entrypoint.sh /app/demo/vbm-chat/scripts/bootstrap_mathlib_volume.sh

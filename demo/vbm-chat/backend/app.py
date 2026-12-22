@@ -20,7 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
-from vbm_v8.protocol import LEAN_COMMIT
+from vbm_v9.protocol import LEAN_COMMIT
 
 from . import DEMO_ROOT
 from .bridge_relay import BridgeRelayError, BridgeRelayHub, JOB_TIMEOUT_S
@@ -2184,6 +2184,9 @@ def create_app(
                 res = await asyncio.to_thread(
                     stores.withdraw, session_id, const_name=body.const_name, block_id=body.block_id
                 )
+                discard = getattr(verifier, "discard_stale_workers", None) if verifier is not None else None
+                if callable(discard) and res.retired_block_ids:
+                    await asyncio.to_thread(discard, retired_block_ids=res.retired_block_ids)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="no active block matches") from exc
         _tok, profile = await _resolve_gigalean_user(request)

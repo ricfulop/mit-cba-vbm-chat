@@ -13,8 +13,8 @@ import threading
 import time
 from typing import Any
 
-from vbm_v8.lean_pool import LeanDaemonProcess
-from vbm_v8.protocol import LEAN_COMMIT, ManifestPin, StoredRef, file_sha256
+from vbm_v9.lean_pool import LeanDaemonProcess
+from vbm_v9.protocol import LEAN_COMMIT, ManifestPin, StoredRef, file_sha256
 
 from .config import Settings
 from .models import VerifyOutcome
@@ -47,6 +47,8 @@ class ChatVerifierPool:
         self._lifecycle = threading.Lock()
         self._available = threading.Condition()
         self._idle: deque[LeanDaemonProcess] = deque()
+        self._worker_loaded_blocks: dict[int, set[str]] = {}
+        self._pending_recycle: set[int] = set()
         self._started = False
         self._starting = False
         self._cached_health: dict[str, Any] | None = None
@@ -157,7 +159,34 @@ class ChatVerifierPool:
 
     def _close_idle(self) -> None:
         while self._idle:
-            self._idle.popleft().close()
+            w = self._idle.popleft()
+            self._worker_loaded_blocks.pop(id(w), None)
+            self._pending_recycle.discard(id(w))
+            w.close()
+
+    def discard_stale_workers(self, *, retired_block_ids: Sequence[str] = ()) -> int:
+        """S1 soundness: recycle any Lean worker whose OleanCache loaded a retired block."""
+        retired = {str(b) for b in retired_block_ids if b}
+        if not retired:
+            return 0
+        recycled = 0
+        to_close: list[LeanDaemonProcess] = []
+        with self._available:
+            for wid, loaded in list(self._worker_loaded_blocks.items()):
+                if loaded & retired:
+                    self._pending_recycle.add(wid)
+            for w in list(self._idle):
+                wid = id(w)
+                if wid in self._pending_recycle:
+                    self._pending_recycle.discard(wid)
+                    self._worker_loaded_blocks[wid] = set()
+                    to_close.append(w)
+                    recycled += 1
+        for w in to_close:
+            # Closing terminates the stale OS process; LeanDaemonProcess transparently
+            # respawns a clean worker with an empty OleanCache on its next RPC.
+            w.close()
+        return recycled
 
     def close(self) -> None:
         with self._lifecycle, self._available:
@@ -167,7 +196,14 @@ class ChatVerifierPool:
                 self._available.wait_for(lambda: len(self._idle) == self.settings.lean_workers)
                 self._close_idle()
 
-    def _call(self, op: str, body: dict[str, Any], timeout_s: float | None = None) -> dict[str, Any]:
+    def _call(
+        self,
+        op: str,
+        body: dict[str, Any],
+        timeout_s: float | None = None,
+        *,
+        loaded_block_ids: Sequence[str] = (),
+    ) -> dict[str, Any]:
         budget = self.settings.lean_rpc_timeout_s if timeout_s is None else timeout_s
         deadline = time.monotonic() + budget
         with self._available:
@@ -176,13 +212,29 @@ class ChatVerifierPool:
             if not self._started:
                 raise RuntimeError(self.daemon_error or "Lean verifier pool is stopped")
             worker = self._idle.popleft()
+            wid = id(worker)
+            if wid in self._pending_recycle:
+                self._pending_recycle.discard(wid)
+                self._worker_loaded_blocks[wid] = set()
+                worker.close()
         try:
             # LeanDaemonProcess kills a failed process and handshakes again on its next RPC.
-            return worker.call(op, body, deadline=deadline)
+            reply = worker.call(op, body, deadline=deadline)
+            if loaded_block_ids:
+                with self._available:
+                    self._worker_loaded_blocks.setdefault(wid, set()).update(loaded_block_ids)
+            return reply
         finally:
+            should_close = False
             with self._available:
+                if wid in self._pending_recycle:
+                    self._pending_recycle.discard(wid)
+                    self._worker_loaded_blocks[wid] = set()
+                    should_close = True
                 self._idle.append(worker)
                 self._available.notify_all()
+            if should_close:
+                worker.close()
 
     def health(self) -> dict[str, Any]:
         worker: LeanDaemonProcess | None = None
@@ -274,7 +326,12 @@ class ChatVerifierPool:
                 if max_heartbeats is None
                 else max_heartbeats,
             }
-            raw = self._call("VERIFY_THEOREM", body, timeout_s)
+            raw = self._call(
+                "VERIFY_THEOREM",
+                body,
+                timeout_s,
+                loaded_block_ids=[ref.block_id for ref in authorized_stored if getattr(ref, "block_id", "")],
+            )
             if raw["ok"]:
                 if raw["verdict"]["ok"] is not True or raw["verdict"]["key"] != ident:
                     raise ValueError("Unexpected Lean verdict")
