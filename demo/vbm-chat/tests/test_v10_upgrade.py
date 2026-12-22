@@ -167,8 +167,221 @@ def test_p2_p3_repair_prompt_includes_stuck_goal_midproof_hits_and_ranked_blocks
     )
     assert "EXACT STUCK LEAN SUBGOAL:" in prompt
     assert "⊢ (List.reverse xs).reverse = xs" in prompt
-    assert "MID-PROOF GIGALEAN LEMMAS RETRIEVED FOR THIS SUBGOAL:" in prompt
+    assert "MID-PROOF RETRIEVED LEMMAS FOR THIS SUBGOAL:" in prompt
     assert "List.reverse_append" in prompt
     assert "have h_bridge" in prompt
     # P3: Stored.RevEq should rank above Stored.UnrelatedMul
     assert prompt.index("Stored.RevEq") < prompt.index("Stored.UnrelatedMul")
+
+
+def test_mathlib_p0_finishers_and_failing_tail_recovery():
+    code = "theorem Stored.Alg (x y : Real) : (x + y)^2 = x^2 + 2*x*y + y^2 := by\n  intro h\n  bad_tactic"
+    # Unsolved goals with Mathlib loaded gets the full Mathlib finisher ladder
+    unsolved_vars = amplify_tactic_theorem_code(
+        code,
+        stored_names=["Stored.Helper"],
+        mathlib_loaded=True,
+        error_text="unsolved goals\n⊢ (x + y)^2 = x^2 + 2*x*y + y^2",
+    )
+    assert any("ring" in v and "linarith" in v and "grind" in v for v in unsolved_vars)
+    assert any("Stored.Helper" in v for v in unsolved_vars)
+
+    # Failing-tail recovery strips the failing final line and applies the finisher ladder
+    tail_vars = amplify_tactic_theorem_code(
+        code,
+        stored_names=["Stored.Helper"],
+        mathlib_loaded=True,
+        error_text="unknown tactic 'bad_tactic'",
+    )
+    assert tail_vars
+    assert all("bad_tactic" not in v for v in tail_vars)
+    assert any("ring" in v and "intro h" in v for v in tail_vars)
+
+
+def test_mathlib_vs_external_gigalean_hit_partitioning():
+    from backend.gigalean import merge_hits, partition_hits
+    from backend.prompts import formalizer_system_prompt
+
+    ext_hit = GigaLeanHit(
+        name="MyPaper.special_lemma",
+        kind="theorem",
+        repo="someone/external-paper",
+        type_sig="∀ x, x = x",
+        trust_level="verified_core",
+        sorry_free=True,
+    )
+    ml_hit = GigaLeanHit(
+        name="Real.add_sq",
+        kind="theorem",
+        repo="leanprover-community/mathlib4",
+        type_sig="∀ a b : ℝ, (a + b) ^ 2 = a ^ 2 + 2 * a * b + b ^ 2",
+        trust_level="verified_core",
+        sorry_free=True,
+    )
+    mathlib_hits, external_hits = partition_hits([ext_hit, ml_hit])
+    assert [h.name for h in mathlib_hits] == ["Real.add_sq"]
+    assert [h.name for h in external_hits] == ["MyPaper.special_lemma"]
+
+    merged = merge_hits([[ext_hit, ml_hit]], 4, prefer_mathlib=True)
+    assert merged[0].name == "Real.add_sq"
+
+    prompt = formalizer_system_prompt(True, [], [], [ext_hit, ml_hit], 2)
+    assert "MATHLIB 4 LEMMAS (already imported — directly callable by exact name):" in prompt
+    assert "EXTERNAL GIGALEAN PATTERNS (other repos — orientation only, cannot import directly):" in prompt
+    assert prompt.index("Real.add_sq") < prompt.index("MyPaper.special_lemma")
+
+
+def test_p2_prefix_goal_extraction_and_speculative_bridges():
+    from backend.models import VerifyOutcome
+    from backend.orchestrator import extract_speculative_bridges, extract_stuck_goal_via_verifier
+
+    class _FakePrefixVerifier:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def verify_theorem_async(self, ident, code, **kwargs):
+            self.calls += 1
+            # Prefix without bad_step produces a stuck goal state; full proof fails without ⊢
+            if "bad_step" not in code:
+                return VerifyOutcome(
+                    ok=False, stage="elab", ident=ident,
+                    error="unsolved goals\nn : Nat\n⊢ n + 0 = n",
+                )
+            return VerifyOutcome(ok=False, stage="elab", ident=ident, error="type mismatch")
+
+    async def _run():
+        v = _FakePrefixVerifier()
+        code = "theorem Stored.P (n : Nat) : n + 0 = n := by\n  induction n\n  simp\n  bad_step"
+        stuck = await extract_stuck_goal_via_verifier(
+            v, "Stored.P", code,
+            base_import="Init", direct_stored_mods=[], authorized_stored=[], retired=[],
+            diagnostic="type mismatch",
+        )
+        assert "⊢ n + 0 = n" in stuck
+        assert 1 <= v.calls <= 3
+
+    asyncio.run(_run())
+
+    bridge_src = (
+        "open Nat\n"
+        "theorem Stored.Main (n : Nat) : n + 0 = n := by\n"
+        "  have h_bridge : ∀ k : Nat, k + 0 = k := by\n"
+        "    intro k\n"
+        "    omega\n"
+        "  have h_local : n = n := by rfl\n"
+        "  exact h_bridge n\n"
+    )
+    bridges = extract_speculative_bridges(bridge_src, base_ident="Stored.Main")
+    assert len(bridges) == 1
+    br_ident, br_code = bridges[0]
+    assert br_ident == "Stored.Main_H_Bridge"
+    assert "theorem Stored.Main_H_Bridge : ∀ k : Nat, k + 0 = k := by" in br_code
+    assert "open Nat" in br_code
+
+
+def test_claim_waves_prompt_caching_and_health_telemetry(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from backend.app import create_app
+    from backend.llm import LlmRouter
+    from backend.orchestrator import _partition_claim_waves
+
+    specs = [
+        {"ident": "Stored.A", "lean_code": "theorem Stored.A : 1 = 1 := by rfl"},
+        {"ident": "Stored.B", "lean_code": "theorem Stored.B : 2 = 2 := by rfl"},
+        {"ident": "Stored.C", "lean_code": "theorem Stored.C : 1 = 1 := by exact Stored.A"},
+    ]
+    waves = _partition_claim_waves(specs)
+    assert len(waves) == 2
+    assert [s["ident"] for _, s in waves[0]] == ["Stored.A", "Stored.B"]
+    assert [s["ident"] for _, s in waves[1]] == ["Stored.C"]
+
+    settings = _test_settings(tmp_path, lean_enabled=False, gigalean_offline=True)
+    router = LlmRouter(settings)
+    short_payload = router._anthropic_payload("claude-test", "SHORT", [("user", "hi")], 100, 0.1, stream=False)
+    assert short_payload["system"] == "SHORT"
+    long_sys = "X" * 2500
+    long_payload = router._anthropic_payload("claude-test", long_sys, [("user", "hi")], 100, 0.1, stream=False)
+    assert isinstance(long_payload["system"], list)
+    assert long_payload["system"][0]["cache_control"] == {"type": "ephemeral"}
+
+    app = create_app(settings=settings)
+    with TestClient(app) as client:
+        h = client.get("/api/health").json()
+        assert h["vbm_version"] == "0.1.0-dev.10"
+        assert "p0_saves" in h["v10_telemetry"]
+        assert "fanout_saves" in h["v10_telemetry"]
+        assert "bridge_promotions" in h["v10_telemetry"]
+
+
+def test_repair_fanout_parallel_orthogonal_strategy_wins(tmp_path: Path):
+    from backend.llm import ApiKeys, LlmUsage
+    from backend.models import ClaimRecord, ModelId, TrustLevel, VerifyOutcome
+    from backend.orchestrator import ChatOrchestrator, LeanState, v10_telemetry
+    from backend.store_manager import SessionStoreManager
+
+    class _FanoutVerifier:
+        def health(self) -> dict[str, Any]:
+            return {"ok": True, "ready": True, "mathlib_loaded": True, "base_mods": ["Mathlib"]}
+
+        async def verify_theorem_async(self, ident, code, **kwargs):
+            if "exact trivial" in code:
+                import hashlib
+
+                out = kwargs.get("out_olean")
+                raw = b"fake-olean"
+                if out is not None:
+                    Path(out).parent.mkdir(parents=True, exist_ok=True)
+                    Path(out).write_bytes(raw)
+                return VerifyOutcome(
+                    ok=True,
+                    stage="done",
+                    ident=ident,
+                    pretty_type="True",
+                    olean_path=str(out) if out else "",
+                    olean_sha256=hashlib.sha256(raw).hexdigest(),
+                    verdict={"ok": True, "axioms": [], "direct_deps": []},
+                    kernel_ms=1.2,
+                    elab_ms=3.4,
+                )
+            return VerifyOutcome(ok=False, stage="elab", ident=ident, error="unsolved goals\n⊢ True")
+
+    class _FanoutLlm:
+        def resolve_model_name(self, model, override=None):
+            return "test-model"
+
+        async def complete_json(self, model, system_prompt, user_prompt, **kwargs):
+            u = LlmUsage(input_tokens=10, output_tokens=10, model_name="test-model", elapsed_ms=1.0)
+            if "ORTHOGONAL STRATEGY" in user_prompt:
+                return {"lean_code": "theorem Stored.Fan : True := by\n  exact trivial"}, u
+            return {"lean_code": "theorem Stored.Fan : True := by\n  skip"}, u
+
+    class _NoopGigaLean:
+        offline = True
+
+    async def _run():
+        settings = _test_settings(tmp_path, lean_enabled=True, gigalean_offline=True, repair_fanout=2, max_repair_rounds=1)
+        stores = SessionStoreManager(settings)
+        orch = ChatOrchestrator(settings, _FanoutVerifier(), _NoopGigaLean(), _FanoutLlm(), stores, lean_state=LeanState(ready=True))
+        before = v10_telemetry.snapshot()["fanout_saves"]
+        claim = ClaimRecord(
+            claim_id="c1",
+            title="Fanout test",
+            const_name="Stored.Fan",
+            lean_code="theorem Stored.Fan : True := by\n  skip",
+        )
+        res = await orch._verify_code(
+            "sess-fanout-01",
+            claim,
+            ModelId.NEON,
+            None,
+            ApiKeys(),
+            allow_repair=True,
+            use_global=False,
+            turn=None,
+        )
+        assert res.trust_level == TrustLevel.T0_KERNEL
+        assert "exact trivial" in res.lean_code
+        assert v10_telemetry.snapshot()["fanout_saves"] == before + 1
+
+    asyncio.run(_run())

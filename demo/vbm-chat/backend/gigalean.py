@@ -217,15 +217,40 @@ def paper_from_raw(raw: Mapping[str, Any]) -> GigaLeanPaper | None:
     )
 
 
-def _hit_sort_key(item: tuple[int, GigaLeanHit]) -> tuple[int, int, int]:
+def is_mathlib_hit(hit: GigaLeanHit) -> bool:
+    """True when a GigaLean hit originates from Mathlib 4 / Lean core (directly callable when Mathlib is loaded)."""
+    repo = (hit.repo or "").strip().lower()
+    if repo in ("leanprover-community/mathlib4", "mathlib4", "leanprover/lean4", "leanprover-community/batteries"):
+        return True
+    if repo.endswith("/mathlib4") or repo.endswith("/lean4"):
+        return True
+    return False
+
+
+def partition_hits(hits: Sequence[GigaLeanHit]) -> tuple[list[GigaLeanHit], list[GigaLeanHit]]:
+    """Split declaration hits into (directly_usable_mathlib_hits, external_reference_hits)."""
+    mathlib_hits: list[GigaLeanHit] = []
+    external_hits: list[GigaLeanHit] = []
+    for h in hits:
+        if h.kind == "module":
+            continue
+        if is_mathlib_hit(h):
+            mathlib_hits.append(h)
+        else:
+            external_hits.append(h)
+    return mathlib_hits, external_hits
+
+
+def _hit_sort_key(item: tuple[int, GigaLeanHit], *, prefer_mathlib: bool = False) -> tuple[int, int, int, int]:
     idx, hit = item
+    mathlib_rank = 0 if (prefer_mathlib and is_mathlib_hit(hit)) else 1
     strong_trust = 0 if hit.trust_level in ("verified_core", "curated") else 1
     sorry_free = 0 if hit.sorry_free is True else 1
-    return (strong_trust, sorry_free, idx)
+    return (mathlib_rank, strong_trust, sorry_free, idx)
 
 
-def merge_hits(groups: list[list[GigaLeanHit]], limit: int) -> list[GigaLeanHit]:
-    """Deduplicate by ``(repo, path, name)`` and prioritize trusted / sorry-free hits."""
+def merge_hits(groups: list[list[GigaLeanHit]], limit: int, *, prefer_mathlib: bool = False) -> list[GigaLeanHit]:
+    """Deduplicate by ``(repo, path, name)`` and prioritize Mathlib / trusted / sorry-free hits."""
     seen: set[tuple[str, str, str]] = set()
     flat: list[GigaLeanHit] = []
     for group in groups:
@@ -235,7 +260,7 @@ def merge_hits(groups: list[list[GigaLeanHit]], limit: int) -> list[GigaLeanHit]
                 continue
             seen.add(key)
             flat.append(hit)
-    ranked = sorted(enumerate(flat), key=_hit_sort_key)
+    ranked = sorted(enumerate(flat), key=lambda it: _hit_sort_key(it, prefer_mathlib=prefer_mathlib))
     return [h for _, h in ranked[:limit]]
 
 
@@ -522,6 +547,7 @@ class GigaLeanBridge:
         failed_code: str = "",
         max_queries: int = 4,
         limit: int = 6,
+        prefer_mathlib: bool = True,
     ) -> list[GigaLeanHit]:
         """P1: Mid-proof subgoal-triggered GigaLean retrieval for missing public lemmas."""
         if self.offline or self.circuit_open:
@@ -536,7 +562,7 @@ class GigaLeanBridge:
             return []
         try:
             results = await asyncio.gather(
-                *(self.search(q, mode="typesearch", limit=3) for q in queries),
+                *(self.search(q, mode="typesearch", limit=4) for q in queries),
                 return_exceptions=True,
             )
         except Exception:
@@ -545,7 +571,7 @@ class GigaLeanBridge:
         for res in results:
             if isinstance(res, GigaLeanSearchResponse) and res.hits:
                 groups.append(res.hits)
-        return merge_hits(groups, limit)
+        return merge_hits(groups, limit, prefer_mathlib=prefer_mathlib)
 
     # -------------------------------------------------------------- static scan
     async def audit_lean(self, lean_code: str) -> StaticAuditResult:

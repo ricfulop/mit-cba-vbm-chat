@@ -56,10 +56,13 @@ from .orchestrator import (
     _has_single_decl,
     _has_single_theorem,
     amplify_tactic_theorem_code,
+    extract_speculative_bridges,
+    extract_stuck_goal_via_verifier,
     keyword_query,
     rename_declared,
+    v10_telemetry,
 )
-from .prompts import _LEAN_RULES
+from .prompts import _LEAN_RULES, _block_lines, _extract_stuck_goal_block, _format_hits_section
 from .t4_screener import screen_conjecture_t4
 from .store_manager import (
     GlobalCacheConflict,
@@ -907,6 +910,8 @@ class _TeamState:
     fast_checked_count: int = 0
     cache_hits: int = 0
     verification_mode: AutopilotVerifyMode = AutopilotVerifyMode.VERIFY
+    last_stuck_goal: str = ""
+    midproof_hits: list[GigaLeanHit] = field(default_factory=list)
 
 
 @dataclass
@@ -1222,30 +1227,35 @@ class AutopilotEngine:
             outcome = VerifyOutcome(
                 ok=False, stage="infra", ident=ident, error=f"{type(exc).__name__}: {exc}"[:400],
             )
-        # P0 free Lean-side amplification when a tactic proof leaves only unsolved leaf goals.
+        # P0 free Lean-side amplification (Mathlib leaf finishers + failing-tail recovery).
         if not outcome.ok and outcome.stage not in ("infra", "emit", "cache"):
-            err_l = (outcome.error or "").lower()
-            if "unsolved goals" in err_l or "open goals" in err_l:
-                for amp_code in amplify_tactic_theorem_code(code, stored_names=mentioned):
-                    try:
-                        amp_out = await self.verifier.verify_theorem_async(
-                            ident,
-                            amp_code,
-                            mod_name=mod_name,
-                            base_import=base_import,
-                            direct_stored_mods=[r.mod_name for r in refs if r.const_name in mentioned],
-                            out_olean=out,
-                            authorized_stored=refs,
-                            retired=retired,
-                            emit=emit_on_success,
-                            timeout_s=self.settings.lean_rpc_timeout_s,
-                        )
-                    except Exception:
-                        continue
-                    if amp_out.ok:
-                        outcome = amp_out
-                        code = amp_code
-                        break
+            err_txt = outcome.error or ""
+            for amp_code in amplify_tactic_theorem_code(
+                code,
+                stored_names=mentioned,
+                mathlib_loaded=(base_import == "Mathlib"),
+                error_text=err_txt,
+            ):
+                try:
+                    amp_out = await self.verifier.verify_theorem_async(
+                        ident,
+                        amp_code,
+                        mod_name=mod_name,
+                        base_import=base_import,
+                        direct_stored_mods=[r.mod_name for r in refs if r.const_name in mentioned],
+                        out_olean=out,
+                        authorized_stored=refs,
+                        retired=retired,
+                        emit=emit_on_success,
+                        timeout_s=self.settings.lean_rpc_timeout_s,
+                    )
+                except Exception:
+                    continue
+                if amp_out.ok:
+                    outcome = amp_out
+                    code = amp_code
+                    v10_telemetry.inc("p0_saves")
+                    break
         if not outcome.ok or not emit_on_success:
             return outcome, None, []
 
@@ -2779,6 +2789,8 @@ class AutopilotEngine:
                     consecutive_fails = 0
                     refreshes_since_progress = 0
                     ts.last_stall_floor = StallFloor.NONE
+                    ts.last_stuck_goal = ""
+                    ts.midproof_hits.clear()
 
                     metric_val: float | None = None
                     is_def = node is not None and getattr(node, "decl_kind", "theorem") == "definition"
@@ -2877,6 +2889,88 @@ class AutopilotEngine:
                 if active_sg is not None:
                     active_sg.attempts += 1
                     active_sg.last_error = diag
+
+                # P2 stuck-subgoal extraction + P1 mid-proof Mathlib-first GigaLean retrieval.
+                full_err = outcome.error or ""
+                stuck_goal = _extract_stuck_goal_block(full_err)
+                if (
+                    not stuck_goal
+                    and ts.verification_mode != AutopilotVerifyMode.FAST
+                    and self.verifier is not None
+                    and outcome.stage not in ("infra", "emit", "cache", "syntax")
+                ):
+                    try:
+                        stuck_goal = await extract_stuck_goal_via_verifier(
+                            self.verifier,
+                            ident,
+                            lean_code,
+                            base_import=base_import,
+                            direct_stored_mods=[],
+                            authorized_stored=[],
+                            retired=retired,
+                            diagnostic=full_err,
+                            timeout_s=self.settings.lean_rpc_timeout_s,
+                        )
+                    except Exception:
+                        stuck_goal = ""
+                ts.last_stuck_goal = stuck_goal
+
+                retriever = getattr(self.gigalean, "retrieve_subgoal_lemmas", None)
+                if callable(retriever) and not getattr(self.gigalean, "offline", False):
+                    v10_telemetry.inc("p1_midproof_queries")
+                    try:
+                        goal_stmt = (active_sg.statement if active_sg else "") or extract_statement(lean_code)
+                        mp_hits = await retriever(
+                            goal_stmt,
+                            stuck_goal or full_err,
+                            failed_code=lean_code,
+                            prefer_mathlib=mathlib,
+                        )
+                        if mp_hits:
+                            ts.midproof_hits = list(mp_hits)[:6]
+                    except Exception:
+                        pass
+
+                # Speculative Bridge promotion: salvage any closed `have h_bridge : ∀ ... := by ...`
+                # sub-lemma as a real verified Stored.* block even when the outer theorem failed.
+                if (
+                    ts.verification_mode != AutopilotVerifyMode.FAST
+                    and self.verifier is not None
+                    and outcome.stage not in ("infra", "emit", "cache", "syntax")
+                ):
+                    for br_ident, br_code in extract_speculative_bridges(lean_code, base_ident=ident)[:1]:
+                        try:
+                            br_out, br_node, _ = await self._verify_and_admit(
+                                ts,
+                                desired_ident=br_ident,
+                                title=f"Bridge lemma for {title}",
+                                summary="Speculatively promoted intermediate bridge lemma from failed proof attempt.",
+                                raw_code=br_code,
+                                proved_by_model=worker_label,
+                                base_import=base_import,
+                                emit_on_success=True,
+                            )
+                            if br_out.ok and br_node is not None:
+                                v10_telemetry.inc("bridge_promotions")
+                                await asyncio.to_thread(self._sync_store_counts, self.stores, ts)
+                                ts.scratchpad.append(
+                                    f"Promoted verified bridge lemma `{br_node.const_name}` into DAG — reuse it directly!"
+                                )
+                                ts.scratchpad = ts.scratchpad[-4:]
+                                await emit_event(
+                                    ts,
+                                    action=LeverAction.VERIFIED,
+                                    model=worker_label,
+                                    title=f"Promoted bridge {br_node.const_name}",
+                                    detail="Speculative helper verified and admitted to VBM DAG",
+                                    const_name=br_node.const_name,
+                                    lean_code=br_node.lean_code,
+                                    trust_level="T0_KERNEL",
+                                    kernel_ms=br_out.kernel_ms,
+                                )
+                        except Exception:
+                            pass
+
                 await emit_event(
                     ts,
                     action=LeverAction.REJECTED,
@@ -3113,19 +3207,33 @@ class AutopilotEngine:
         mathlib: bool,
     ) -> str:
         env = (
-            "ENVIRONMENT: Mathlib 4 is loaded."
+            "ENVIRONMENT: Mathlib 4 is loaded. You may use Mathlib lemmas and tactics (`ring`, `linarith`, `nlinarith`, `norm_num`, `positivity`, `field_simp`, `gcongr`, `grind`, `simp only [...]`)."
             if mathlib
-            else "ENVIRONMENT: Lean 4.36 Core (`Init`) ONLY — no Mathlib. Use Nat, Int, Bool, List, Prop and core tactics (`omega`, `simp`, `induction`, `exact`, `rw`, `have`)."
+            else "ENVIRONMENT: Lean 4.36 Core (`Init`) ONLY — no Mathlib. Use Nat, Int, Bool, List, Prop and core tactics (`omega`, `simp only`, `induction`, `exact`, `rw`, `have`, `decide`)."
         )
-        blocks_txt = "\n".join(
-            f"- {b.const_name} : {(b.pretty_type or b.statement).replace(chr(10), ' ')[:200]}"
-            for b in active_blocks[:16]
-        ) or "  (none yet)"
-        hits_txt = "\n".join(
-            f"- {h.name} [{h.repo}]" for h in hits[:6] if h.kind != "module"
-        ) or "  (none)"
+        goal_hint = (
+            f"{active_sg.title} {active_sg.statement} {active_sg.last_error}"
+            if active_sg is not None
+            else f"{challenge.title} {challenge.problem}"
+        )
+        # P3: Rank active verified blocks by rewrite-symbol overlap with the current subgoal.
+        blocks_txt = _block_lines(active_blocks[:24], goal_text=f"{goal_hint}\n{ts.last_stuck_goal}")
+        # Combine initial GigaLean hits with P1 mid-proof retrieved hits, prioritizing Mathlib 4.
+        combined_hits: list[GigaLeanHit] = []
+        seen_hit_keys: set[tuple[str, str]] = set()
+        for h in (*ts.midproof_hits, *hits):
+            k = (h.repo, h.name)
+            if k not in seen_hit_keys:
+                seen_hit_keys.add(k)
+                combined_hits.append(h)
+        hits_block = _format_hits_section(combined_hits, mathlib_loaded=mathlib, max_mathlib=5, max_external=3)
         dead_txt = "\n".join(f"- {d}" for d in ts.dead_ends[-6:]) or "  (none)"
         scratch_txt = "\n".join(f"- {s}" for s in ts.scratchpad[-4:]) or "  (fresh context)"
+        stuck_sec = (
+            f"\nEXACT STUCK LEAN SUBGOAL FROM LAST REJECTION:\n{ts.last_stuck_goal}\n"
+            if ts.last_stuck_goal
+            else ""
+        )
         goal_txt = (
             f"TARGET SUBGOAL ({active_sg.id}): {active_sg.title}\nStatement: {active_sg.statement}"
             + (f"\nSuggested ident: {active_sg.target_ident}" if active_sg.target_ident else "")
@@ -3142,11 +3250,13 @@ class AutopilotEngine:
             f"{goal_txt}\n"
             f"{steering_txt}\n"
             f"{_LEAN_RULES}\n{env}\n\n"
-            f"ACTIVE VERIFIED BLOCKS (reusable by exact name):\n{blocks_txt}\n"
+            f"ACTIVE VERIFIED BLOCKS (reusable by exact name, ranked by rewrite-symbol overlap):\n{blocks_txt}\n"
             f"RETIRED NAMES (forbidden): {', '.join(retired[:20]) or '(none)'}\n\n"
-            f"GIGALEAN HITS (orientation only):\n{hits_txt}\n\n"
+            f"{hits_block}\n"
+            f"{stuck_sec}\n"
             f"DEAD ENDS (avoid repeating):\n{dead_txt}\n\n"
             f"RECENT WORKING NOTES:\n{scratch_txt}\n\n"
+            "TIP: Prefer targeted `rw [...]` and `simp only [...]` over bare `simp`. For tricky steps, introduce a standalone `have h_bridge : ∀ ..., ... := by ...` lemma.\n"
             'Reply with ONE JSON object: {"title": "...", "ident": "Stored.<Name>", "lean_code": "...", "notes": "..."}'
         )
 

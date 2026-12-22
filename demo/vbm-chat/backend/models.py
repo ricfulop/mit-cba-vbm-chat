@@ -345,6 +345,8 @@ class HealthResponse(BaseModel):
     gigalean_write_key_configured: bool = False
     active_sessions: int = 0
     use_global_cache: bool = True
+    vbm_version: str = "0.1.0-dev.10"
+    v10_telemetry: dict[str, int] = Field(default_factory=dict)
 
 
 class SandboxStepPreview(BaseModel):

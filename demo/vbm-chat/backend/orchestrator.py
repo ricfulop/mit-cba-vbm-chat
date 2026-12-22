@@ -9,8 +9,11 @@ from dataclasses import dataclass, field
 import re
 import time
 from pathlib import Path
+import threading
 from typing import Any, Protocol
 import uuid
+
+from vbm_v9.v10 import pick_best_feedback
 
 from .config import Settings
 from .gigalean import GigaLeanBridgeError
@@ -36,6 +39,7 @@ from .prompts import (
     PLANNER_SYSTEM_PROMPT,
     REPAIR_SYSTEM_PROMPT,
     RIGHT_SYSTEM_PROMPT,
+    _extract_stuck_goal_block,
     formalizer_system_prompt,
     repair_prompt,
 )
@@ -153,17 +157,65 @@ def _has_single_decl(code: str) -> bool:
 
 
 _BY_SPLIT_RE = re.compile(r":=\s*by\b")
+_HAVE_BRIDGE_RE = re.compile(
+    r"^[ \t]*have\s+([A-Za-z_][A-Za-z0-9_']*)\s*:\s*([^\n]+?)\s*:=\s*by\b(.*)$",
+    re.MULTILINE,
+)
+
+_REPAIR_FANOUT_STRATEGIES: tuple[str, ...] = (
+    "",
+    (
+        "ORTHOGONAL STRATEGY: Do NOT make a tiny edit to the failed tactic. Either isolate the tricky "
+        "step with an explicit `have h_bridge : ... := by ...` or switch tactic family "
+        "(algebraic normalization `ring`/`linarith`/`nlinarith`, `simp only [...]`, `induction`, or `cases`)."
+    ),
+    (
+        "REWRITE-FIRST STRATEGY: Simplify goal and hypotheses step-by-step with explicit `rw [...]` and "
+        "`simp only [...]` using the listed Mathlib 4 / Stored.* lemmas, then close with `omega`, `ring`, `linarith`, or `rfl`."
+    ),
+)
+
+
+class V10Telemetry:
+    """Thread-safe live counters for v10 proving & efficiency wins."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._counts: dict[str, int] = {
+            "p0_saves": 0,
+            "p1_midproof_queries": 0,
+            "p2_prefix_traces": 0,
+            "fanout_saves": 0,
+            "bridge_promotions": 0,
+            "wave_parallel_claims": 0,
+        }
+
+    def inc(self, key: str, delta: int = 1) -> None:
+        with self._lock:
+            self._counts[key] = self._counts.get(key, 0) + delta
+
+    def snapshot(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._counts)
+
+
+v10_telemetry = V10Telemetry()
 
 
 def amplify_tactic_theorem_code(
     code: str,
     *,
     stored_names: Sequence[str] = (),
+    mathlib_loaded: bool = False,
+    error_text: str = "",
 ) -> list[str]:
-    """P0 free Lean-side amplification for tactic proofs that left unsolved leaf goals.
+    """P0 free Lean-side amplification for tactic proofs.
 
-    Appends bounded zero-leak `simp only [<Stored.*>]` / `rfl` / `omega` leaf finishers
-    using Lean's `<;>` combinator without burning an extra LLM call.
+    Generates bounded zero-LLM-cost variants:
+    1. Leaf finishers appended with `<;>` (safe `simp only [<Stored.*>]`, core `rfl`/`omega`/`decide`,
+       and Mathlib `ring`/`linarith`/`nlinarith`/`norm_num`/`positivity`/`grind` when Mathlib is loaded).
+    2. Failing-tail recovery: if a multi-line tactic block failed at a tactic (not just unsolved goals),
+       drops the failing final tactic line and applies the finisher ladder to the valid prefix.
     """
     m = _BY_SPLIT_RE.search(code)
     if not m:
@@ -175,14 +227,189 @@ def amplify_tactic_theorem_code(
     indented = "\n".join(f"    {ln}" if ln.strip() else "" for ln in body.splitlines())
     variants: list[str] = []
     safe_stored = [n for n in stored_names if n and not n.endswith("_comm")][:12]
-    if safe_stored:
+    err_l = (error_text or "").lower()
+    is_unsolved = (not err_l) or ("unsolved goals" in err_l) or ("open goals" in err_l)
+
+    mathlib_ladder = "first | rfl | omega | ring | linarith | nlinarith | norm_num | positivity | grind"
+    core_ladder = "try rfl <;> try omega <;> try decide"
+
+    if is_unsolved:
+        if safe_stored:
+            if mathlib_loaded:
+                variants.append(
+                    f"{header}\n  (\n{indented}\n  ) <;> try simp only [{', '.join(safe_stored)}] <;> ({mathlib_ladder})"
+                )
+            else:
+                variants.append(
+                    f"{header}\n  (\n{indented}\n  ) <;> try simp only [{', '.join(safe_stored)}] <;> try rfl"
+                )
+        if mathlib_loaded:
+            variants.append(
+                f"{header}\n  (\n{indented}\n  ) <;> ({mathlib_ladder})"
+            )
         variants.append(
-            f"{header}\n  (\n{indented}\n  ) <;> try simp only [{', '.join(safe_stored)}] <;> try rfl"
+            f"{header}\n  (\n{indented}\n  ) <;> {core_ladder}"
         )
-    variants.append(
-        f"{header}\n  (\n{indented}\n  ) <;> try rfl <;> try omega"
-    )
-    return variants
+    else:
+        # Failing-tail recovery: strip the last non-empty tactic line and close with the finisher ladder.
+        non_empty = [ln for ln in body.splitlines() if ln.strip()]
+        if len(non_empty) >= 2:
+            prefix_indented = "\n".join(f"    {ln}" for ln in non_empty[:-1])
+            if mathlib_loaded:
+                variants.append(
+                    f"{header}\n  (\n{prefix_indented}\n  ) <;> ({mathlib_ladder})"
+                )
+            else:
+                variants.append(
+                    f"{header}\n  (\n{prefix_indented}\n  ) <;> {core_ladder}"
+                )
+            if safe_stored:
+                variants.append(
+                    f"{header}\n  (\n{prefix_indented}\n  ) <;> try simp only [{', '.join(safe_stored)}] <;> try rfl"
+                )
+    return variants[:4]
+
+
+async def extract_stuck_goal_via_verifier(
+    verifier: Any,
+    ident: str,
+    code: str,
+    *,
+    base_import: str,
+    direct_stored_mods: list[str],
+    authorized_stored: list[Any],
+    retired: list[str],
+    diagnostic: str,
+    timeout_s: float = 10.0,
+) -> str:
+    """P2: True prefix-goal extraction via <=3 check-only Lean probes when diagnostic lacks `⊢`."""
+    direct = _extract_stuck_goal_block(diagnostic)
+    if direct:
+        return direct
+    m = _BY_SPLIT_RE.search(code)
+    if not m or verifier is None:
+        return ""
+    header = code[: m.end()]
+    body_lines = [ln for ln in code[m.end() :].splitlines() if ln.strip()]
+    if len(body_lines) < 2:
+        return ""
+
+    # Binary search for the longest prefix that reaches `unsolved goals` with a `⊢` goal state.
+    lo, hi = 1, len(body_lines) - 1
+    best_goal = ""
+    probes = 0
+    probe_timeout = min(timeout_s, 10.0)
+    while lo <= hi and probes < 3:
+        mid = (lo + hi) // 2
+        probes += 1
+        prefix_body = "\n".join(body_lines[:mid])
+        probe_code = f"{header}\n{prefix_body}\n"
+        try:
+            res = await verifier.verify_theorem_async(
+                ident,
+                probe_code,
+                mod_name=f"VbmProbe_{uuid.uuid4().hex[:8]}",
+                base_import=base_import,
+                direct_stored_mods=direct_stored_mods,
+                out_olean=None,
+                authorized_stored=authorized_stored,
+                retired=retired,
+                emit=False,
+                timeout_s=probe_timeout,
+            )
+        except Exception:
+            break
+        err = res.error or ""
+        goal_block = _extract_stuck_goal_block(err)
+        if goal_block:
+            best_goal = goal_block
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    if best_goal:
+        v10_telemetry.inc("p2_prefix_traces")
+    return best_goal
+
+
+def extract_speculative_bridges(code: str, *, base_ident: str) -> list[tuple[str, str]]:
+    """Extract self-contained `have h_bridge : ∀ ... := by ...` sub-lemmas as standalone theorems.
+
+    Only extracts closed propositions (starting with `∀` or containing no free local variables
+    from an outer theorem binder) to keep speculative admission clean and high-signal.
+    """
+    m = _BY_SPLIT_RE.search(code)
+    if not m:
+        return []
+    preamble_lines = [
+        ln for ln in code[: m.start()].splitlines()
+        if ln.strip().startswith(("open ", "set_option ", "universe ", "variable "))
+    ]
+    preamble = ("\n".join(preamble_lines) + "\n\n") if preamble_lines else ""
+    body_lines = code[m.end() :].splitlines()
+    bridges: list[tuple[str, str]] = []
+    idx = 0
+    while idx < len(body_lines) and len(bridges) < 2:
+        ln = body_lines[idx]
+        hm = _HAVE_BRIDGE_RE.match(ln)
+        if hm:
+            hname, htype, tail = hm.group(1), hm.group(2).strip(), hm.group(3).strip()
+            # Require explicit universal quantification (closed standalone lemma) to avoid free local vars.
+            if htype.startswith(("∀", "forall ")) and "sorry" not in tail.lower():
+                base_indent = len(ln) - len(ln.lstrip(" "))
+                proof_lines: list[str] = [tail] if tail else []
+                j = idx + 1
+                while j < len(body_lines):
+                    nxt = body_lines[j]
+                    if nxt.strip() and (len(nxt) - len(nxt.lstrip(" "))) <= base_indent:
+                        break
+                    proof_lines.append(nxt)
+                    j += 1
+                proof_text = "\n".join(proof_lines).strip()
+                if proof_text and "sorry" not in proof_text.lower():
+                    slug = re.sub(r"[^A-Za-z0-9_]", "", hname.title()) or f"Bridge{len(bridges)+1}"
+                    bridge_ident = f"{base_ident}_{slug}"
+                    indented_proof = "\n".join(f"  {pl.strip()}" for pl in proof_text.splitlines() if pl.strip())
+                    bridge_code = f"{preamble}theorem {bridge_ident} : {htype} := by\n{indented_proof}"
+                    bridges.append((bridge_ident, bridge_code))
+                idx = j
+                continue
+        idx += 1
+    return bridges
+
+
+def _partition_claim_waves(specs: Sequence[dict[str, str]]) -> list[list[tuple[int, dict[str, str]]]]:
+    """Group formalizer claims into dependency waves so independent claims verify in parallel."""
+    waves: list[list[tuple[int, dict[str, str]]]] = []
+    if not specs:
+        return waves
+    current_wave: list[tuple[int, dict[str, str]]] = []
+    wave_idents: list[str] = []
+    for idx, spec in enumerate(specs, 1):
+        code = spec.get("lean_code") or ""
+        depends_on_wave = False
+        for prev_ident in wave_idents:
+            if not prev_ident:
+                continue
+            bare = prev_ident.removeprefix("Stored.")
+            if (
+                re.search(r"(?<![\w.])" + re.escape(prev_ident) + r"(?![\w.])", code)
+                or (bare and re.search(r"(?<![\w.])" + re.escape(bare) + r"(?![\w.])", code))
+            ):
+                depends_on_wave = True
+                break
+        if depends_on_wave and current_wave:
+            waves.append(current_wave)
+            current_wave = []
+            wave_idents = []
+        current_wave.append((idx, spec))
+        ident = declared_ident(code) or spec.get("ident") or ""
+        wave_idents.append(ident)
+    if current_wave:
+        waves.append(current_wave)
+    return waves
+
+
+
 
 
 _STOPWORDS = frozenset(
@@ -433,7 +660,8 @@ class ChatOrchestrator:
             if r.server_db_ms is not None:
                 db_ms = max(db_ms or 0.0, r.server_db_ms)
             error = error or r.error
-        hits = merge_hits(groups, 12)
+        mathlib, _ = await self._lean_env()
+        hits = merge_hits(groups, 12, prefer_mathlib=mathlib)
         return hits, papers[:6], snapshot, db_ms, (error if not hits and not papers else None)
 
     async def _right_pipeline(self, t: _Turn, t0: float) -> None:
@@ -580,31 +808,80 @@ class ChatOrchestrator:
             return
 
         async with self._session_locks[req.session_id]:
-            for i, spec in enumerate(specs, 1):
-                claim = ClaimRecord(
-                    claim_id=f"{t.turn_id}-c{i}", title=spec["title"], summary=spec["summary"],
-                    const_name=spec["ident"], lean_code=spec["lean_code"],
+            waves = _partition_claim_waves(specs)
+            for wave in waves:
+                # Only parallelize independent claims when there are >=2 with distinct desired idents.
+                desired_idents = [
+                    (declared_ident(spec["lean_code"]) or spec["ident"] or "").strip()
+                    for _, spec in wave
+                ]
+                can_parallel = (
+                    len(wave) > 1
+                    and req.verify_mode == VerifyMode.VERIFY
+                    and len(set(desired_idents)) == len(desired_idents)
+                    and all(desired_idents)
                 )
-                await self._emit_claim(t, claim)
-                step_id = f"claim{i}"
-                label = f"{'Verifying' if req.verify_mode == VerifyMode.VERIFY else 'Scanning'}: {_clip(claim.title, 60)}"
-                cstart = time.perf_counter()
-                await self._step(t, step_id, label)
-                if req.verify_mode == VerifyMode.VERIFY:
-                    claim = await self._verify_code(
-                        req.session_id, claim, req.model, req.model_override, t.api_keys,
-                        allow_repair=True, use_global=req.use_global_cache, turn=t,
-                    )
+                if not can_parallel:
+                    for i, spec in wave:
+                        claim = ClaimRecord(
+                            claim_id=f"{t.turn_id}-c{i}", title=spec["title"], summary=spec["summary"],
+                            const_name=spec["ident"], lean_code=spec["lean_code"],
+                        )
+                        await self._emit_claim(t, claim)
+                        step_id = f"claim{i}"
+                        label = f"{'Verifying' if req.verify_mode == VerifyMode.VERIFY else 'Scanning'}: {_clip(claim.title, 60)}"
+                        cstart = time.perf_counter()
+                        await self._step(t, step_id, label)
+                        if req.verify_mode == VerifyMode.VERIFY:
+                            claim = await self._verify_code(
+                                req.session_id, claim, req.model, req.model_override, t.api_keys,
+                                allow_repair=True, use_global=req.use_global_cache, turn=t,
+                            )
+                        else:
+                            claim = await self._scan_code(req.session_id, claim, req.use_global_cache, t)
+                        t.claims.append(claim)
+                        await self._emit_claim(t, claim)
+                        if claim.trust_level in (TrustLevel.T0_KERNEL, TrustLevel.T0_CACHED):
+                            await self._emit_dag(t)
+                        ok = claim.trust_level in (TrustLevel.T0_KERNEL, TrustLevel.T0_CACHED, TrustLevel.T3_STATIC)
+                        detail = claim.trust_level.value + (f" ({claim.cache_source} cache)" if claim.cache_source != "none" else "")
+                        await self._step(t, step_id, label, detail if ok else _clip(claim.diagnostic or "unverified", 200),
+                                         "done" if ok else "warn", cstart)
                 else:
-                    claim = await self._scan_code(req.session_id, claim, req.use_global_cache, t)
-                t.claims.append(claim)
-                await self._emit_claim(t, claim)
-                if claim.trust_level in (TrustLevel.T0_KERNEL, TrustLevel.T0_CACHED):
-                    await self._emit_dag(t)
-                ok = claim.trust_level in (TrustLevel.T0_KERNEL, TrustLevel.T0_CACHED, TrustLevel.T3_STATIC)
-                detail = claim.trust_level.value + (f" ({claim.cache_source} cache)" if claim.cache_source != "none" else "")
-                await self._step(t, step_id, label, detail if ok else _clip(claim.diagnostic or "unverified", 200),
-                                 "done" if ok else "warn", cstart)
+                    v10_telemetry.inc("wave_parallel_claims", len(wave))
+                    wave_starts: list[tuple[int, str, str, float, ClaimRecord]] = []
+                    for i, spec in wave:
+                        claim = ClaimRecord(
+                            claim_id=f"{t.turn_id}-c{i}", title=spec["title"], summary=spec["summary"],
+                            const_name=spec["ident"], lean_code=spec["lean_code"],
+                        )
+                        await self._emit_claim(t, claim)
+                        step_id = f"claim{i}"
+                        label = f"Verifying: {_clip(claim.title, 60)}"
+                        cstart = time.perf_counter()
+                        await self._step(t, step_id, label)
+                        wave_starts.append((i, step_id, label, cstart, claim))
+                    verified_claims = await asyncio.gather(
+                        *(
+                            self._verify_code(
+                                req.session_id, cl, req.model, req.model_override, t.api_keys,
+                                allow_repair=True, use_global=req.use_global_cache, turn=t,
+                            )
+                            for _, _, _, _, cl in wave_starts
+                        )
+                    )
+                    any_admitted = False
+                    for (_, step_id, label, cstart, _), claim in zip(wave_starts, verified_claims, strict=True):
+                        t.claims.append(claim)
+                        await self._emit_claim(t, claim)
+                        if claim.trust_level in (TrustLevel.T0_KERNEL, TrustLevel.T0_CACHED):
+                            any_admitted = True
+                        ok = claim.trust_level in (TrustLevel.T0_KERNEL, TrustLevel.T0_CACHED, TrustLevel.T3_STATIC)
+                        detail = claim.trust_level.value + (f" ({claim.cache_source} cache)" if claim.cache_source != "none" else "")
+                        await self._step(t, step_id, label, detail if ok else _clip(claim.diagnostic or "unverified", 200),
+                                         "done" if ok else "warn", cstart)
+                    if any_admitted:
+                        await self._emit_dag(t)
 
     async def _cache_check(
         self, session_id: str, claim: ClaimRecord, code: str, use_global: bool, turn: _Turn | None,
@@ -647,6 +924,79 @@ class ChatOrchestrator:
         why = audit.error or ("contains sorry" if not audit.sorry_free else "declares axioms")
         return base.model_copy(update={"diagnostic": f"Static scan did not pass: {why}"})
 
+    async def _verify_single_candidate(
+        self,
+        session_id: str,
+        ident: str,
+        cand_code: str,
+        *,
+        active: Sequence[BlockNode],
+        retired: list[str],
+        base_import: str,
+        mathlib: bool,
+        salt: str = "",
+    ) -> tuple[VerifyOutcome, str, str, str, Path, str, list[str], list[Any], bool]:
+        """Verify one candidate + run Mathlib-aware P0 amplification/tail-recovery on failure."""
+        assert self.verifier is not None
+        statement = extract_statement(cand_code)
+        target_src = f"{cand_code}\n-- {salt}" if salt else cand_code
+        block_id, mod_name, out = await asyncio.to_thread(
+            self.stores.prepare_emission_target, session_id, ident, statement, target_src
+        )
+        opens_stored = bool(re.search(r"\bopen\s+Stored\b", strip_comments(cand_code)))
+        mentioned = [
+            b.const_name
+            for b in active
+            if re.search(r"(?<![\w.])" + re.escape(b.const_name) + r"(?![\w.])", cand_code)
+            or (
+                opens_stored
+                and b.const_name.startswith("Stored.")
+                and re.search(
+                    r"(?<![\w.])" + re.escape(b.const_name.removeprefix("Stored.")) + r"(?![\w.])",
+                    cand_code,
+                )
+            )
+        ]
+        refs = await asyncio.to_thread(self.stores.authorized_refs, session_id, mentioned) if mentioned else []
+        direct_mods = [r.mod_name for r in refs if r.const_name in mentioned]
+        try:
+            outcome = await self.verifier.verify_theorem_async(
+                ident, cand_code, mod_name=mod_name, base_import=base_import,
+                direct_stored_mods=direct_mods,
+                out_olean=out, authorized_stored=refs, retired=retired, emit=True,
+                timeout_s=self.settings.lean_rpc_timeout_s,
+            )
+        except Exception as exc:
+            outcome = VerifyOutcome(ok=False, stage="infra", ident=ident, error=f"{type(exc).__name__}: {exc}"[:600])
+
+        p0_saved = False
+        final_code = cand_code
+        # P0 free Lean-side amplification: leaf finishers on unsolved goals + tail recovery on failing final tactic.
+        if not outcome.ok and outcome.stage not in ("infra", "emit", "cache") and _BY_SPLIT_RE.search(cand_code):
+            err_txt = outcome.error or ""
+            for amp_code in amplify_tactic_theorem_code(
+                cand_code,
+                stored_names=mentioned,
+                mathlib_loaded=mathlib,
+                error_text=err_txt,
+            ):
+                try:
+                    amp_out = await self.verifier.verify_theorem_async(
+                        ident, amp_code, mod_name=mod_name, base_import=base_import,
+                        direct_stored_mods=direct_mods,
+                        out_olean=out, authorized_stored=refs, retired=retired, emit=True,
+                        timeout_s=self.settings.lean_rpc_timeout_s,
+                    )
+                except Exception:
+                    continue
+                if amp_out.ok:
+                    outcome = amp_out
+                    final_code = amp_code
+                    p0_saved = True
+                    v10_telemetry.inc("p0_saves")
+                    break
+        return outcome, final_code, block_id, mod_name, out, statement, direct_mods, refs, p0_saved
+
     async def _verify_code(
         self, session_id: str, claim: ClaimRecord, model: ModelId, model_override: str | None,
         api_keys: ApiKeys, *, allow_repair: bool, use_global: bool, turn: _Turn | None,
@@ -672,66 +1022,62 @@ class ChatOrchestrator:
         model_name = self.llm.resolve_model_name(model, model_override)
         assert self.verifier is not None
         max_rounds = self.settings.max_repair_rounds if allow_repair else 0
+        is_bridge = bool(api_keys.bridge_pair_id and api_keys.bridge_token)
+        repair_fanout = 1 if is_bridge else max(1, min(3, int(getattr(self.settings, "repair_fanout", 2))))
         diagnostic = ""
         stage = ""
         attempt = 0
+
+        # Round 1: single-shot verification (zero added cost/latency on easy theorems).
+        pending_candidates: list[tuple[int, str]] = [(0, code)]
+
         while True:
             attempt += 1
-            statement = extract_statement(code)
-            block_id, mod_name, out = await asyncio.to_thread(
-                self.stores.prepare_emission_target, session_id, ident, statement, code
-            )
             active = await asyncio.to_thread(self.stores.list_active_blocks, session_id)
-            opens_stored = bool(re.search(r"\bopen\s+Stored\b", strip_comments(code)))
-            mentioned = [
-                b.const_name
-                for b in active
-                if re.search(r"(?<![\w.])" + re.escape(b.const_name) + r"(?![\w.])", code)
-                or (
-                    opens_stored
-                    and b.const_name.startswith("Stored.")
-                    and re.search(
-                        r"(?<![\w.])" + re.escape(b.const_name.removeprefix("Stored.")) + r"(?![\w.])",
-                        code,
+            retired = await asyncio.to_thread(self.stores.retired_names, session_id)
+
+            if len(pending_candidates) == 1:
+                strat_idx, cand_code = pending_candidates[0]
+                eval_results = [
+                    (
+                        strat_idx,
+                        await self._verify_single_candidate(
+                            session_id, ident, cand_code,
+                            active=active, retired=retired, base_import=base_import, mathlib=mathlib,
+                        ),
+                    )
+                ]
+            else:
+                raw_results = await asyncio.gather(
+                    *(
+                        self._verify_single_candidate(
+                            session_id, ident, cand_code,
+                            active=active, retired=retired, base_import=base_import, mathlib=mathlib,
+                            salt=f"r{attempt}-s{strat_idx}",
+                        )
+                        for strat_idx, cand_code in pending_candidates
                     )
                 )
-            ]
-            refs = await asyncio.to_thread(self.stores.authorized_refs, session_id, mentioned) if mentioned else []
-            retired = await asyncio.to_thread(self.stores.retired_names, session_id)
-            try:
-                outcome = await self.verifier.verify_theorem_async(
-                    ident, code, mod_name=mod_name, base_import=base_import,
-                    direct_stored_mods=[r.mod_name for r in refs if r.const_name in mentioned],
-                    out_olean=out, authorized_stored=refs, retired=retired, emit=True,
-                    timeout_s=self.settings.lean_rpc_timeout_s,
-                )
-            except Exception as exc:
-                outcome = VerifyOutcome(ok=False, stage="infra", ident=ident, error=f"{type(exc).__name__}: {exc}"[:600])
-            # P0 free Lean-side amplification: if the tactic structure succeeded and only left
-            # unsolved leaf goals, try bounded leaf finishers (~15ms, 0 extra LLM tokens).
-            if not outcome.ok and outcome.stage not in ("infra", "emit", "cache"):
-                err_l = (outcome.error or "").lower()
-                if ("unsolved goals" in err_l or "open goals" in err_l) and _BY_SPLIT_RE.search(code):
-                    for amp_code in amplify_tactic_theorem_code(code, stored_names=mentioned):
-                        try:
-                            amp_out = await self.verifier.verify_theorem_async(
-                                ident, amp_code, mod_name=mod_name, base_import=base_import,
-                                direct_stored_mods=[r.mod_name for r in refs if r.const_name in mentioned],
-                                out_olean=out, authorized_stored=refs, retired=retired, emit=True,
-                                timeout_s=self.settings.lean_rpc_timeout_s,
-                            )
-                        except Exception:
-                            continue
-                        if amp_out.ok:
-                            outcome = amp_out
-                            code = amp_code
-                            claim = claim.model_copy(update={"lean_code": code})
-                            break
-            if outcome.ok:
+                eval_results = [
+                    (pending_candidates[idx][0], res)
+                    for idx, res in enumerate(raw_results)
+                ]
+
+            winner: tuple[int, tuple[VerifyOutcome, str, str, str, Path, str, list[str], list[Any], bool]] | None = None
+            for strat_idx, res in eval_results:
+                if res[0].ok:
+                    winner = (strat_idx, res)
+                    break
+
+            if winner is not None:
+                strat_idx, (outcome, final_code, block_id, mod_name, out, statement, _, _, _) = winner
+                if strat_idx > 0:
+                    v10_telemetry.inc("fanout_saves")
+                claim = claim.model_copy(update={"lean_code": final_code})
                 try:
                     node = await asyncio.to_thread(
                         self.stores.admit_verified, session_id, block_id=block_id, mod_name=mod_name,
-                        const_name=ident, statement=statement, lean_code=code, pretty_type=outcome.pretty_type,
+                        const_name=ident, statement=statement, lean_code=final_code, pretty_type=outcome.pretty_type,
                         title=claim.title, summary=claim.summary, verdict=outcome.verdict,
                         olean_path=Path(outcome.olean_path) if outcome.olean_path else out,
                         olean_sha256=outcome.olean_sha256, proved_by_model=model_name,
@@ -748,37 +1094,104 @@ class ChatOrchestrator:
                     "elab_ms": outcome.elab_ms, "kernel_ms": outcome.kernel_ms,
                     "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
                 })
+
+            # All candidates in this round failed; select furthest-progress failure via v10 pick_best_feedback.
+            if len(eval_results) == 1:
+                best_res = eval_results[0][1]
+            else:
+                cand_scripts = [res[1] for _, res in eval_results]
+                cand_fbs = [res[0].error or "" for _, res in eval_results]
+                best_code, _ = pick_best_feedback(cand_scripts, cand_fbs)
+                best_res = next((res for _, res in eval_results if res[1] == best_code), eval_results[0][1])
+
+            outcome, code, _, _, _, statement, direct_mods, refs, _ = best_res
+            claim = claim.model_copy(update={"lean_code": code})
             stage = outcome.stage
             diagnostic = outcome.error or "rejected"
             if stage in ("infra", "emit", "cache") or attempt > max_rounds or not turn_llm_ok(turn):
                 break
-            # P1: Mid-proof subgoal-triggered GigaLean retrieval for missing public lemmas.
-            midproof_hits: list[GigaLeanHit] = []
-            retriever = getattr(self.gigalean, "retrieve_subgoal_lemmas", None)
-            if callable(retriever) and not getattr(self.gigalean, "offline", False):
+
+            # P1 (mid-proof Mathlib-first retrieval) + P2 (true prefix-goal extraction) in parallel.
+            async def _fetch_midproof() -> list[GigaLeanHit]:
+                retriever = getattr(self.gigalean, "retrieve_subgoal_lemmas", None)
+                if not callable(retriever) or getattr(self.gigalean, "offline", False):
+                    return []
+                v10_telemetry.inc("p1_midproof_queries")
                 try:
-                    midproof_hits = await retriever(statement, diagnostic, failed_code=code)
+                    return await retriever(statement, diagnostic, failed_code=code, prefer_mathlib=mathlib)
+                except TypeError:
+                    try:
+                        return await retriever(statement, diagnostic, failed_code=code)
+                    except Exception:
+                        return []
                 except Exception:
-                    midproof_hits = []
-            try:
-                data, usage = await self.llm.complete_json(
-                    model, REPAIR_SYSTEM_PROMPT,
-                    repair_prompt(
-                        claim.title, ident, code, diagnostic, stage, mathlib, active,
-                        midproof_hits=midproof_hits,
-                        is_final_round=(attempt >= max_rounds),
-                    ),
-                    api_keys=api_keys, model_override=model_override, max_tokens=3000,
+                    return []
+
+            async def _extract_goal() -> str:
+                try:
+                    return await extract_stuck_goal_via_verifier(
+                        self.verifier,
+                        ident,
+                        code,
+                        base_import=base_import,
+                        direct_stored_mods=direct_mods,
+                        authorized_stored=refs,
+                        retired=retired,
+                        diagnostic=diagnostic,
+                        timeout_s=self.settings.lean_rpc_timeout_s,
+                    )
+                except Exception:
+                    return ""
+
+            midproof_hits, stuck_goal = await asyncio.gather(_fetch_midproof(), _extract_goal())
+
+            # Adaptive repair fan-out: sample orthogonal strategies concurrently and deduplicate.
+            strategies = _REPAIR_FANOUT_STRATEGIES[:repair_fanout]
+            prompts_list = [
+                repair_prompt(
+                    claim.title, ident, code, diagnostic, stage, mathlib, active,
+                    midproof_hits=midproof_hits,
+                    stuck_goal=stuck_goal,
+                    strategy_hint=strat_hint,
+                    is_final_round=(attempt >= max_rounds),
                 )
-            except (ProviderNotConfiguredError, LlmError):
+                for strat_hint in strategies
+            ]
+
+            async def _call_repair(user_prompt: str) -> tuple[dict[str, Any], LlmUsage] | None:
+                try:
+                    return await self.llm.complete_json(
+                        model, REPAIR_SYSTEM_PROMPT, user_prompt,
+                        api_keys=api_keys, model_override=model_override, max_tokens=3000,
+                    )
+                except (ProviderNotConfiguredError, LlmError):
+                    return None
+
+            repair_outputs = await asyncio.gather(*(_call_repair(p) for p in prompts_list))
+            next_candidates: list[tuple[int, str]] = []
+            seen_codes: set[str] = set()
+            for s_idx, item in enumerate(repair_outputs):
+                if item is None:
+                    continue
+                data, usage = item
+                if turn is not None:
+                    turn.add_usage(usage)
+                fixed = data.get("lean_code")
+                if (
+                    not isinstance(fixed, str)
+                    or not fixed.strip()
+                    or not _has_single_theorem(fixed)
+                    or len(fixed) > MAX_CODE_CHARS
+                ):
+                    continue
+                renamed = rename_declared(fixed, ident, allow_def=True)
+                if renamed not in seen_codes:
+                    seen_codes.add(renamed)
+                    next_candidates.append((s_idx, renamed))
+            if not next_candidates:
                 break
-            if turn is not None:
-                turn.add_usage(usage)
-            fixed = data.get("lean_code")
-            if not isinstance(fixed, str) or not fixed.strip() or not _has_single_theorem(fixed) \
-                    or len(fixed) > MAX_CODE_CHARS:
-                break
-            code = rename_declared(fixed, ident, allow_def=True)
+            pending_candidates = next_candidates
+            code = next_candidates[0][1]
             claim = claim.model_copy(update={"lean_code": code})
         return claim.model_copy(update={
             "attempts": attempt, "diagnostic": f"[{stage}] {_clip(diagnostic, 1200)}",

@@ -20,7 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
-from vbm_v9.protocol import LEAN_COMMIT
+from vbm_v9.protocol import LEAN_COMMIT, RELEASE_VERSION
 
 from . import DEMO_ROOT
 from .bridge_relay import BridgeRelayError, BridgeRelayHub, JOB_TIMEOUT_S
@@ -91,7 +91,7 @@ from .models import (
 from .autoresearch import AutopilotEngine, build_topological_lean_bundle, list_challenges
 from .job_runner import JobRunner
 from .job_store import JobStore
-from .orchestrator import ChatOrchestrator, LeanState, VerifierProtocol
+from .orchestrator import ChatOrchestrator, LeanState, VerifierProtocol, v10_telemetry
 from .workspace_store import WorkspaceStore
 from .t4_screener import screen_conjecture_t4
 from .paper_sandbox import list_scenarios, probe_retired_block, run_what_if_surgery, stream_sandbox_turn
@@ -404,6 +404,8 @@ def create_app(
             gigalean_write_key_configured=bool((os.environ.get("GIGALEAN_API_KEY") or "").strip()),
             active_sessions=stores.active_session_count(),
             use_global_cache=settings.use_global_cache,
+            vbm_version=RELEASE_VERSION,
+            v10_telemetry=v10_telemetry.snapshot(),
         )
 
     @app.get("/api/stats", response_model=GigaLeanStats)

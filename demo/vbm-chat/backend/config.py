@@ -87,6 +87,7 @@ class Settings:
     use_global_cache: bool
     cors_origins: tuple[str, ...]
     gigalean_key: str | None = None
+    repair_fanout: int = 2
 
     @property
     def sessions_dir(self) -> Path:
@@ -155,4 +156,5 @@ class Settings:
             use_global_cache=_env_bool("VBM_CHAT_USE_GLOBAL_CACHE", True),
             cors_origins=cors_origins,
             gigalean_key=os.environ.get("VBM_GIGALEAN_KEY") or None,
+            repair_fanout=max(1, min(3, _env_int("VBM_CHAT_REPAIR_FANOUT", 2))),
         )

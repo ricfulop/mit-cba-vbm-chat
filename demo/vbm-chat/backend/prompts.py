@@ -7,6 +7,7 @@ import re
 
 from vbm_v9.v10 import rank_preview_statements
 
+from .gigalean import partition_hits
 from .models import BlockNode, GigaLeanHit, StarterPrompt, VerifyMode
 
 LEFT_SYSTEM_PROMPT = """\
@@ -155,6 +156,36 @@ def _extract_stuck_goal_block(diagnostic: str) -> str:
     return "\n".join(keep)[:600]
 
 
+def _format_hits_section(
+    hits: Sequence[GigaLeanHit],
+    *,
+    mathlib_loaded: bool,
+    max_mathlib: int = 6,
+    max_external: int = 4,
+) -> str:
+    """Format GigaLean hits separating directly callable Mathlib 4 lemmas from external repo patterns."""
+    def _fmt(h: GigaLeanHit) -> str:
+        return f"  - {h.name}" + (f" [{h.repo}]" if h.repo else "") + (f" : {h.type_sig[:160]}" if h.type_sig else "")
+
+    mathlib_hits, external_hits = partition_hits(hits)
+    if mathlib_loaded and mathlib_hits:
+        parts = [
+            "MATHLIB 4 LEMMAS (already imported — directly callable by exact name):\n"
+            + "\n".join(_fmt(h) for h in mathlib_hits[:max_mathlib])
+        ]
+        if external_hits:
+            parts.append(
+                "EXTERNAL GIGALEAN PATTERNS (other repos — orientation only, cannot import directly):\n"
+                + "\n".join(_fmt(h) for h in external_hits[:max_external])
+            )
+        return "\n\n".join(parts)
+    combined = [_fmt(h) for h in hits if h.kind != "module"][: max_mathlib + max_external]
+    return (
+        "GIGALEAN CONTEXT (names only for orientation; you cannot import external repos):\n"
+        + ("\n".join(combined) if combined else "  (none)")
+    )
+
+
 def formalizer_system_prompt(
     mathlib_loaded: bool,
     active_blocks: Sequence[BlockNode],
@@ -166,7 +197,7 @@ def formalizer_system_prompt(
         env = (
             "ENVIRONMENT: Mathlib 4 is already imported. You may `open Real Nat Finset BigOperators` "
             "and use Mathlib lemmas and tactics (`positivity`, `nlinarith`, `field_simp`, `ring`, `norm_num`, "
-            "`gcongr`, `induction n with`, ...)."
+            "`gcongr`, `grind`, `induction n with`, ...)."
         )
     else:
         env = (
@@ -175,11 +206,7 @@ def formalizer_system_prompt(
             "`decide`, `exact`, `rfl`). Real-number statements are not available; restate over `Nat`/`Int` "
             "if possible, otherwise return no claim."
         )
-    hits = [
-        f"  - {h.name}" + (f" [{h.repo}]" if h.repo else "") + (f" : {h.type_sig[:160]}" if h.type_sig else "")
-        for h in gigalean_hits[:8]
-        if h.kind != "module"
-    ]
+    hits_block = _format_hits_section(gigalean_hits, mathlib_loaded=mathlib_loaded, max_mathlib=6, max_external=4)
     retired_txt = ", ".join(retired[:40]) if retired else "(none)"
     return f"""{FORMALIZER_HEADER}. Turn the user's precise mathematical statements into Lean 4 theorems.
 Reply with ONE JSON object and nothing else:
@@ -196,8 +223,7 @@ ALREADY VERIFIED IN THIS SESSION (active, reusable by exact name; reuse them ins
 {_block_lines(active_blocks)}
 RETIRED NAMES (never use): {retired_txt}
 
-GIGALEAN CONTEXT (names only for orientation; you cannot import them):
-{chr(10).join(hits) if hits else "  (none)"}
+{hits_block}
 
 Each `lean_code` must be self-contained: the preamble lines, then the theorem. The theorem name
 must equal `ident`."""
@@ -213,21 +239,21 @@ def repair_prompt(
     active_blocks: Sequence[BlockNode],
     *,
     midproof_hits: Sequence[GigaLeanHit] = (),
+    stuck_goal: str = "",
+    strategy_hint: str = "",
     is_final_round: bool = False,
 ) -> str:
     env = "Mathlib 4 is imported." if mathlib_loaded else "Only Lean core (`Init`) is loaded; no Mathlib."
-    stuck = _extract_stuck_goal_block(diagnostic)
+    stuck = stuck_goal.strip() or _extract_stuck_goal_block(diagnostic)
     stuck_sec = f"\nEXACT STUCK LEAN SUBGOAL:\n{stuck}\n" if stuck else ""
-    hits_lines = [
-        f"  - {h.name}" + (f" [{h.repo}]" if h.repo else "") + (f" : {h.type_sig[:160]}" if h.type_sig else "")
-        for h in midproof_hits[:6]
-        if h.kind != "module"
-    ]
     midproof_sec = (
-        "\nMID-PROOF GIGALEAN LEMMAS RETRIEVED FOR THIS SUBGOAL:\n" + "\n".join(hits_lines) + "\n"
-        if hits_lines
+        "\nMID-PROOF RETRIEVED LEMMAS FOR THIS SUBGOAL:\n"
+        + _format_hits_section(midproof_hits, mathlib_loaded=mathlib_loaded, max_mathlib=5, max_external=3)
+        + "\n"
+        if any(h.kind != "module" for h in midproof_hits)
         else ""
     )
+    strat_sec = f"\nREPAIR STRATEGY DIRECTIVE:\n{strategy_hint.strip()}\n" if strategy_hint.strip() else ""
     helper_hint = (
         "\nFINAL-ROUND STRATEGY: Consider introducing a small standalone `have h_bridge : <sub-equality> := by ...` "
         "to isolate the tricky algebraic/rewrite step before closing the main goal."
@@ -240,7 +266,7 @@ Theorem name (must stay exactly): {ident}
 Failure stage: {stage}
 Diagnostic:
 {diagnostic[:2400]}
-{stuck_sec}{midproof_sec}
+{stuck_sec}{midproof_sec}{strat_sec}
 Current code:
 {lean_code}
 

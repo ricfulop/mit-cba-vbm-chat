@@ -604,9 +604,16 @@ class LlmRouter:
                 messages.append({"role": arole, "content": text})
         while messages and messages[0]["role"] != "user":
             messages.pop(0)
+        # Enable Anthropic ephemeral prompt caching for large static system prompts
+        # (formalizer / repair / autoresearch frontiers) while keeping short prompts plain.
+        system_field: Any = (
+            [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
+            if len(system_prompt) >= 2048
+            else system_prompt
+        )
         payload: dict[str, Any] = {
             "model": name,
-            "system": system_prompt,
+            "system": system_field,
             "messages": messages,
             "max_tokens": int(max_tokens),
             "stream": bool(stream),
@@ -647,8 +654,14 @@ class LlmRouter:
                     if ctype == "message_start":
                         msg = chunk.get("message")
                         u = msg.get("usage") if isinstance(msg, Mapping) else None
-                        if isinstance(u, Mapping) and isinstance(u.get("input_tokens"), int):
-                            usage[0] = u["input_tokens"]
+                        if isinstance(u, Mapping):
+                            tin = (
+                                int(u.get("input_tokens") or 0)
+                                + int(u.get("cache_creation_input_tokens") or 0)
+                                + int(u.get("cache_read_input_tokens") or 0)
+                            )
+                            if tin > 0:
+                                usage[0] = tin
                     elif ctype == "content_block_delta":
                         delta = chunk.get("delta")
                         if isinstance(delta, Mapping) and delta.get("type") == "text_delta":
@@ -689,9 +702,13 @@ class LlmRouter:
         except (ValueError, TypeError) as exc:
             raise LlmError("Fable returned an unexpected response") from exc
         u = data.get("usage") if isinstance(data, Mapping) else None
-        tin = u.get("input_tokens", 0) if isinstance(u, Mapping) else 0
-        tout = u.get("output_tokens", 0) if isinstance(u, Mapping) else 0
-        return text, int(tin or 0), int(tout or 0)
+        tin = (
+            int(u.get("input_tokens") or 0)
+            + int(u.get("cache_creation_input_tokens") or 0)
+            + int(u.get("cache_read_input_tokens") or 0)
+        ) if isinstance(u, Mapping) else 0
+        tout = int(u.get("output_tokens") or 0) if isinstance(u, Mapping) else 0
+        return text, tin, tout
 
     # ------------------------------------------------------------------ OpenAI
     def _openai_payload(
