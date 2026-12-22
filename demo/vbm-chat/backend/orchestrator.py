@@ -230,7 +230,10 @@ def amplify_tactic_theorem_code(
     err_l = (error_text or "").lower()
     is_unsolved = (not err_l) or ("unsolved goals" in err_l) or ("open goals" in err_l)
 
-    mathlib_ladder = "first | rfl | omega | ring | linarith | nlinarith | norm_num | positivity | grind"
+    mathlib_ladder = (
+        "first | (rfl; done) | (omega; done) | (ring; done) | (linarith; done) "
+        "| (nlinarith; done) | (norm_num; done) | (positivity; done) | (grind; done)"
+    )
     core_ladder = "try rfl <;> try omega <;> try decide"
 
     if is_unsolved:

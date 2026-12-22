@@ -324,7 +324,7 @@ def create_app(
             with suppress(Exception):
                 workspace_store.close()
 
-    app = FastAPI(title="VBM + GigaLean Chat", version="1.1.0", lifespan=lifespan)
+    app = FastAPI(title="VBM + GigaLean Chat", version="1.1.1", lifespan=lifespan)
     app.add_middleware(_CacheHeadersMiddleware)
     app.add_middleware(_SelectiveGZipMiddleware, minimum_size=512)
     app.add_middleware(

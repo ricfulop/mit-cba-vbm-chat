@@ -183,7 +183,7 @@ def test_mathlib_p0_finishers_and_failing_tail_recovery():
         mathlib_loaded=True,
         error_text="unsolved goals\n⊢ (x + y)^2 = x^2 + 2*x*y + y^2",
     )
-    assert any("ring" in v and "linarith" in v and "grind" in v for v in unsolved_vars)
+    assert any("(ring; done)" in v and "(linarith; done)" in v and "(grind; done)" in v for v in unsolved_vars)
     assert any("Stored.Helper" in v for v in unsolved_vars)
 
     # Failing-tail recovery strips the failing final line and applies the finisher ladder
