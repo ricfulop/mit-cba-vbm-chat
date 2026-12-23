@@ -450,3 +450,68 @@ def test_progressive_fanout_uses_k1_then_escalates_to_k2(tmp_path: Path):
         assert llm.calls == [False, False, True]
 
     asyncio.run(_run())
+
+
+def test_native_batch_typesearch_single_rtt_and_prefer_mathlib(tmp_path: Path):
+    import json as _json
+
+    async def _run() -> None:
+        seen_requests: list[tuple[str, str, dict[str, Any]]] = []
+
+        def batch_handler(req: httpx.Request) -> httpx.Response:
+            if req.method == "POST" and req.url.path == "/api/v1/typesearch/batch":
+                body = _json.loads(req.content.decode("utf-8"))
+                seen_requests.append((req.method, req.url.path, body))
+                return httpx.Response(
+                    200,
+                    headers={"x-snapshot-id": "snap-batch-1"},
+                    json={
+                        "ok": True,
+                        "snapshot_id": "snap-batch-1",
+                        "merged_hits": [
+                            {
+                                "name": "List.reverse_append",
+                                "kind": "theorem",
+                                "repo": "leanprover/lean4",
+                                "path": "Init/Data/List/Lemmas.lean",
+                                "type_sig": "∀ l₁ l₂, (l₁ ++ l₂).reverse = l₂.reverse ++ l₁.reverse",
+                                "trust_level": "verified_core",
+                                "sorry_free": True,
+                                "is_mathlib_core": True,
+                            }
+                        ],
+                    },
+                )
+            seen_requests.append((req.method, req.url.path, dict(req.url.params)))
+            return httpx.Response(200, json={"snapshot_id": "snap-batch-1", "hits": []})
+
+        async with httpx.AsyncClient(base_url="https://api.gigalean.org", transport=httpx.MockTransport(batch_handler)) as client:
+            settings = _test_settings(tmp_path, gigalean_offline=False, search_cache_ttl_s=0)
+            bridge = GigaLeanBridge(settings, client=client)
+            hits = await bridge.retrieve_subgoal_lemmas(
+                "∀ xs : List Nat, xs.reverse.reverse = xs",
+                "unsolved goals\n⊢ (xs.reverse ++ [a]).reverse = a :: xs",
+                failed_code="theorem Stored.T := by rw [List.reverse_append]",
+                max_queries=4,
+                limit=6,
+            )
+            assert len(hits) == 1
+            assert hits[0].name == "List.reverse_append"
+            assert bridge.snapshot_id == "snap-batch-1"
+            # Exactly ONE HTTP call via POST /api/v1/typesearch/batch
+            assert len(seen_requests) == 1
+            method, path, payload = seen_requests[0]
+            assert method == "POST" and path == "/api/v1/typesearch/batch"
+            assert payload["prefer_mathlib"] is True
+            assert payload["exclude_private"] is True
+            assert payload["sorry_free"] is True
+
+            # Single GET search also passes prefer_mathlib=true and exclude_private=true
+            await bridge.search("List.reverse_append", mode="typesearch", limit=4)
+            m2, p2, params2 = seen_requests[1]
+            assert m2 == "GET" and p2 == "/api/v1/typesearch"
+            assert params2.get("prefer_mathlib") == "true"
+            assert params2.get("exclude_private") == "true"
+
+    asyncio.run(_run())
+

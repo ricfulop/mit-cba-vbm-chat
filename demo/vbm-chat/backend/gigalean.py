@@ -1,8 +1,8 @@
 """Async, strictly read-only bridge to api.gigalean.org.
 
 The only network verbs used are ``GET`` on the public ``/api/v1`` read endpoints
-and the stateless ``POST /api/v1/audit-lean`` static scanner. This module never
-registers VBM blocks and never submits proofs.
+plus stateless ``POST /api/v1/typesearch/batch`` and ``POST /api/v1/audit-lean``.
+This module never registers VBM blocks and never submits proofs.
 """
 
 from __future__ import annotations
@@ -220,9 +220,18 @@ def paper_from_raw(raw: Mapping[str, Any]) -> GigaLeanPaper | None:
 def is_mathlib_hit(hit: GigaLeanHit) -> bool:
     """True when a GigaLean hit originates from Mathlib 4 / Lean core (directly callable when Mathlib is loaded)."""
     repo = (hit.repo or "").strip().lower()
-    if repo in ("leanprover-community/mathlib4", "mathlib4", "leanprover/lean4", "leanprover-community/batteries"):
+    if repo in (
+        "leanprover-community/mathlib4",
+        "mathlib4",
+        "leanprover/lean4",
+        "leanprover-community/batteries",
+        "leanprover-community/aesop",
+        "leanprover-community/quote4",
+        "leanprover-community/importgraph",
+        "leanprover-community/proofwidgets4",
+    ):
         return True
-    if repo.endswith("/mathlib4") or repo.endswith("/lean4"):
+    if repo.endswith(("/mathlib4", "/lean4", "/batteries", "/aesop", "/qq", "/importgraph", "/proofwidgets4")):
         return True
     return False
 
@@ -280,8 +289,8 @@ class GigaLeanBridge:
         self._stats: GigaLeanStats | None = None
         self._stats_at: float = 0.0
         self._stats_lock = asyncio.Lock()
-        self._search_cache: OrderedDict[tuple[str, str, str, bool, int], tuple[float, GigaLeanSearchResponse]] = OrderedDict()
-        self._search_inflight: dict[tuple[str, str, str, bool, int], asyncio.Future[GigaLeanSearchResponse]] = {}
+        self._search_cache: OrderedDict[tuple[str, str, str, bool, bool, int], tuple[float, GigaLeanSearchResponse]] = OrderedDict()
+        self._search_inflight: dict[tuple[str, str, str, bool, bool, int], asyncio.Future[GigaLeanSearchResponse]] = {}
         self._auth_cache: OrderedDict[str, tuple[float, tuple[GigaLeanProfile, bool, bool]]] = OrderedDict()
         self._last_snapshot: str | None = None
         self._consecutive_failures: int = 0
@@ -410,6 +419,7 @@ class GigaLeanBridge:
         mode: str = "hybrid",
         domain: str | None = None,
         verified_only: bool = False,
+        prefer_mathlib: bool = True,
         limit: int = 10,
     ) -> GigaLeanSearchResponse:
         mode = mode if mode in SEARCH_MODES else "hybrid"
@@ -427,7 +437,7 @@ class GigaLeanBridge:
             return resp
         dom = domain.strip() if domain and domain.strip() else None
         cache_ttl = self.settings.search_cache_ttl_s
-        cache_key = (q, mode, dom or "", bool(verified_only), limit)
+        cache_key = (q, mode, dom or "", bool(verified_only), bool(prefer_mathlib), limit)
         inflight_fut: asyncio.Future[GigaLeanSearchResponse] | None = None
 
         if cache_ttl > 0:
@@ -453,7 +463,14 @@ class GigaLeanBridge:
             if mode in ("hybrid", "typesearch"):
                 jobs["typesearch"] = self._get(
                     "/api/v1/typesearch",
-                    {"q": q, "limit": limit, "exclude_private": True, "include_upstream": True, "domain": dom},
+                    {
+                        "q": q,
+                        "limit": limit,
+                        "exclude_private": True,
+                        "prefer_mathlib": True if prefer_mathlib else None,
+                        "include_upstream": True,
+                        "domain": dom,
+                    },
                 )
             if mode in ("hybrid", "search"):
                 jobs["search"] = self._get(
@@ -509,7 +526,7 @@ class GigaLeanBridge:
             if verified_only:
                 for g in groups:
                     g[:] = [h for h in g if h.trust_level == "verified_core" or h.sorry_free is True]
-            resp.hits = merge_hits(groups, limit)
+            resp.hits = merge_hits(groups, limit, prefer_mathlib=prefer_mathlib)
             resp.papers = papers[: min(limit, 10)]
             resp.server_db_ms = max(db_ms) if db_ms else None
             if errors and not resp.hits and not resp.papers:
@@ -549,7 +566,11 @@ class GigaLeanBridge:
         limit: int = 6,
         prefer_mathlib: bool = True,
     ) -> list[GigaLeanHit]:
-        """P1: Mid-proof subgoal-triggered GigaLean retrieval for missing public lemmas."""
+        """P1: Mid-proof subgoal-triggered GigaLean retrieval for missing public lemmas.
+
+        Uses single-RTT ``POST /api/v1/typesearch/batch`` with Mathlib-first ranking and
+        falls back gracefully to parallel ``GET /api/v1/typesearch`` if batch is unavailable.
+        """
         if self.offline or self.circuit_open:
             return []
         queries = extract_missing_lemma_queries(
@@ -560,9 +581,45 @@ class GigaLeanBridge:
         )
         if not queries:
             return []
+
+        # Fast path: single-RTT server-side batch endpoint
+        try:
+            resp = await self._client.post(
+                self._url("/api/v1/typesearch/batch"),
+                json={
+                    "queries": queries[:16],
+                    "prefer_mathlib": bool(prefer_mathlib),
+                    "exclude_private": True,
+                    "sorry_free": True,
+                    "include_upstream": False,
+                    "limit_per_query": 4,
+                    "merged_limit": max(1, min(MAX_LIMIT, int(limit))),
+                },
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, Mapping) and isinstance(data.get("merged_hits"), list):
+                    snap = resp.headers.get("x-snapshot-id") or data.get("snapshot_id")
+                    if isinstance(snap, str) and snap:
+                        self._last_snapshot = snap
+                    self._record_success()
+                    parsed = [
+                        h
+                        for h in (
+                            hit_from_decl(x, source="typesearch")
+                            for x in data["merged_hits"]
+                            if isinstance(x, Mapping)
+                        )
+                        if h
+                    ]
+                    return merge_hits([parsed], limit, prefer_mathlib=prefer_mathlib)
+        except Exception:
+            pass
+
+        # Graceful fallback: parallel GET /api/v1/typesearch
         try:
             results = await asyncio.gather(
-                *(self.search(q, mode="typesearch", limit=4) for q in queries),
+                *(self.search(q, mode="typesearch", limit=4, prefer_mathlib=prefer_mathlib) for q in queries),
                 return_exceptions=True,
             )
         except Exception:
