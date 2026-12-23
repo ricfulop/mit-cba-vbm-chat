@@ -1184,14 +1184,17 @@ def test_gigalean_bridge_hybrid_search_readonly_and_mapping(tmp_path):
     assert order.index("Nat.Prime") < order.index("D") < order.index("Evil.thing") or order.index("Nat.Prime") < order.index("Evil.thing")
     assert order.index("E") < order.index("D")  # curated before community
     assert order.index("Nat.Prime") < order.index("Evil.thing")  # sorry_free=True before sorry_free=False
-    # strictly read-only: GETs on the documented endpoints + the one stateless POST
+    # strictly read-only: GETs + documented stateless read-tier POST endpoints
+    read_posts = {"/api/v1/audit-lean", "/api/v1/search/hybrid", "/api/v1/typesearch/batch", "/api/v1/subgoal-retrieve"}
     for req in log:
-        assert req.method == "GET" or (req.method == "POST" and req.url.path == "/api/v1/audit-lean")
+        assert req.method == "GET" or (req.method == "POST" and req.url.path in read_posts)
         assert req.url.path.startswith("/api/v1/") and "register" not in req.url.path and "submit" not in req.url.path
     by_path = {req.url.path: dict(req.url.params) for req in log}
     assert by_path["/api/v1/search"]["exclude_flagged"] == "true" and by_path["/api/v1/search"]["domain"] == "number-theory"
     assert by_path["/api/v1/typesearch"]["exclude_private"] == "true" and by_path["/api/v1/typesearch"]["include_upstream"] == "true"
-    assert json.loads(next(q for q in log if q.method == "POST").content) == {"lean_code": "theorem T : True := trivial"}
+    assert json.loads(next(q for q in log if q.method == "POST" and q.url.path == "/api/v1/audit-lean").content) == {
+        "lean_code": "theorem T : True := trivial"
+    }
 
 
 def test_gigalean_verified_only_and_helpers(tmp_path):
@@ -1519,6 +1522,18 @@ def test_gigalean_search_cache_and_single_flight(tmp_path):
         await asyncio.sleep(0.03)
         if fail_first:
             return httpx.Response(500, json={"error": "transient"})
+        if request.url.path == "/api/v1/search/hybrid":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "snapshot_id": "snap-fast",
+                    "db_ms": 4.2,
+                    "declarations": [{"name": "Nat.add_comm", "repo": "r/m", "path": "A.lean", "tier": "core-foundation"}],
+                    "modules": [{"module": "M.A", "repo": "r/m", "path": "A.lean", "tier": "core-foundation"}],
+                    "papers": [],
+                },
+            )
         if request.url.path == "/api/v1/typesearch":
             return httpx.Response(200, json={"hits": [{"name": "Nat.add_comm", "repo": "r/m", "path": "A.lean", "tier": "core-foundation"}]})
         if request.url.path == "/api/v1/search":
@@ -1532,25 +1547,82 @@ def test_gigalean_search_cache_and_single_flight(tmp_path):
 
     async def run():
         nonlocal fail_first
-        # Transient error must NOT be cached
+        # Transient error must NOT be cached (hybrid fast-path 500 + 3 GET fallback attempts = 4 calls)
         err_res = await bridge.search("comm", mode="hybrid", limit=5)
         assert err_res.error is not None
-        assert len(calls) == 3
+        assert len(calls) == 4
 
         fail_first = False
         calls.clear()
-        # 4 concurrent identical calls coalesce into 1 upstream hybrid fan-out (3 HTTP requests)
+        # 4 concurrent identical calls coalesce into 1 single-RTT POST /api/v1/search/hybrid
         results = await asyncio.gather(*[bridge.search("comm", mode="hybrid", limit=5) for _ in range(4)])
-        assert all(r.error is None and len(r.hits) == 2 for r in results)
-        assert len(calls) == 3
+        assert all(r.error is None and len(r.hits) == 2 and r.snapshot_id == "snap-fast" for r in results)
+        assert calls == ["/api/v1/search/hybrid"]
 
         # Subsequent repeat hits cache with 0 upstream calls
         repeat = await bridge.search("comm", mode="hybrid", limit=5)
         assert repeat.error is None and len(repeat.hits) == 2
-        assert len(calls) == 3
+        assert len(calls) == 1
         await bridge.close()
 
     asyncio.run(run())
+
+
+def test_gigalean_single_rtt_verify_loop_endpoints(tmp_path):
+    seen: list[tuple[str, str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.url.path == "/api/v1/typesearch/batch":
+            body = json.loads(request.content)
+            assert body["queries"] == ["Nat.add_comm", "Nat.mul_comm"]
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "snapshot_id": "snap-batch",
+                    "db_ms": 3.1,
+                    "merged_hits": [
+                        {"name": "Nat.add_comm", "repo": "leanprover-community/mathlib4", "path": "Mathlib/A.lean", "tier": "core-foundation"},
+                        {"name": "Nat.mul_comm", "repo": "leanprover-community/mathlib4", "path": "Mathlib/B.lean", "tier": "core-foundation"},
+                    ],
+                },
+            )
+        if request.url.path == "/api/v1/subgoal-retrieve":
+            body = json.loads(request.content)
+            assert "unknown identifier" in body["diagnostic"]
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "snapshot_id": "snap-p1",
+                    "merged_hits": [
+                        {"name": "Nat.le_add_right", "repo": "leanprover-community/mathlib4", "path": "Mathlib/Order.lean", "tier": "core-foundation"},
+                    ],
+                },
+            )
+        return httpx.Response(404, json={"error": "not found"})
+
+    bridge = GigaLeanBridge(
+        make_settings(tmp_path),
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+
+    async def run():
+        b = await bridge.search_types_batch(["Nat.add_comm", "Nat.mul_comm"], domain="algebra")
+        assert b.error is None and b.snapshot_id == "snap-batch" and b.server_db_ms == 3.1
+        assert {h.name for h in b.hits} == {"Nat.add_comm", "Nat.mul_comm"}
+
+        p1 = await bridge.retrieve_subgoal_lemmas(
+            "theorem T (a b : Nat) : a ≤ a + b",
+            "error: unknown identifier 'Nat.le_add_right'",
+            failed_code="theorem T (a b : Nat) : a ≤ a + b := by exact Nat.le_add_right a b",
+        )
+        assert len(p1) == 1 and p1[0].name == "Nat.le_add_right"
+        await bridge.close()
+
+    asyncio.run(run())
+    assert seen == [("POST", "/api/v1/typesearch/batch"), ("POST", "/api/v1/subgoal-retrieve")]
 
 
 def test_high_perf_compression_cache_headers_and_proxy_rate_limit(tmp_path):

@@ -638,8 +638,14 @@ class ChatOrchestrator:
         extra = []
         for q in plan.get("text_queries", [])[:2]:
             extra.append(self.gigalean.search(q, mode="search", domain=domain, verified_only=req.verified_only, limit=8))
-        for q in plan.get("type_queries", [])[:2]:
-            extra.append(self.gigalean.search(q, mode="typesearch", domain=domain, limit=8))
+        type_qs = plan.get("type_queries", [])[:2]
+        if type_qs:
+            batch_fn = getattr(self.gigalean, "search_types_batch", None)
+            if callable(batch_fn) and len(type_qs) > 1:
+                extra.append(batch_fn(type_qs, domain=domain, limit_per_query=6, merged_limit=10))
+            else:
+                for q in type_qs:
+                    extra.append(self.gigalean.search(q, mode="typesearch", domain=domain, limit=8))
         for q in plan.get("paper_queries", [])[:1]:
             extra.append(self.gigalean.search(q, mode="papers", domain=domain, limit=5))
         results = [await first, *await asyncio.gather(*extra, return_exceptions=True)]

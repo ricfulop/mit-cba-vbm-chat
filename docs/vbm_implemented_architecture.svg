@@ -67,24 +67,24 @@
   <line x1="36" y1="72" x2="1404" y2="72" stroke="#E2E8F0" stroke-width="1"/>
 
   <!-- ==================== BAND 1: CLIENT & SERVING LAYER ==================== -->
-  <rect x="36" y="84" width="1368" height="84" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-  <text x="52" y="102" class="font-sans band-title" fill="#334155">1. Client, Serving &amp; Domain Verification Layer</text>
-  <text x="1388" y="102" text-anchor="end" class="font-sans band-sub">vbm.gigalean.org (mit-cba-vbm-chat v1.2.0 · 89 Lean 4 Demos incl. 10 MIT CBA Innovations)</text>
+  <rect x="36" y="84" width="1368" height="86" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+  <text x="52" y="102" class="font-sans band-title" fill="#334155">1. Client, Serving &amp; Pre-Proof Screening Layer</text>
+  <text x="1388" y="102" text-anchor="end" class="font-sans band-sub">vbm.gigalean.org (v1.2 · Split-Screen Plain LLM vs VBM · Verify / Scan / Fast · 89 Demos incl. 10 MIT CBA)</text>
 
   <!-- 1A -->
-  <rect x="52" y="112" width="420" height="46" rx="7" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#shadow)"/>
-  <text x="66" y="131" class="font-sans box-title">Web UI, CLI &amp; OpenAI-Compatible API</text>
-  <text x="66" y="148" class="font-mono box-code">demo/vbm-chat/backend/app.py · bridge_relay.py</text>
+  <rect x="52" y="112" width="420" height="48" rx="7" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#shadow)"/>
+  <text x="66" y="131" class="font-sans box-title">Split-Screen UI, API &amp; Local Bridge Relay</text>
+  <text x="66" y="148" class="font-mono box-code">app.py · bridge_relay.py (keyless local CLI worker)</text>
 
   <!-- 1B -->
-  <rect x="506" y="112" width="424" height="46" rx="7" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#shadow)"/>
-  <text x="520" y="131" class="font-sans box-title">Workspaces, Collaboration &amp; Async Jobs</text>
-  <text x="520" y="148" class="font-mono box-code">collab.py · job_runner.py · workspace_store.py · autoresearch.py</text>
+  <rect x="506" y="112" width="424" height="48" rx="7" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#shadow)"/>
+  <text x="520" y="131" class="font-sans box-title">Autoresearch DAG Autopilot &amp; Collab</text>
+  <text x="520" y="148" class="font-mono box-code">autoresearch.py (pivot/withdraw) · collab.py · job_runner.py</text>
 
   <!-- 1C -->
-  <rect x="964" y="112" width="424" height="46" rx="7" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#shadow)"/>
-  <text x="978" y="131" class="font-sans box-title">Executable Domain Sandboxes (T1–T3)</text>
-  <text x="978" y="148" class="font-mono box-code">cba_innovations · physics · gnc_orbital · applied_verticals</text>
+  <rect x="964" y="112" width="424" height="48" rx="7" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2" filter="url(#shadow)"/>
+  <text x="978" y="131" class="font-sans box-title">Domain Sandboxes (T1–T3) + T4 Refuter</text>
+  <text x="978" y="148" class="font-mono box-code">t4_screener.py (pre-proof) · cba_innovations · physics · gnc</text>
 
   <!-- Band 1 horizontal connectors -->
   <line x1="472" y1="135" x2="504" y2="135" stroke="#64748B" stroke-width="1.4" marker-end="url(#arrow-slate)" marker-start="url(#arrow-slate)"/>
@@ -109,22 +109,22 @@
   <!-- 2A: Orchestrator -->
   <rect x="52" y="248" width="212" height="88" rx="8" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.4" filter="url(#shadow)"/>
   <text x="64" y="267" class="font-sans box-title">V10 RLM Controller</text>
-  <text x="64" y="283" class="font-sans box-sub">Init hybrid + planner in parallel</text>
+  <text x="64" y="283" class="font-sans box-sub">Claim waves · bridges · Verify/Scan</text>
   <text x="64" y="298" class="font-mono box-code">orchestrator.py · vbm_v9/v10.py</text>
-  <text x="64" y="320" class="font-sans metric" fill="#0369A1">Routes P0 → RLM Loop → Repair</text>
+  <text x="64" y="320" class="font-sans metric" fill="#0369A1">Routes Cache → P0 → RLM → Repair</text>
 
-  <!-- 2B: P0 Pre-Probe -->
+  <!-- 2B: P0 Pre-Probe & Amplification -->
   <rect x="296" y="248" width="244" height="88" rx="8" fill="#E0F2FE" stroke="#0072B2" stroke-width="1.8" filter="url(#shadow)"/>
-  <text x="308" y="267" class="font-sans box-title">P0 Deterministic Pre-Probe</text>
-  <text x="308" y="283" class="font-sans box-sub">0 LLM calls: rfl, omega, ring, simp, exact?</text>
-  <text x="308" y="298" class="font-mono box-code">lean_daemon.py · ProbeDaemon RPC</text>
+  <text x="308" y="267" class="font-sans box-title">P0 Probe &amp; Leaf Amplifier</text>
+  <text x="308" y="283" class="font-sans box-sub">Pre-probe + post-LLM tail recovery (0 LLM)</text>
+  <text x="308" y="298" class="font-mono box-code">lean_daemon.py · amplify_tactic</text>
   <text x="308" y="320" class="font-sans metric" fill="#0072B2">12/12 Mathlib P0 · 506.6 ms med.</text>
 
   <!-- 2C: Hybrid + P1 Premise Retriever -->
   <rect x="572" y="248" width="264" height="88" rx="8" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.6" filter="url(#shadow)"/>
   <text x="584" y="267" class="font-sans box-title">Hybrid &amp; P1 Premise Retriever</text>
-  <text x="584" y="283" class="font-sans box-sub">Init hybrid (decls·repos·papers) + ≤5 plan</text>
-  <text x="584" y="298" class="font-mono box-code">gigalean.py · BM25 + P1 (≤4 / repair rd)</text>
+  <text x="584" y="283" class="font-sans box-sub">1-RTT hybrid + ≤5 batch + local BM25</text>
+  <text x="584" y="298" class="font-mono box-code">gigalean.py · /hybrid · /subgoal-retrieve</text>
   <text x="584" y="320" class="font-sans metric" fill="#0369A1">91.1% top-8 @ 3.44 ms p95 (1M)</text>
 
   <!-- 2D: Frozen Frontier LLMs -->
@@ -137,7 +137,7 @@
   <!-- 2E: Adaptive Repair & P2 -->
   <rect x="1124" y="248" width="264" height="88" rx="8" fill="#E0F2FE" stroke="#0072B2" stroke-width="1.8" filter="url(#shadow)"/>
   <text x="1136" y="267" class="font-sans box-title">Adaptive Repair &amp; P2 Goals</text>
-  <text x="1136" y="283" class="font-sans box-sub">P1 lemmas + ⊢ stuck-goal extraction</text>
+  <text x="1136" y="283" class="font-sans box-sub">P1 + ⊢ goal · pick_best_feedback</text>
   <text x="1136" y="298" class="font-mono box-code">prompts.py · k=1 → k=2 fan-out (rd 2+)</text>
   <text x="1136" y="320" class="font-sans metric" fill="#0072B2">83.3% hard stress · -50% calls</text>
 
@@ -166,8 +166,8 @@
 
   <!-- 3A: ProbeDaemon -->
   <rect x="220" y="434" width="320" height="64" rx="8" fill="#FFFFFF" stroke="#009E73" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="234" y="453" class="font-sans box-title">Persistent ProbeDaemon</text>
-  <text x="234" y="469" class="font-mono box-code">VbmV8/ProbeDaemon.lean · ElabSupport.lean</text>
+  <text x="234" y="453" class="font-sans box-title">Persistent ProbeDaemon Pool</text>
+  <text x="234" y="469" class="font-mono box-code">ProbeDaemon.lean · discard_stale_workers()</text>
   <text x="234" y="487" class="font-sans metric" fill="#047857">807,065 Mathlib 4.36 constants hot in RAM</text>
 
   <!-- 3B: AuditDaemon -->
@@ -207,20 +207,20 @@
   <!-- 4A: GigaLean Live Corpus (LEFT) -->
   <rect x="52" y="569" width="420" height="72" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.5" filter="url(#shadow)"/>
   <text x="66" y="589" class="font-sans box-title">GigaLean Live Corpus &amp; MCP Server</text>
-  <text x="66" y="605" class="font-mono box-code">api.gigalean.org/mcp/v1 · typesearch · search · papers</text>
+  <text x="66" y="605" class="font-mono box-code">api.gigalean.org: /hybrid · /batch · /subgoal · /audit</text>
   <text x="66" y="625" class="font-sans metric" fill="#6D28D9">7.45M+ files · 166.0M+ decls · 2,710+ repos (incl. mit-cba-vbm)</text>
 
   <!-- 4B: Content-Addressed VBM Block Store (CENTER) -->
   <rect x="506" y="569" width="470" height="72" rx="8" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.8" filter="url(#shadow)"/>
-  <text x="520" y="589" class="font-sans box-title">Content-Addressed VBM Block Store + DAG</text>
-  <text x="520" y="605" class="font-mono box-code">vbm/store.py · vbm/dag.py · vbm/cache.py · vbm_v9/store.py</text>
+  <text x="520" y="589" class="font-sans box-title">Session + Global Cache Store &amp; DAG</text>
+  <text x="520" y="605" class="font-mono box-code">store_manager.py · _global cache · withdraw/restore + worker evict</text>
   <text x="520" y="625" class="font-sans metric" fill="#5B21B6">1M+ blocks · SHA provenance · 3.52 ms retract · 775× blast-radius cut</text>
 
-  <!-- 4C: Promotion & T4 Screener (RIGHT) -->
+  <!-- 4C: Topological Promotion (RIGHT) -->
   <rect x="1010" y="569" width="378" height="72" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.5" filter="url(#shadow)"/>
-  <text x="1024" y="589" class="font-sans box-title">Usefulness-Gated Promotion &amp; T4</text>
-  <text x="1024" y="605" class="font-mono box-code">promotion.py · t4_screener.py · vbm/verifiers.py</text>
-  <text x="1024" y="625" class="font-sans metric" fill="#6D28D9">Admits verified T0–T2 blocks; blocks unverified text</text>
+  <text x="1024" y="589" class="font-sans box-title">Topological Promotion to GigaLean</text>
+  <text x="1024" y="605" class="font-mono box-code">promotion.py · closure-verified T0→GigaLean push</text>
+  <text x="1024" y="625" class="font-sans metric" fill="#6D28D9">Admits verified T0–T2 closures; blocks unverified text</text>
 
   <!-- Band 3 -> Band 4 -->
   <line x1="1236" y1="498" x2="1236" y2="567" stroke="#009E73" stroke-width="1.7" marker-end="url(#arrow-green)"/>
@@ -236,11 +236,11 @@
   <rect x="428" y="515" width="168" height="16" rx="3" fill="#FFFFFF"/>
   <text x="512" y="526.5" text-anchor="middle" class="font-sans edge-lbl" fill="#6D28D9">GigaLean: Hybrid · ≤5 · P1 ≤4</text>
 
-  <!-- 4B <-> 2C local VBM BM25 retrieval bus (x = 734) -->
+  <!-- 4B <-> 2C local VBM BM25 + cache retrieval bus (x = 734) -->
   <line x1="734" y1="569" x2="734" y2="338" stroke="#FFFFFF" stroke-width="7"/>
   <line x1="734" y1="567" x2="734" y2="338" stroke="#6D28D9" stroke-width="1.7" marker-start="url(#arrow-purple)" marker-end="url(#arrow-purple)"/>
-  <rect x="678" y="515" width="112" height="16" rx="3" fill="#FFFFFF"/>
-  <text x="734" y="526.5" text-anchor="middle" class="font-sans edge-lbl" fill="#6D28D9">3.44 ms BM25 pull</text>
+  <rect x="668" y="515" width="132" height="16" rx="3" fill="#FFFFFF"/>
+  <text x="734" y="526.5" text-anchor="middle" class="font-sans edge-lbl" fill="#6D28D9">3.44 ms BM25 + cache</text>
 
   <!-- ==================== BAND 5: OFFLINE SLOW LOOP ==================== -->
   <rect x="36" y="676" width="1368" height="122" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="1.4" stroke-dasharray="6,4"/>
@@ -277,8 +277,8 @@
 
   <!-- Band 4 -> Band 5 -->
   <path d="M 880 641 L 880 660 L 1225 660 L 1225 706" fill="none" stroke="#D97706" stroke-width="1.7" marker-end="url(#arrow-amber)"/>
-  <rect x="978" y="651" width="176" height="16" rx="3" fill="#FFFFFF"/>
-  <text x="982" y="662" class="font-sans edge-lbl" fill="#B45309">verified T0–T2 skills (batch)</text>
+  <rect x="946" y="651" width="244" height="16" rx="3" fill="#FFFFFF"/>
+  <text x="1068" y="662" text-anchor="middle" class="font-sans edge-lbl" fill="#B45309">export_slow_loop_traces.py (T0 JSONL batch)</text>
 
   <!-- Slow loop right-to-left arrows (5D -> 5C -> 5B -> 5A) -->
   <line x1="1062" y1="746" x2="1028" y2="746" stroke="#D97706" stroke-width="1.7" marker-end="url(#arrow-amber)"/>

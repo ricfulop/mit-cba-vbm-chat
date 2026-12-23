@@ -459,6 +459,82 @@ class GigaLeanBridge:
             self._search_inflight[cache_key] = inflight_fut
 
         try:
+            # Fast path for hybrid mode: single-RTT POST /api/v1/search/hybrid
+            if mode == "hybrid":
+                try:
+                    h_resp = await self._client.post(
+                        self._url("/api/v1/search/hybrid"),
+                        json={
+                            "query": q,
+                            "domain": dom,
+                            "verified_only": bool(verified_only),
+                            "prefer_mathlib": bool(prefer_mathlib),
+                            "exclude_private": True,
+                            "include_upstream": True,
+                            "limit": limit,
+                            "paper_limit": min(limit, 10),
+                        },
+                    )
+                    if h_resp.status_code == 200:
+                        h_data = h_resp.json()
+                        if (
+                            isinstance(h_data, Mapping)
+                            and h_data.get("ok") is True
+                            and isinstance(h_data.get("declarations"), list)
+                        ):
+                            snap = h_resp.headers.get("x-snapshot-id") or h_data.get("snapshot_id")
+                            if isinstance(snap, str) and snap:
+                                resp.snapshot_id = snap
+                                self._last_snapshot = snap
+                            db = parse_db_ms(h_resp.headers.get("server-timing"))
+                            if db is None and isinstance(h_data.get("db_ms"), (int, float)):
+                                db = float(h_data["db_ms"])
+                            resp.server_db_ms = db
+                            decl_hits = [
+                                h
+                                for h in (
+                                    hit_from_decl(x, source="typesearch")
+                                    for x in (h_data.get("declarations") or [])
+                                    if isinstance(x, Mapping)
+                                )
+                                if h
+                            ]
+                            mod_hits = [
+                                h
+                                for h in (
+                                    hit_from_module(x, source="search")
+                                    for x in (h_data.get("modules") or [])
+                                    if isinstance(x, Mapping)
+                                )
+                                if h
+                            ]
+                            h_groups = [decl_hits, mod_hits]
+                            if verified_only:
+                                for g in h_groups:
+                                    g[:] = [h for h in g if h.trust_level == "verified_core" or h.sorry_free is True]
+                            resp.hits = merge_hits(h_groups, limit, prefer_mathlib=prefer_mathlib)
+                            resp.papers = [
+                                p
+                                for p in (
+                                    paper_from_raw(x)
+                                    for x in (h_data.get("papers") or [])
+                                    if isinstance(x, Mapping)
+                                )
+                                if p
+                            ][: min(limit, 10)]
+                            self._record_success()
+                            resp.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                            if cache_ttl > 0:
+                                self._search_cache[cache_key] = (time.monotonic(), resp.model_copy())
+                                self._search_cache.move_to_end(cache_key)
+                                while len(self._search_cache) > MAX_SEARCH_CACHE_ENTRIES:
+                                    self._search_cache.popitem(last=False)
+                            if inflight_fut is not None and not inflight_fut.done():
+                                inflight_fut.set_result(resp)
+                            return resp
+                except Exception:
+                    pass
+
             jobs: dict[str, Any] = {}
             if mode in ("hybrid", "typesearch"):
                 jobs["typesearch"] = self._get(
@@ -556,6 +632,93 @@ class GigaLeanBridge:
             if inflight_fut is not None:
                 self._search_inflight.pop(cache_key, None)
 
+    async def search_types_batch(
+        self,
+        queries: Sequence[str],
+        *,
+        domain: str | None = None,
+        prefer_mathlib: bool = True,
+        limit_per_query: int = 6,
+        merged_limit: int = 12,
+    ) -> GigaLeanSearchResponse:
+        """Single-RTT batched Type Search for planner-directed queries with GET fallback."""
+        clean = [" ".join((q or "").split())[:MAX_QUERY_CHARS] for q in queries]
+        clean = [q for q in clean if q][:16]
+        t0 = time.perf_counter()
+        resp = GigaLeanSearchResponse(query=" | ".join(clean), mode="typesearch")
+        if not clean:
+            return resp
+        if self.offline:
+            resp.error = "GigaLean offline (VBM_OFFLINE=1)"
+            return resp
+        if self.circuit_open:
+            resp.error = "GigaLean circuit breaker open (transient upstream error)"
+            return resp
+        dom = domain.strip() if domain and domain.strip() else None
+        try:
+            r = await self._client.post(
+                self._url("/api/v1/typesearch/batch"),
+                json={
+                    "queries": clean,
+                    "domain": dom,
+                    "prefer_mathlib": bool(prefer_mathlib),
+                    "exclude_private": True,
+                    "include_upstream": False,
+                    "limit_per_query": max(1, min(25, int(limit_per_query))),
+                    "merged_limit": max(1, min(MAX_LIMIT, int(merged_limit))),
+                },
+            )
+            if r.status_code == 200:
+                data = r.json()
+                if isinstance(data, Mapping) and isinstance(data.get("merged_hits"), list):
+                    snap = r.headers.get("x-snapshot-id") or data.get("snapshot_id")
+                    if isinstance(snap, str) and snap:
+                        resp.snapshot_id = snap
+                        self._last_snapshot = snap
+                    db = parse_db_ms(r.headers.get("server-timing"))
+                    if db is None and isinstance(data.get("db_ms"), (int, float)):
+                        db = float(data["db_ms"])
+                    resp.server_db_ms = db
+                    parsed = [
+                        h
+                        for h in (
+                            hit_from_decl(x, source="typesearch")
+                            for x in data["merged_hits"]
+                            if isinstance(x, Mapping)
+                        )
+                        if h
+                    ]
+                    resp.hits = merge_hits([parsed], merged_limit, prefer_mathlib=prefer_mathlib)
+                    self._record_success()
+                    resp.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                    return resp
+        except Exception:
+            pass
+
+        results = await asyncio.gather(
+            *(
+                self.search(q, mode="typesearch", domain=dom, prefer_mathlib=prefer_mathlib, limit=limit_per_query)
+                for q in clean
+            ),
+            return_exceptions=True,
+        )
+        groups: list[list[GigaLeanHit]] = []
+        for item in results:
+            if isinstance(item, GigaLeanSearchResponse):
+                if item.hits:
+                    groups.append(item.hits)
+                if item.snapshot_id and not resp.snapshot_id:
+                    resp.snapshot_id = item.snapshot_id
+                if item.server_db_ms is not None:
+                    resp.server_db_ms = max(resp.server_db_ms or 0.0, item.server_db_ms)
+                if item.error and not resp.error:
+                    resp.error = item.error
+        resp.hits = merge_hits(groups, merged_limit, prefer_mathlib=prefer_mathlib)
+        if resp.hits:
+            resp.error = None
+        resp.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return resp
+
     async def retrieve_subgoal_lemmas(
         self,
         goal_statement: str,
@@ -568,8 +731,8 @@ class GigaLeanBridge:
     ) -> list[GigaLeanHit]:
         """P1: Mid-proof subgoal-triggered GigaLean retrieval for missing public lemmas.
 
-        Uses single-RTT ``POST /api/v1/typesearch/batch`` with Mathlib-first ranking and
-        falls back gracefully to parallel ``GET /api/v1/typesearch`` if batch is unavailable.
+        Uses single-RTT ``POST /api/v1/subgoal-retrieve`` (falling back to
+        ``POST /api/v1/typesearch/batch`` and parallel ``GET /api/v1/typesearch``).
         """
         if self.offline or self.circuit_open:
             return []
@@ -579,10 +742,49 @@ class GigaLeanBridge:
             failed_scripts=[failed_code] if failed_code else (),
             max_queries=max_queries,
         )
+
+        # Fast path 1: server-side Stage 3 P1 endpoint (combines server + client query extractors)
+        try:
+            s_resp = await self._client.post(
+                self._url("/api/v1/subgoal-retrieve"),
+                json={
+                    "goal_statement": goal_statement,
+                    "diagnostic": diagnostic,
+                    "failed_code": failed_code,
+                    "queries": queries[:16] if queries else None,
+                    "max_queries": max(1, min(16, int(max_queries))),
+                    "prefer_mathlib": bool(prefer_mathlib),
+                    "exclude_private": True,
+                    "sorry_free": True,
+                    "include_upstream": False,
+                    "limit_per_query": 4,
+                    "merged_limit": max(1, min(MAX_LIMIT, int(limit))),
+                },
+            )
+            if s_resp.status_code == 200:
+                s_data = s_resp.json()
+                if isinstance(s_data, Mapping) and isinstance(s_data.get("merged_hits"), list):
+                    snap = s_resp.headers.get("x-snapshot-id") or s_data.get("snapshot_id")
+                    if isinstance(snap, str) and snap:
+                        self._last_snapshot = snap
+                    self._record_success()
+                    parsed = [
+                        h
+                        for h in (
+                            hit_from_decl(x, source="typesearch")
+                            for x in s_data["merged_hits"]
+                            if isinstance(x, Mapping)
+                        )
+                        if h
+                    ]
+                    return merge_hits([parsed], limit, prefer_mathlib=prefer_mathlib)
+        except Exception:
+            pass
+
         if not queries:
             return []
 
-        # Fast path: single-RTT server-side batch endpoint
+        # Fast path 2: single-RTT server-side batch endpoint
         try:
             resp = await self._client.post(
                 self._url("/api/v1/typesearch/batch"),

@@ -459,7 +459,7 @@ def test_native_batch_typesearch_single_rtt_and_prefer_mathlib(tmp_path: Path):
         seen_requests: list[tuple[str, str, dict[str, Any]]] = []
 
         def batch_handler(req: httpx.Request) -> httpx.Response:
-            if req.method == "POST" and req.url.path == "/api/v1/typesearch/batch":
+            if req.method == "POST" and req.url.path in ("/api/v1/subgoal-retrieve", "/api/v1/typesearch/batch"):
                 body = _json.loads(req.content.decode("utf-8"))
                 seen_requests.append((req.method, req.url.path, body))
                 return httpx.Response(
@@ -498,17 +498,24 @@ def test_native_batch_typesearch_single_rtt_and_prefer_mathlib(tmp_path: Path):
             assert len(hits) == 1
             assert hits[0].name == "List.reverse_append"
             assert bridge.snapshot_id == "snap-batch-1"
-            # Exactly ONE HTTP call via POST /api/v1/typesearch/batch
+            # Exactly ONE HTTP call via Stage 3 POST /api/v1/subgoal-retrieve
             assert len(seen_requests) == 1
             method, path, payload = seen_requests[0]
-            assert method == "POST" and path == "/api/v1/typesearch/batch"
+            assert method == "POST" and path == "/api/v1/subgoal-retrieve"
             assert payload["prefer_mathlib"] is True
             assert payload["exclude_private"] is True
             assert payload["sorry_free"] is True
 
+            # Planner batched type search uses single-RTT POST /api/v1/typesearch/batch
+            batch_res = await bridge.search_types_batch(["List.reverse_append", "List.reverse_reverse"])
+            assert len(batch_res.hits) == 1
+            m_b, p_b, payload_b = seen_requests[1]
+            assert m_b == "POST" and p_b == "/api/v1/typesearch/batch"
+            assert payload_b["prefer_mathlib"] is True and payload_b["exclude_private"] is True
+
             # Single GET search also passes prefer_mathlib=true and exclude_private=true
             await bridge.search("List.reverse_append", mode="typesearch", limit=4)
-            m2, p2, params2 = seen_requests[1]
+            m2, p2, params2 = seen_requests[2]
             assert m2 == "GET" and p2 == "/api/v1/typesearch"
             assert params2.get("prefer_mathlib") == "true"
             assert params2.get("exclude_private") == "true"
