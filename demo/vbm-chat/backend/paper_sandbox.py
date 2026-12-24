@@ -22,6 +22,7 @@ from .cba_innovations_sandboxes import CBA_INNOVATIONS_EQ_BLOCKS, build_cba_inno
 from .extra_sandboxes import build_extra_scenarios
 from .gnc_orbital_sandboxes import GNC_ORBITAL_EQ_BLOCKS, build_gnc_orbital_scenarios
 from .gigalean import GigaLeanBridgeError
+from .mega_demo_sandboxes import MEGA_DEMO_EQ_BLOCKS, build_mega_demo_scenarios
 from .physics_sandboxes import build_physics_scenarios
 from .llm import LlmError, LlmUsage, ProviderNotConfiguredError
 from .models import (
@@ -1206,6 +1207,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
 )
 
 _CATEGORY_ORDER = {
+    "mega-demos": -1,
     "physics": 0,
     "code": 1,
     "blind-spots": 2,
@@ -1231,6 +1233,7 @@ _SCENARIOS = tuple(
             *build_applied_verticals_b(_StepSpec, _ScenarioSpec),
             *build_gnc_orbital_scenarios(_StepSpec, _ScenarioSpec),
             *build_cba_innovations_scenarios(_StepSpec, _ScenarioSpec),
+            *build_mega_demo_scenarios(_StepSpec, _ScenarioSpec),
         ),
         key=lambda s: _CATEGORY_ORDER.get(s.category, 99),
     )
@@ -1449,6 +1452,7 @@ SANDBOX_EQ_BLOCKS: dict[str, str] = {
     **APPLIED_EQ_BLOCKS_B,
     **GNC_ORBITAL_EQ_BLOCKS,
     **CBA_INNOVATIONS_EQ_BLOCKS,
+    **MEGA_DEMO_EQ_BLOCKS,
 }
 
 

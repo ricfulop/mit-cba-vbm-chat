@@ -1375,10 +1375,14 @@ def test_paper_results_and_sandbox_endpoints(env):
         "cba-relative-robots-maxl",
         "cba-nmr-quantum-search",
         "cba-internet0-pan",
+        # 2 Flagship Mega-Demos (56 & 62 blocks)
+        "mega-lunar-lander-stack",
+        "mega-frontier-blueprint-swarm",
     }
     assert all(
         s["category"]
         in {
+            "mega-demos",
             "physics",
             "code",
             "blind-spots",
@@ -1885,7 +1889,7 @@ def test_sandbox_walkthroughs_equations_and_grounded_narration(env):
     from backend.prompts import RIGHT_SYSTEM_PROMPT, SANDBOX_NARRATION_SYSTEM_PROMPT
 
     scenarios = list_scenarios()
-    assert len(scenarios) == 89
+    assert len(scenarios) == 91
     applied_verticals = ["hardware", "aerospace", "biomed", "energy", "ai-safety", "zk-finance-rf", "gnc-orbital"]
     tail_cats = [sc.category for sc in scenarios[-52:-10]]
     assert tail_cats == [c for c in applied_verticals for _ in range(6)]
@@ -2147,3 +2151,86 @@ def test_publish_gigalean_forwards_write_key_and_preserves_401(tmp_path, monkeyp
         )
         assert r_env.status_code == 200
         assert r_env.json()["submission_id"] == "sub-key-ok"
+
+
+def test_mega_demos_structure_run_and_surgical_cascade(tmp_path):
+    import re
+    from backend.paper_sandbox import SANDBOX_EQ_BLOCKS, get_scenario, list_scenarios
+
+    scenarios = list_scenarios()
+    mega = [sc for sc in scenarios if sc.category == "mega-demos"]
+    assert [sc.id for sc in mega] == [
+        "mega-lunar-lander-stack",
+        "mega-frontier-blueprint-swarm",
+    ]
+
+    class TrapAwareVerifier(FakeVerifier):
+        async def verify_theorem_async(self, ident, code, **kwargs):
+            if not kwargs.get("emit", True) and "Trap" in ident:
+                return VerifyOutcome(ok=False, stage="elab", ident=ident, error="omega could not prove the goal")
+            return await super().verify_theorem_async(ident, code, **kwargs)
+
+    expected = {
+        "mega-lunar-lander-stack": (56, 53, 3, "Stored.Lunar_ThrustToWeight", 12, 41),
+        "mega-frontier-blueprint-swarm": (62, 59, 3, "Stored.Math_SumsetDoublingBase", 12, 47),
+    }
+
+    settings = make_settings(tmp_path)
+    bridge = GigaLeanBridge(
+        settings,
+        client=httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json={"results": [], "hits": [], "papers": []})
+            )
+        ),
+    )
+    app = create_app(settings, TrapAwareVerifier(), bridge, FakeLlm())
+    with TestClient(app) as c:
+        for sc_id, (total_steps, ok_steps, trap_steps, withdraw_const, exp_inv, exp_surv) in expected.items():
+            spec = get_scenario(sc_id)
+            assert len(spec.steps) == total_steps
+            assert sum(1 for st in spec.steps if not st.expect_reject) == ok_steps
+            assert sum(1 for st in spec.steps if st.expect_reject) == trap_steps
+            assert spec.default_withdraw_const == withdraw_const
+            assert sc_id in SANDBOX_EQ_BLOCKS and "$$" in SANDBOX_EQ_BLOCKS[sc_id]
+
+            # Every Stored.* reference in lean_code must be authorized via depends_on
+            seen_ok: set[str] = set()
+            for idx, st in enumerate(spec.steps, 1):
+                assert st.step_num == idx
+                refs = set(re.findall(r"(?<![\w.])(Stored\.[A-Za-z0-9_]+)(?![\w.])", st.lean_code))
+                refs.discard(st.const_name)
+                assert refs <= set(st.depends_on), f"{sc_id} step {idx} missing deps: {refs - set(st.depends_on)}"
+                for d in st.depends_on:
+                    assert d in seen_ok, f"{sc_id} step {idx} dep {d} not stored before use"
+                if not st.expect_reject:
+                    seen_ok.add(st.const_name)
+
+            # End-to-end SSE sandbox run + surgical cascade withdrawal
+            sess_id = f"sess_{sc_id.replace('-', '_')}"
+            r = c.post(
+                "/api/sandbox/run",
+                json={
+                    "session_id": sess_id,
+                    "scenario_id": sc_id,
+                    "recipient_model": "neon",
+                    "race_llm": False,
+                },
+            )
+            assert r.status_code == 200
+            evs = parse_sse(r.text)
+            assert [ev for ev, _ in evs][-1] == "turn.done"
+            dag_before = c.get(f"/api/sessions/{sess_id}/dag").json()
+            assert dag_before["active_count"] == ok_steps
+
+            w = c.post(
+                f"/api/sessions/{sess_id}/withdraw",
+                json={"const_name": withdraw_const},
+            )
+            assert w.status_code == 200
+            wdata = w.json()
+            assert len(wdata["retired_const_names"]) == exp_inv
+            assert wdata["surviving_active_count"] == exp_surv
+            assert wdata["dag"]["active_count"] == exp_surv
+            assert wdata["dag"]["withdrawn_count"] == exp_inv
+
