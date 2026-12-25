@@ -27,6 +27,8 @@ if [[ "$(id -u)" -eq 0 ]]; then
     VBM_CHAT_TRUST_PROXY_HEADERS="${VBM_CHAT_TRUST_PROXY_HEADERS:-1}" \
     VBM_CHAT_USE_GLOBAL_CACHE="${VBM_CHAT_USE_GLOBAL_CACHE:-1}" \
     VBM_GIGALEAN_KEY="${VBM_GIGALEAN_KEY:-}" \
+    GIGALEAN_API_KEY="${GIGALEAN_API_KEY:-}" \
+    TURBO_LEAN_RECEIPT_SIGNING_KEY="${TURBO_LEAN_RECEIPT_SIGNING_KEY:-}" \
     GEMINI_API_KEY="${GEMINI_API_KEY:-}" \
     ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" \
     OPENAI_API_KEY="${OPENAI_API_KEY:-}" \
@@ -35,8 +37,11 @@ fi
 
 MATHLIB_LEAN_DIR="/data/mathlib_root/demo/vbm-chat/lean"
 IMAGE_VERIFIER="/app/demo/vbm-chat/lean/.lake/build/bin/vbm-chat-verifier"
-IMAGE_TOOLCHAIN="$(cat /app/demo/vbm-chat/lean/lean-toolchain 2>/dev/null | tr -d '[:space:]')"
-VOL_TOOLCHAIN="$(cat "${MATHLIB_LEAN_DIR}/.toolchain" 2>/dev/null | tr -d '[:space:]')"
+IMAGE_TOOLCHAIN="$(tr -d '[:space:]' < /app/demo/vbm-chat/lean/lean-toolchain 2>/dev/null || true)"
+VOL_TOOLCHAIN=""
+if [[ -f "${MATHLIB_LEAN_DIR}/.toolchain" ]]; then
+  VOL_TOOLCHAIN="$(tr -d '[:space:]' < "${MATHLIB_LEAN_DIR}/.toolchain" 2>/dev/null || true)"
+fi
 if [[ -f "${MATHLIB_LEAN_DIR}/.ready" && -f "${MATHLIB_LEAN_DIR}/.lean_path" && -n "${IMAGE_TOOLCHAIN}" && "${VOL_TOOLCHAIN}" == "${IMAGE_TOOLCHAIN}" ]]; then
   echo "[fly_entrypoint] Activating Mathlib 4 (${IMAGE_TOOLCHAIN}) from /data/mathlib_root"
   export VBM_CHAT_LEAN_DIR="${MATHLIB_LEAN_DIR}"
