@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import os
 from typing import Any
 
 from .lean_pool import TrialOutcome, VbmLeanVerifierPool, execute_trial_local_path
@@ -18,6 +19,13 @@ from .public_catalog import PublicEntry, SearchPageResult, TieredPublicCatalog
 from .serving import DEFAULT_SPARK_PROFILE, ServingProfile, get_serving_profile
 from .store import IncrementalVbmStore, WithdrawReport
 from .telemetry import TelemetryWriter
+from .turbo_lean import (
+    FalsifyOutcome,
+    QuarantineReport,
+    SpecAuditOutcome,
+    TurboLeanGate,
+    statement_to_theorem_snippet,
+)
 from .v10 import (
     PrefixGoalTrace,
     amplify_candidates,
@@ -39,6 +47,10 @@ class VbmV9Status:
     probe_daemon_running: bool
     audit_daemon_running: bool
     active_private_blocks: int
+    turbo_lean_available: bool = False
+    turbo_lean_version: str = ""
+    turbo_lean_bwrap: bool = False
+    turbo_lean_wired: bool = False
 
 
 class VbmV9Controller:
@@ -52,6 +64,13 @@ class VbmV9Controller:
         catalog: TieredPublicCatalog,
         serving_profile: str | ServingProfile = DEFAULT_SPARK_PROFILE,
         telemetry_writer: TelemetryWriter | None = None,
+        turbo_lean_gate: TurboLeanGate | None = None,
+        enable_turbo_lean: bool | None = None,
+        turbo_spec_audit: bool = True,
+        turbo_reject_trivial: bool = False,
+        turbo_falsify_pre_probe: bool = False,
+        turbo_falsify_on_fail: bool = True,
+        turbo_quarantine: bool = False,
     ) -> None:
         self.pool = pool
         self.store = store
@@ -62,6 +81,17 @@ class VbmV9Controller:
             else get_serving_profile(serving_profile)
         )
         self.telemetry_writer = telemetry_writer
+        if enable_turbo_lean is None:
+            env_flag = (os.environ.get("VBM_TURBO_LEAN_GATE") or "").strip().lower()
+            enable_turbo_lean = (turbo_lean_gate is not None) or env_flag in ("1", "true", "yes", "on")
+        if enable_turbo_lean and turbo_lean_gate is None:
+            turbo_lean_gate = TurboLeanGate()
+        self.turbo_lean_gate: TurboLeanGate | None = turbo_lean_gate if enable_turbo_lean else None
+        self.turbo_spec_audit = bool(turbo_spec_audit)
+        self.turbo_reject_trivial = bool(turbo_reject_trivial)
+        self.turbo_falsify_pre_probe = bool(turbo_falsify_pre_probe)
+        self.turbo_falsify_on_fail = bool(turbo_falsify_on_fail)
+        self.turbo_quarantine = bool(turbo_quarantine)
 
     def discover_public(
         self,
@@ -119,6 +149,12 @@ class VbmV9Controller:
         verify_disk_readback: bool = True,
         telemetry_meta: Mapping[str, Any] | None = None,
         deadline: float | None = None,
+        turbo_lean_gate: TurboLeanGate | None = None,
+        turbo_spec_audit: bool | None = None,
+        turbo_reject_trivial: bool | None = None,
+        turbo_falsify_pre_probe: bool | None = None,
+        turbo_falsify_on_fail: bool | None = None,
+        turbo_quarantine: bool | None = None,
     ) -> TrialOutcome:
         """Run the Track A 0-cold-start T0 probe -> audit -> .olean emit -> SQLite admit path."""
         meta = dict(telemetry_meta) if telemetry_meta else {}
@@ -157,6 +193,18 @@ class VbmV9Controller:
             verify_disk_readback=verify_disk_readback,
             telemetry_meta=meta,
             deadline=deadline,
+            turbo_lean_gate=turbo_lean_gate if turbo_lean_gate is not None else self.turbo_lean_gate,
+            turbo_spec_audit=self.turbo_spec_audit if turbo_spec_audit is None else turbo_spec_audit,
+            turbo_reject_trivial=(
+                self.turbo_reject_trivial if turbo_reject_trivial is None else turbo_reject_trivial
+            ),
+            turbo_falsify_pre_probe=(
+                self.turbo_falsify_pre_probe if turbo_falsify_pre_probe is None else turbo_falsify_pre_probe
+            ),
+            turbo_falsify_on_fail=(
+                self.turbo_falsify_on_fail if turbo_falsify_on_fail is None else turbo_falsify_on_fail
+            ),
+            turbo_quarantine=self.turbo_quarantine if turbo_quarantine is None else turbo_quarantine,
         )
         if self.telemetry_writer is not None:
             self.telemetry_writer.append(outcome.telemetry)
@@ -185,6 +233,12 @@ class VbmV9Controller:
         verify_disk_readback: bool = True,
         telemetry_meta: Mapping[str, Any] | None = None,
         deadline: float | None = None,
+        turbo_lean_gate: TurboLeanGate | None = None,
+        turbo_spec_audit: bool | None = None,
+        turbo_reject_trivial: bool | None = None,
+        turbo_falsify_pre_probe: bool | None = None,
+        turbo_falsify_on_fail: bool | None = None,
+        turbo_quarantine: bool | None = None,
     ) -> TrialOutcome:
         """Run the validated v10 proving path (P0 amplification + P2 safe simp plumbing)."""
         eff_scripts: Sequence[str] = candidate_scripts
@@ -217,6 +271,51 @@ class VbmV9Controller:
             verify_disk_readback=verify_disk_readback,
             telemetry_meta=telemetry_meta,
             deadline=deadline,
+            turbo_lean_gate=turbo_lean_gate,
+            turbo_spec_audit=turbo_spec_audit,
+            turbo_reject_trivial=turbo_reject_trivial,
+            turbo_falsify_pre_probe=turbo_falsify_pre_probe,
+            turbo_falsify_on_fail=turbo_falsify_on_fail,
+            turbo_quarantine=turbo_quarantine,
+        )
+
+    def audit_spec(
+        self,
+        statement: str,
+        *,
+        ident: str = "vbm_goal",
+        policy: str = "default",
+    ) -> SpecAuditOutcome:
+        """Run turbo-lean anti-vacuity / tautology audit on a statement or Lean snippet."""
+        gate = self.turbo_lean_gate or TurboLeanGate()
+        snippet = statement_to_theorem_snippet(statement, ident=ident)
+        return gate.audit_spec(snippet, policy=policy)
+
+    def falsify_conjecture(
+        self,
+        statement: str,
+        *,
+        ident: str = "vbm_goal",
+        budget_ms: int = 3000,
+    ) -> FalsifyOutcome:
+        """Run turbo-lean Lean-kernel-certified counterexample search on a statement or snippet."""
+        gate = self.turbo_lean_gate or TurboLeanGate()
+        snippet = statement_to_theorem_snippet(statement, ident=ident)
+        return gate.falsify(snippet, budget_ms=budget_ms)
+
+    def quarantine_verify(
+        self,
+        lean_code: str,
+        *,
+        run_falsify: bool = False,
+        require_sandbox: bool = False,
+    ) -> QuarantineReport:
+        """Run full turbo-lean sandboxed quarantine + signed VerificationReceipt check."""
+        gate = self.turbo_lean_gate or TurboLeanGate()
+        return gate.quarantine_verify_snippet(
+            lean_code,
+            run_falsify=run_falsify,
+            require_sandbox=require_sandbox,
         )
 
     def extract_prefix_trace(
@@ -363,6 +462,8 @@ class VbmV9Controller:
             if self.catalog.gigalean is not None
             else {"rpc_count": 0, "mode": "sealed_offline"}
         )
+        probe_gate = self.turbo_lean_gate or TurboLeanGate()
+        tl_avail = probe_gate.available()
         return VbmV9Status(
             serving_profile=self.serving_profile.name,
             serving_profile_sha256=self.serving_profile.profile_sha256(),
@@ -372,4 +473,8 @@ class VbmV9Controller:
             probe_daemon_running=self.pool.probe_daemon.is_running,
             audit_daemon_running=self.pool.audit_daemon.is_running,
             active_private_blocks=len(self.store.list_active(family_id=family_id)),
+            turbo_lean_available=tl_avail,
+            turbo_lean_version=probe_gate.version() if tl_avail else "",
+            turbo_lean_bwrap=probe_gate.has_bwrap() if tl_avail else False,
+            turbo_lean_wired=self.turbo_lean_gate is not None and tl_avail,
         )

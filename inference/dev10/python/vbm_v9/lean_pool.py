@@ -65,6 +65,13 @@ from .telemetry import (
     TrialCounts,
     TrialTelemetryV8,
 )
+from .turbo_lean import (
+    FalsifyOutcome,
+    QuarantineReport,
+    SpecAuditOutcome,
+    TurboLeanGate,
+    statement_to_theorem_snippet,
+)
 
 DEFAULT_RSS_LIMIT_BYTES = 12 * 1024 * 1024 * 1024  # 12 GiB (Mathlib dual-env baseline is ~4-6 GiB)
 DEFAULT_MAX_REQUESTS_BEFORE_RECYCLE = 5000
@@ -1027,6 +1034,9 @@ class TrialOutcome:
     recheck_result: RecheckResult | None
     telemetry: TrialTelemetryV8
     error: str | None = None
+    spec_audit: SpecAuditOutcome | None = None
+    falsify_result: FalsifyOutcome | None = None
+    quarantine_report: QuarantineReport | None = None
 
 
 def execute_trial_local_path(
@@ -1051,14 +1061,23 @@ def execute_trial_local_path(
     verify_disk_readback: bool = True,
     telemetry_meta: Mapping[str, Any] | None = None,
     deadline: float | None = None,
+    turbo_lean_gate: TurboLeanGate | None = None,
+    turbo_spec_audit: bool = True,
+    turbo_reject_trivial: bool = False,
+    turbo_falsify_pre_probe: bool = False,
+    turbo_falsify_on_fail: bool = True,
+    turbo_quarantine: bool = False,
 ) -> TrialOutcome:
     """Execute the v8 0-cold-start trial flow with full trial_telemetry_v8 spans.
 
     Flow:
+    0. Optional turbo-lean pre-probe anti-vacuity audit (~0.3-15 ms) and/or falsifier
     1. Incremental SQLite refresh (PRAGMA data_version) + scope_sha256 + disk-verified closure refs
     2. 1 batched PROBE_BATCH (intros; rfl + intros; assumption + optional candidates)
+       (+ optional turbo-lean falsifier on failure to surface kernel-certified counterexamples)
     3. 1 isolated AUDIT_AND_EMIT on vbm-audit-daemon (passes only script + expected hashes/deps)
     4. Optional 1-block disk-readback RECHECK_BATCH on vbm-audit-daemon
+       (+ optional turbo-lean sandboxed quarantine receipt for self-contained Init blocks)
     5. Single BEGIN IMMEDIATE SQLite commit into IncrementalVbmStore
     """
     if type(slot) is not int or slot < 0:
@@ -1100,6 +1119,101 @@ def execute_trial_local_path(
         discard = getattr(pool, "discard_stale_workers", None)
         if callable(discard):
             discard(eligible_blocks=eligible_keys)
+
+    # Optional Stage 0: turbo-lean pre-probe anti-vacuity & counterexample gate
+    spec_audit_res: SpecAuditOutcome | None = None
+    falsify_res: FalsifyOutcome | None = None
+    quarantine_res: QuarantineReport | None = None
+    gate_active = turbo_lean_gate is not None and turbo_lean_gate.available()
+    goal_snippet = (
+        statement_to_theorem_snippet(statement, ident=ident)
+        if gate_active and statement.strip()
+        else ""
+    )
+
+    if gate_active and goal_snippet and turbo_spec_audit:
+        assert turbo_lean_gate is not None
+        with recorder.span("parse_ns"):
+            spec_audit_res = turbo_lean_gate.audit_spec(goal_snippet)
+        spec_rejected = spec_audit_res.vacuous or (
+            turbo_reject_trivial and spec_audit_res.trivial_count > 0
+        )
+        if spec_rejected:
+            reason_parts: list[str] = []
+            if spec_audit_res.vacuous:
+                reason_parts.append("vacuous precondition")
+            if turbo_reject_trivial and spec_audit_res.trivial_count > 0:
+                reason_parts.append(f"trivial spec ({spec_audit_res.trivial_count})")
+            cache_serving = CacheAndServing(
+                bank_open_cache_hit=bank_cache_hit,
+                probe_daemon_warm=pool.probe_daemon.is_running,
+                audit_baseke_warm=pool.audit_daemon.is_running,
+                prefix_cache_source="unavailable",
+            )
+            telem = recorder.finalize(
+                fid=family_id,
+                goal_id=goal_id,
+                condition=condition,
+                arm=arm,
+                scope_sha256=scope_sha,
+                ok=False,
+                stop_reason="lean_rejected",
+                cache_and_serving=cache_serving,
+                counts=TrialCounts(calls=0, checks=0),
+                bank_eligible_count=len(eligible_blocks),
+                bank_visible_count=len(visible_names),
+                **meta,
+            )
+            return TrialOutcome(
+                ok=False,
+                block=None,
+                winning_script=None,
+                probe_results=(),
+                audit_result=None,
+                recheck_result=None,
+                telemetry=telem,
+                error=f"turbo-lean spec gate rejected: {', '.join(reason_parts)}",
+                spec_audit=spec_audit_res,
+            )
+
+    if gate_active and goal_snippet and turbo_falsify_pre_probe:
+        assert turbo_lean_gate is not None
+        with recorder.span("audit_kernel_ns"):
+            falsify_res = turbo_lean_gate.falsify(goal_snippet)
+        if falsify_res.falsified:
+            cache_serving = CacheAndServing(
+                bank_open_cache_hit=bank_cache_hit,
+                probe_daemon_warm=pool.probe_daemon.is_running,
+                audit_baseke_warm=pool.audit_daemon.is_running,
+                prefix_cache_source="unavailable",
+            )
+            telem = recorder.finalize(
+                fid=family_id,
+                goal_id=goal_id,
+                condition=condition,
+                arm=arm,
+                scope_sha256=scope_sha,
+                ok=False,
+                stop_reason="lean_rejected",
+                cache_and_serving=cache_serving,
+                counts=TrialCounts(calls=0, checks=0),
+                bank_eligible_count=len(eligible_blocks),
+                bank_visible_count=len(visible_names),
+                **meta,
+            )
+            witness_str = json.dumps(falsify_res.witness) if falsify_res.witness else "counterexample found"
+            return TrialOutcome(
+                ok=False,
+                block=None,
+                winning_script=None,
+                probe_results=(),
+                audit_result=None,
+                recheck_result=None,
+                telemetry=telem,
+                error=f"turbo-lean falsified conjecture (kernel_certified={falsify_res.kernel_certified}): {witness_str}",
+                spec_audit=spec_audit_res,
+                falsify_result=falsify_res,
+            )
 
     scripts: list[str] = []
     if include_quick_tactics:
@@ -1152,6 +1266,21 @@ def execute_trial_local_path(
 
     if win_idx is None:
         feedback = probe_results[-1].feedback if probe_results else "no candidate scripts"
+        if (
+            gate_active
+            and goal_snippet
+            and turbo_falsify_on_fail
+            and falsify_res is None
+        ):
+            assert turbo_lean_gate is not None
+            with recorder.span("audit_kernel_ns"):
+                falsify_res = turbo_lean_gate.falsify(goal_snippet)
+            if falsify_res.falsified:
+                witness_str = json.dumps(falsify_res.witness) if falsify_res.witness else "counterexample found"
+                feedback = (
+                    f"{feedback} | turbo-lean falsified "
+                    f"(kernel_certified={falsify_res.kernel_certified}): {witness_str}"
+                )
         telem = recorder.finalize(
             fid=family_id,
             goal_id=goal_id,
@@ -1175,6 +1304,8 @@ def execute_trial_local_path(
             recheck_result=None,
             telemetry=telem,
             error=feedback,
+            spec_audit=spec_audit_res,
+            falsify_result=falsify_res,
         )
 
     # Process-separation handoff: pass ONLY script + expected hashes/deps to AuditDaemon
@@ -1344,6 +1475,54 @@ def execute_trial_local_path(
                 error=recheck_res.error or "disk readback RECHECK_BATCH mismatch",
             )
 
+    if (
+        gate_active
+        and turbo_quarantine
+        and base_import in ("", "Init")
+        and not direct_dep_ids
+        and statement.strip()
+    ):
+        assert turbo_lean_gate is not None
+        proved_snippet = statement_to_theorem_snippet(
+            statement,
+            ident=ident,
+            proof=f"by {winning_script}",
+        )
+        with recorder.span("audit_kernel_ns"):
+            quarantine_res = turbo_lean_gate.quarantine_verify_snippet(
+                proved_snippet,
+                run_falsify=False,
+            )
+        if not quarantine_res.passed:
+            Path(out_olean).unlink(missing_ok=True)
+            telem = recorder.finalize(
+                fid=family_id,
+                goal_id=goal_id,
+                condition=condition,
+                arm=arm,
+                scope_sha256=scope_sha,
+                ok=False,
+                stop_reason="lean_rejected",
+                cache_and_serving=cache_serving,
+                counts=counts,
+                bank_eligible_count=len(eligible_blocks),
+                bank_visible_count=len(visible_names),
+                **meta,
+            )
+            return TrialOutcome(
+                ok=False,
+                block=None,
+                winning_script=winning_script,
+                probe_results=tuple(probe_results),
+                audit_result=audit_res,
+                recheck_result=recheck_res,
+                telemetry=telem,
+                error=f"turbo-lean quarantine rejected: {'; '.join(quarantine_res.reasons) or quarantine_res.status}",
+                spec_audit=spec_audit_res,
+                falsify_result=falsify_res,
+                quarantine_report=quarantine_res,
+            )
+
     with recorder.span("sqlite_commit_ns"):
         block = store.admit(
             BlockAdmission(
@@ -1389,4 +1568,7 @@ def execute_trial_local_path(
         audit_result=audit_res,
         recheck_result=recheck_res,
         telemetry=telem,
+        spec_audit=spec_audit_res,
+        falsify_result=falsify_res,
+        quarantine_report=quarantine_res,
     )

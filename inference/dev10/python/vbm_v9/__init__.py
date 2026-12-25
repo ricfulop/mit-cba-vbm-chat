@@ -116,6 +116,7 @@ from .turbo_lean import (
     SpecAuditOutcome,
     TurboLeanGate,
     find_turbo_lean_binary,
+    statement_to_theorem_snippet,
 )
 from .v10 import (
     CYCLIC_RW_LEMMAS,
@@ -226,6 +227,7 @@ __all__ = [
     "ReceiptVerifyOutcome",
     "SpecAuditOutcome",
     "find_turbo_lean_binary",
+    "statement_to_theorem_snippet",
     "UnauthorizedBlockError",
     "VbmLeanVerifierPool",
     "VbmV9Controller",

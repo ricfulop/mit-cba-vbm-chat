@@ -119,6 +119,101 @@ def _parse_json_output(stdout: str, stderr: str) -> dict[str, Any]:
     return {}
 
 
+def _sanitize_lean_ident(ident: str) -> str:
+    raw = (ident or "").strip()
+    cleaned = re.sub(r"[^A-Za-z0-9_]", "_", raw).strip("_")
+    if not cleaned or not (cleaned[0].isalpha() or cleaned[0] == "_"):
+        cleaned = f"vbm_{cleaned or 'goal'}"
+    return cleaned
+
+
+def _split_top_level_comma(text: str) -> tuple[str, str] | None:
+    depth_paren = 0
+    depth_brace = 0
+    depth_brack = 0
+    for idx, ch in enumerate(text):
+        if ch == "(":
+            depth_paren += 1
+        elif ch == ")":
+            depth_paren = max(0, depth_paren - 1)
+        elif ch == "{":
+            depth_brace += 1
+        elif ch == "}":
+            depth_brace = max(0, depth_brace - 1)
+        elif ch == "[":
+            depth_brack += 1
+        elif ch == "]":
+            depth_brack = max(0, depth_brack - 1)
+        elif ch == "," and depth_paren == 0 and depth_brace == 0 and depth_brack == 0:
+            return text[:idx].strip(), text[idx + 1 :].strip()
+    return None
+
+
+def statement_to_theorem_snippet(
+    statement: str,
+    *,
+    ident: str = "vbm_goal",
+    proof: str = "by sorry",
+    import_header: str | None = None,
+) -> str:
+    """Wrap a VBM Lean proposition/statement into a theorem snippet for turbo-lean.
+
+    Hoists leading ``∀`` / ``forall`` binders into the theorem header so both
+    ``turbo-lean audit-spec`` and ``turbo-lean falsify`` can inspect and evaluate
+    bound variables concretely. If ``statement`` already declares a theorem/lemma,
+    it is returned unchanged.
+    """
+    src = (statement or "").strip()
+    if not src:
+        return ""
+    if re.match(
+        r"^(?:(?:private|protected|noncomputable|unsafe)\s+)*(?:theorem|lemma|example|def|abbrev|inductive|structure)\b",
+        src,
+    ):
+        snippet = src
+    else:
+        binders: list[str] = []
+        body = src
+        while True:
+            if body.startswith("∀"):
+                rest = body[1:].lstrip()
+            elif re.match(r"^forall\b", body):
+                rest = body[6:].lstrip()
+            else:
+                break
+            split = _split_top_level_comma(rest)
+            if split is None:
+                break
+            binder_part, tail = split
+            if not binder_part or not tail:
+                break
+            if (
+                (binder_part.startswith("(") and binder_part.endswith(")"))
+                or (binder_part.startswith("{") and binder_part.endswith("}"))
+                or (binder_part.startswith("[") and binder_part.endswith("]"))
+            ):
+                binders.append(binder_part)
+            elif any(b in binder_part for b in ("(", "{", "[")):
+                # Multiple bracketed groups such as `(a : Nat) (b : Nat)`
+                binders.append(binder_part)
+            else:
+                # Bare binder like `n : Nat` or `n m : Nat`
+                binders.append(f"({binder_part})")
+            body = tail
+
+        clean_name = _sanitize_lean_ident(ident)
+        binder_str = (" " + " ".join(binders)) if binders else ""
+        snippet = f"theorem {clean_name}{binder_str} : {body} := {proof}"
+
+    if import_header and import_header.strip() and import_header.strip() != "Init":
+        hdr = import_header.strip()
+        if not hdr.startswith("import "):
+            hdr = f"import {hdr}"
+        if not snippet.lstrip().startswith("import "):
+            snippet = f"{hdr}\n\n{snippet}"
+    return snippet if snippet.endswith("\n") else snippet + "\n"
+
+
 def _materialize_ephemeral_project(
     root: Path,
     lean_code: str,
@@ -454,6 +549,16 @@ class TurboLeanGate:
                         trivial_count += 1
             if raw.get("vacuous") or raw.get("vacuous_preconditions"):
                 vacuous = True
+            if isinstance(raw.get("total_specs_audited"), int):
+                theorem_count = max(theorem_count, int(raw["total_specs_audited"]))
+            if isinstance(raw.get("specs"), list):
+                theorem_count = max(theorem_count, len(raw["specs"]))
+                for sp in raw["specs"]:
+                    if isinstance(sp, dict):
+                        if sp.get("vacuous"):
+                            vacuous = True
+                        if sp.get("trivial"):
+                            trivial_count = max(trivial_count, 1)
             if isinstance(raw.get("trivial_specs"), int):
                 trivial_count = max(trivial_count, int(raw["trivial_specs"]))
             if isinstance(raw.get("trivial_count"), int):

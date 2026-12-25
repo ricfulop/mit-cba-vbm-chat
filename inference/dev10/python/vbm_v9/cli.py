@@ -18,6 +18,7 @@ import sys
 from .gigalean_client import GigaLeanClient
 from .protocol import LEAN_COMMIT, RELEASE_VERSION, resolve_bin_dir, resolve_sysroot
 from .serving import DEFAULT_SPARK_PROFILE, SERVING_PROFILES, get_serving_profile
+from .turbo_lean import TurboLeanGate, statement_to_theorem_snippet
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -43,12 +44,24 @@ def main(argv: list[str] | None = None) -> int:
     p_qs.add_argument("--repo", default=None)
     p_qs.add_argument("--limit", type=int, default=6)
 
+    p_as = sub.add_parser("audit-spec", help="Run turbo-lean anti-vacuity spec audit on a file or Lean statement")
+    p_as.add_argument("target", help="Path to .lean file or Lean proposition/theorem string")
+    p_as.add_argument("--ident", default="vbm_goal")
+    p_as.add_argument("--policy", default="default")
+
+    p_fl = sub.add_parser("falsify", help="Run turbo-lean kernel-certified counterexample search on a file or statement")
+    p_fl.add_argument("target", help="Path to .lean file or Lean proposition/theorem string")
+    p_fl.add_argument("--ident", default="vbm_goal")
+    p_fl.add_argument("--budget-ms", type=int, default=3000)
+
     args = parser.parse_args(argv)
 
     if args.cmd == "status":
         sysroot = resolve_sysroot()
         bin_dir = resolve_bin_dir()
         prof = get_serving_profile(DEFAULT_SPARK_PROFILE)
+        gate = TurboLeanGate()
+        tl_avail = gate.available()
         out = {
             "release": f"v{RELEASE_VERSION}",
             "lean_commit": LEAN_COMMIT,
@@ -57,6 +70,12 @@ def main(argv: list[str] | None = None) -> int:
             "binaries_present": {
                 name: (bin_dir / name).is_file()
                 for name in ("vbm-probe-daemon", "vbm-audit-daemon", "vbm-recheck")
+            },
+            "turbo_lean": {
+                "available": tl_avail,
+                "version": gate.version() if tl_avail else "",
+                "bwrap": gate.has_bwrap() if tl_avail else False,
+                "binary": gate.binary,
             },
             "default_spark_profile": prof.name,
             "default_spark_profile_sha256": prof.profile_sha256(),
@@ -140,6 +159,24 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
         return 0
+
+    if args.cmd == "audit-spec":
+        import os
+
+        gate = TurboLeanGate()
+        src = args.target if os.path.exists(args.target) else statement_to_theorem_snippet(args.target, ident=args.ident)
+        res = gate.audit_spec(src, policy=args.policy)
+        print(json.dumps(res.to_dict(), indent=2, ensure_ascii=False))
+        return 0 if (res.ok and not res.vacuous) else 1
+
+    if args.cmd == "falsify":
+        import os
+
+        gate = TurboLeanGate()
+        src = args.target if os.path.exists(args.target) else statement_to_theorem_snippet(args.target, ident=args.ident)
+        res = gate.falsify(src, budget_ms=args.budget_ms)
+        print(json.dumps(res.to_dict(), indent=2, ensure_ascii=False))
+        return 1 if res.falsified else 0
 
     return 2
 
