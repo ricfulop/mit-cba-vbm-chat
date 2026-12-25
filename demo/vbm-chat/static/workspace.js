@@ -754,7 +754,7 @@ export async function handlePendingJoinInvite(token) {
     if (ws.dom.joinInviteTeamName) ws.dom.joinInviteTeamName.textContent = preview.team_name;
     if (ws.dom.joinInviteDesc) {
       ws.dom.joinInviteDesc.textContent =
-        preview.team_description || "Shared projects, chat history, and cumulative Lean 4.36 VBM library.";
+        preview.team_description || "Shared projects, chat history, and cumulative Lean 4.37.1 VBM library.";
     }
     if (ws.dom.joinInviteMeta) {
       ws.dom.joinInviteMeta.textContent = `Invited by @${preview.created_by} · Role: ${preview.role} · ${preview.member_count} member${preview.member_count === 1 ? "" : "s"}`;

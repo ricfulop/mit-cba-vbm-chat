@@ -103,7 +103,7 @@ class Settings:
         lean_dir = Path(os.environ.get("VBM_CHAT_LEAN_DIR", str(DEMO_ROOT / "lean"))).expanduser().resolve()
         default_bin = lean_dir / ".lake" / "build" / "bin" / "vbm-chat-verifier"
         lean_bin = Path(os.environ.get("VBM_CHAT_LEAN_BIN", str(default_bin))).expanduser().resolve()
-        default_sysroot = Path.home() / ".elan" / "toolchains" / "leanprover--lean4---v4.36.0"
+        default_sysroot = Path.home() / ".elan" / "toolchains" / "leanprover--lean4---v4.37.1"
         lean_sysroot = Path(os.environ.get("VBM_V8_SYSROOT", str(default_sysroot))).expanduser().resolve()
         base_mods = _default_base_mods(lean_dir)
         cors_raw = os.environ.get("VBM_CHAT_CORS_ORIGINS", "*").strip()

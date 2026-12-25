@@ -1,6 +1,6 @@
-"""15 zero-key Lean 4.36 Core (`Init`) Physics demos.
+"""15 zero-key Lean 4.37.1 Core (`Init`) Physics demos.
 
-Every theorem is pure Lean 4.36 Core (`Init`) with zero external dependencies and
+Every theorem is pure Lean 4.37.1 Core (`Init`) with zero external dependencies and
 conforms strictly to the `VbmChat/Verifier.lean` firewall (no forbidden words or
 substrings even inside comments).
 """
@@ -717,7 +717,7 @@ _COND_BRAGG_INDEP = """theorem Stored.Phys_Cond_BraggOrderAdd (m1 m2 lam : Nat) 
 
 
 def build_physics_scenarios(StepSpec: Any, ScenarioSpec: Any) -> tuple[Any, ...]:
-    """Return 15 multi-step Physics sandboxes verified by pure Lean 4.36 Core (`Init`)."""
+    """Return 15 multi-step Physics sandboxes verified by pure Lean 4.37.1 Core (`Init`)."""
     return (
         ScenarioSpec(
             id="phys-lorentz-invariance",
@@ -728,7 +728,7 @@ def build_physics_scenarios(StepSpec: Any, ScenarioSpec: Any) -> tuple[Any, ...]
             description=(
                 "Proves the exact integer Minkowski identity $(At - Bx)^2 - (Ax - Bt)^2 = (A^2 - B^2)(t^2 - x^2)$, "
                 "derives light-cone and timelike causal-order preservation under $A^2 - B^2 = S^2$, and rejects "
-                "a superluminal boost attempt inside the Lean 4.36 kernel."
+                "a superluminal boost attempt inside the Lean 4.37.1 kernel."
             ),
             gigalean_query="Minkowski Lorentz spacetime interval invariance",
             baseline_title="Paper Reference · Special Relativity",
@@ -1177,7 +1177,7 @@ def build_physics_scenarios(StepSpec: Any, ScenarioSpec: Any) -> tuple[Any, ...]
                 "### Exact Symmetry Audits\n\n"
                 "Neutron decay ($n \\to p + e^- + \\bar{\\nu}_e$) conserves $(Q, B, L) = (0, 1, 0)$ exactly. "
                 "By contrast, $p \\to e^+ + \\pi^0$ violates both $B$ ($1 \\ne 0$) and $L$ ($0 \\ne -1$), so "
-                "the Lean 4.36 kernel rejects it immediately."
+                "the Lean 4.37.1 kernel rejects it immediately."
             ),
             default_withdraw_const="Stored.Phys_Particle_BetaDecay",
             race_prompt=(

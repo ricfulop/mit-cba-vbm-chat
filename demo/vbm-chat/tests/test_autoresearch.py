@@ -314,7 +314,7 @@ def test_live_mode_refresh_outside_review_and_effective_work(tmp_path: Path):
         assert "solved" in ev_actions
 
         # Verify refresh cleared scratchpad before next attempt prompt
-        attempt_prompts = [u for s, u in llm.prompts if "Lean 4.36 prover" in s]
+        attempt_prompts = [u for s, u in llm.prompts if "Lean 4.37.1 prover" in s]
         assert len(attempt_prompts) >= 4
         assert "RECENT WORKING NOTES:\n  (fresh context)" in attempt_prompts[3]
 

@@ -1,11 +1,11 @@
-"""18 zero-key Lean 4.36 Core (`Init`) Applied Vertical demos — Part B.
+"""18 zero-key Lean 4.37.1 Core (`Init`) Applied Vertical demos — Part B.
 
 Verticals included (6 demos each):
 4. Energy, Grid & Batteries (`energy`)
 5. Agentic AI Safety (`ai-safety`)
 6. ZK, Insurance & Telecom (`zk-finance-rf`)
 
-Every theorem is pure Lean 4.36 Core (`Init`) with zero external dependencies and
+Every theorem is pure Lean 4.37.1 Core (`Init`) with zero external dependencies and
 conforms strictly to the `VbmChat/Verifier.lean` firewall.
 """
 

@@ -24,6 +24,7 @@ from .gigalean import GigaLeanBridge
 from .job_store import JobStore
 from .models import BlockNode, DagSnapshot, LeverAction, PromotionRecord
 from .store_manager import SessionStoreManager
+from .turbo_lean import promotion_spec_check
 
 if TYPE_CHECKING:
     from .autoresearch import _RunState
@@ -143,6 +144,11 @@ def evaluate_promotion_candidates(
             continue
         if not set(node.axioms).issubset(ALLOWED_PROMOTION_AXIOMS):
             continue
+        # 1b. Anti-narrowing / anti-vacuity gate (turbo-lean audit-spec, ~12 ms when installed)
+        if node.decl_kind == "theorem":
+            spec_ok, _spec_reason = promotion_spec_check(node.lean_code)
+            if not spec_ok:
+                continue
 
         # 2. Deduplication gate
         stmt_sha = _statement_sha256(node)

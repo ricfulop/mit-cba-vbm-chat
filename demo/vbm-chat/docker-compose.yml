@@ -5,7 +5,7 @@
 #
 # Memory recommendation:
 #   16g RAM is recommended when WITH_MATHLIB=1 so the persistent dual-environment
-#   Lean 4.36 + Mathlib 4 verifier daemon stays warm without paging.
+#   Lean 4.37.1 + Mathlib 4 verifier daemon stays warm without paging.
 
 services:
   vbm-chat:

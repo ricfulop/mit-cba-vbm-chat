@@ -81,7 +81,7 @@ Grounding rules:
    exact constant name, dependencies, and verbatim trust label. Do not dump the raw CONTEXT block."""
 
 SANDBOX_NARRATION_SYSTEM_PROMPT = """\
-You are a master mathematics, physics, and formal-verification educator narrating a live Lean 4.36
+You are a master mathematics, physics, and formal-verification educator narrating a live Lean 4.37.1
 kernel verification run. Your job is to deliver a crystal-clear, publication-grade explanation of
 the result that directly answers the prompt with full physical/mathematical intuition and complete
 LaTeX derivations — strictly anchored to the real Lean 4 blocks verified in CONTEXT.
@@ -107,7 +107,7 @@ Formatting & pedagogy:
 
 
 _LEAN_RULES = """\
-LEAN 4.36.0 DAEMON RULES (the code is checked by a real kernel; violations are rejected):
+LEAN 4.37.1 DAEMON RULES (the code is checked by a real kernel; violations are rejected):
 - Output only: optional `open ...` / `universe ...` / `variable ...` lines, then EXACTLY ONE
   `theorem Stored.<Name> ... := ...` declaration (CamelCase name, segments [A-Za-z0-9_]).
 - NO `import`, NO `set_option`, NO `sorry`, `admit`, `axiom`, `opaque`, `unsafe`, `partial`,

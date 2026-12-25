@@ -1,5 +1,6 @@
 name = "vbm-v8"
 version = "0.1.0"
+defaultTargets = ["VbmV8"]
 
 [[lean_lib]]
 name = "VbmV8"

@@ -1,6 +1,6 @@
-"""Extra zero-key Lean 4.36 Core sandboxes: Pre-Verified Code & LLM Blind Spots.
+"""Extra zero-key Lean 4.37.1 Core sandboxes: Pre-Verified Code & LLM Blind Spots.
 
-Every theorem string is pure Lean 4.36 Core (`Init`) and conforms strictly to the
+Every theorem string is pure Lean 4.37.1 Core (`Init`) and conforms strictly to the
 `VbmChat/Verifier.lean` firewall (no forbidden keywords or substrings even in comments).
 """
 
@@ -302,7 +302,7 @@ def build_extra_scenarios(StepSpec: Any, ScenarioSpec: Any) -> tuple[Any, ...]:
             subtitle="Pre-verified checked debit, fee split & multi-hop conservation — blocks Nat underflow bug",
             description=(
                 "Composes pre-verified checked-debit and fee-split routines into a multi-hop atomic batch "
-                "settlement invariant while the Lean 4.36 kernel rejects unguarded `Nat` subtraction. "
+                "settlement invariant while the Lean 4.37.1 kernel rejects unguarded `Nat` subtraction. "
                 "Use **What-If Edit** on `Escrow_FeeSplitConserves` to watch `AtomicTransfer` and `BatchConserves` break."
             ),
             gigalean_query="checked subtraction conservation balance",

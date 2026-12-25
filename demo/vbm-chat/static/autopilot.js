@@ -330,7 +330,7 @@ function selectChallenge(challengeId) {
     ap.dom.apProblemInput.value = sel?.problem || "";
     ap.dom.apProblemInput.placeholder =
       challengeId === "custom"
-        ? "Describe a mathematical theorem, inequality, or physics conjecture to decompose and verify in Lean 4.36…"
+        ? "Describe a mathematical theorem, inequality, or physics conjecture to decompose and verify in Lean 4.37.1…"
         : "Optional override of the challenge description…";
   }
   if (challengeId === "custom" && ap.mode === "kernel_demo") {
@@ -357,7 +357,7 @@ function syncModeUI() {
     const mathlibLoaded = Boolean(ap.state?.health?.lean?.mathlib_loaded);
     const verifyLabel = mathlibLoaded
       ? "Full Lean 4 + Mathlib 4 kernel check & .olean admission (T0)"
-      : "Full Lean 4.36 kernel check & .olean admission (T0)";
+      : "Full Lean 4.37.1 kernel check & .olean admission (T0)";
     if (ap.verificationMode === "fast") {
       ap.dom.apModeHint.textContent = `Fast: GigaLean ${declLabel} & VBM cache, no fresh kernel wait (T3/T5)`;
     } else if (ap.mode === "kernel_demo") {
@@ -1447,7 +1447,7 @@ export function initAutopilot({ dom, state, callbacks }) {
         entry.trust_level = res.claim.trust_level;
         entry.kernel_ms = res.claim.kernel_ms ?? res.claim.elapsed_ms ?? entry.kernel_ms;
         entry.const_name = res.claim.const_name || entry.const_name;
-        entry.detail = `Upgraded to ${res.claim.trust_level} via Lean 4.36 kernel`;
+        entry.detail = `Upgraded to ${res.claim.trust_level} via Lean 4.37.1 kernel`;
         if (res.dag) {
           team.verified_count = res.dag.active_count;
           team.withdrawn_count = res.dag.withdrawn_count;

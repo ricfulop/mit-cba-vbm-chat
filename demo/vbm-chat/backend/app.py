@@ -61,6 +61,8 @@ from .models import (
     ShareCreateResponse,
     ShareSnapshotResponse,
     StarterPrompt,
+    TurboLeanAuditRequest,
+    TurboLeanAuditResponse,
     VerifyClaimRequest,
     VerifyClaimResponse,
     WhatIfRequest,
@@ -94,6 +96,7 @@ from .job_store import JobStore
 from .orchestrator import ChatOrchestrator, LeanState, VerifierProtocol, v10_telemetry
 from .workspace_store import WorkspaceStore
 from .t4_screener import screen_conjecture_t4
+from .turbo_lean import run_turbo_lean_audit, turbo_lean_health_fields
 from .paper_sandbox import list_scenarios, probe_retired_block, run_what_if_surgery, stream_sandbox_turn
 from .prompts import STARTER_PROMPTS
 from .store_manager import SessionStoreManager
@@ -406,6 +409,7 @@ def create_app(
             use_global_cache=settings.use_global_cache,
             vbm_version=RELEASE_VERSION,
             v10_telemetry=v10_telemetry.snapshot(),
+            **turbo_lean_health_fields(),
         )
 
     @app.get("/api/stats", response_model=GigaLeanStats)
@@ -1929,6 +1933,17 @@ def create_app(
     async def t4_screen(req: T4ScreenRequest, request: Request) -> T4ScreenResult:
         _rate_limit(request)
         return await asyncio.to_thread(screen_conjecture_t4, req)
+
+    @app.post("/api/turbo-lean/audit", response_model=TurboLeanAuditResponse)
+    async def turbo_lean_audit(req: TurboLeanAuditRequest, request: Request) -> TurboLeanAuditResponse:
+        _rate_limit(request)
+        result = await run_turbo_lean_audit(
+            req.lean_code,
+            run_falsify=req.run_falsify,
+            run_quarantine=req.run_quarantine,
+            falsify_budget_ms=req.falsify_budget_ms,
+        )
+        return TurboLeanAuditResponse(**result)
 
     @app.post("/api/sessions/{session_id}/publish-gigalean", response_model=GigaLeanPublishResponse)
     async def publish_gigalean(

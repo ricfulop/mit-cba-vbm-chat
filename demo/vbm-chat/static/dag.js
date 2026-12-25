@@ -543,7 +543,7 @@ export function renderDagInspector(inspectorEl, dag, selectedNodeId, onWithdraw,
   const whatIfHtml =
     active && onWhatIf
       ? `<div class="whatif-editor hidden" id="whatif-editor">
-           <label class="field-label" for="whatif-code">Edit premise &amp; re-verify downstream cone live in Lean 4.36</label>
+           <label class="field-label" for="whatif-code">Edit premise &amp; re-verify downstream cone live in Lean 4.37.1</label>
            <textarea id="whatif-code" class="text-input mono code-textarea" rows="5"></textarea>
            <div class="form-actions">
              <button type="button" class="primary-btn btn-sm" id="whatif-run-btn">Run What-If Surgery (Lean 4)</button>

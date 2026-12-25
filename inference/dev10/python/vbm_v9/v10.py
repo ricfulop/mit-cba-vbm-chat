@@ -21,7 +21,7 @@ from typing import Any
 
 from .protocol import ProbeItem, StoredRef
 
-# P2: Pure propositional/equality plumbing constants emitted by Lean 4.36 `simp only [...]`.
+# P2: Pure propositional/equality plumbing constants emitted by Lean 4.37.1 `simp only [...]`.
 # Zero mathematical domain content; unlocks safe `simp only [<allowed_public + Stored.*>]`
 # while preserving strict exposed-set and `held` isolation.
 SAFE_SIMP_PLUMBING: tuple[str, ...] = (
@@ -155,7 +155,7 @@ DEFAULT_STRATEGIES_8: tuple[StrategySpec, ...] = (
         name="D_minimal_direct",
         temperature=0.35,
         instruction=(
-            "STRATEGY D (MINIMAL DIRECT COMBINATOR): Write the shortest, cleanest Lean 4.36 "
+            "STRATEGY D (MINIMAL DIRECT COMBINATOR): Write the shortest, cleanest Lean 4.37.1 "
             "tactic proof using `intro`, `induction`, `dsimp`, `rw [...]`, `exact`, and `rfl`."
         ),
     ),

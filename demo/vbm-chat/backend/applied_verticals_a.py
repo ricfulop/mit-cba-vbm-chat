@@ -1,11 +1,11 @@
-"""18 zero-key Lean 4.36 Core (`Init`) Applied Vertical demos — Part A.
+"""18 zero-key Lean 4.37.1 Core (`Init`) Applied Vertical demos — Part A.
 
 Verticals included (6 demos each):
 1. Hardware, Chips & Digital Fabrication (`hardware`)
 2. Aerospace, Robotics & Drones (`aerospace`)
 3. Biomedical & Clinical Safety (`biomed`)
 
-Every theorem is pure Lean 4.36 Core (`Init`) with zero external dependencies and
+Every theorem is pure Lean 4.37.1 Core (`Init`) with zero external dependencies and
 conforms strictly to the `VbmChat/Verifier.lean` firewall.
 """
 

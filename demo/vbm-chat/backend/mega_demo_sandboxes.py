@@ -1,4 +1,4 @@
-"""Two flagship 55–65 block multi-layer, multi-model VBM Mega-Demos in pure Lean 4.36 Core (`Init`).
+"""Two flagship 55–65 block multi-layer, multi-model VBM Mega-Demos in pure Lean 4.37.1 Core (`Init`).
 
 1. `mega-lunar-lander-stack` (56 steps, 6 layers):
    Autonomous Lunar Lander & Orbital Rendezvous Stack — Foundational Math, Orbital &
@@ -19,7 +19,7 @@
    cascades through the exact ~12 additive-energy blocks while preserving ~47 blocks
    across Number Theory, Graph Theory, Lattice Geometry, and Diophantine branches.
 
-Every theorem uses pure Lean 4.36 Core (`Init`) with zero external dependencies and
+Every theorem uses pure Lean 4.37.1 Core (`Init`) with zero external dependencies and
 conforms strictly to the `VbmChat/Verifier.lean` soundness firewall.
 """
 

@@ -186,7 +186,7 @@ class BuildIdentity:
     """Pinned Lean toolchain, base manifest, imported builds, and axiom policy."""
 
     lean_commit: str = LEAN_COMMIT
-    toolchain: str = "leanprover/lean4:v4.36.0"
+    toolchain: str = "leanprover/lean4:v4.37.1"
     base_manifest_sha256: str = "0" * 64
     imported_builds: tuple[tuple[str, str], ...] = ()
     allowed_axioms: frozenset[str] = ALLOWED_AXIOMS

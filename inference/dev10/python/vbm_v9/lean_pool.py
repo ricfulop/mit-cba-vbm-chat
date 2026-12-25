@@ -1,4 +1,4 @@
-"""Two-process persistent Lean 4.36.0 supervisor pool and local trial path for VBM v9.
+"""Two-process persistent Lean 4.37.1 supervisor pool and local trial path for VBM v9.
 
 Enforces the Process Separation Invariant:
 - vbm-probe-daemon (OS process 1): untrusted read-only tactic elaboration & probing.
@@ -147,7 +147,7 @@ def _build_lean_env(
 
 
 class LeanDaemonProcess:
-    """Lifecycle manager for one persistent native Lean 4.36.0 daemon process."""
+    """Lifecycle manager for one persistent native Lean 4.37.1 daemon process."""
 
     def __init__(
         self,

@@ -11,10 +11,10 @@ Standalone application under `demo/vbm-chat/`. Reuses `inference/dev8/python/vbm
 - `VerifyMode`: `"fast"` | `"scan"` | `"verify"`
   - `"fast"`: Check session + global VBM `T0` cache, query live GigaLean (149.95M+ declarations across 2,321 repositories, `exclude_flagged=true`, optional `verified_only`), answer with GigaLean citations (`T5_GIGALEAN`) and any instant `T0_CACHED` hits. Zero fresh Lean kernel runs unless user clicks "Verify in Lean 4" on a claim.
   - `"scan"`: Everything in `"fast"`, plus formalize key claims into Lean 4 and run GigaLean `POST /api/v1/audit-lean` static scanner (checks `sorry`, axioms, imports, SHA-256). Badged `T3_STATIC` (never `T0`).
-  - `"verify"`: Everything in `"fast"`, plus formalize key claims and verify in the persistent warm Lean 4.36.0 `vbm-chat-verifier` daemon (`trustLevel := 0`, up to `MAX_REPAIR_ROUNDS` = 2 kernel-error repairs). Emits `Stored.B_<id>.olean` and admits to `IncrementalVbmStore` with HMAC-SHA256 receipt (`T0_KERNEL`), or returns instant `T0_CACHED` on normalized statement/code cache hit.
+  - `"verify"`: Everything in `"fast"`, plus formalize key claims and verify in the persistent warm Lean 4.37.1 `vbm-chat-verifier` daemon (`trustLevel := 0`, up to `MAX_REPAIR_ROUNDS` = 2 kernel-error repairs). Emits `Stored.B_<id>.olean` and admits to `IncrementalVbmStore` with HMAC-SHA256 receipt (`T0_KERNEL`), or returns instant `T0_CACHED` on normalized statement/code cache hit.
 - `TrustLevel`: `"T0_KERNEL"` | `"T0_CACHED"` | `"T3_STATIC"` | `"T5_GIGALEAN"` | `"UNVERIFIED"` | `"WITHDRAWN"`
 
-## 2. Lean 4.36.0 Daemon RPC (`vbm-chat-verifier`)
+## 2. Lean 4.37.1 Daemon RPC (`vbm-chat-verifier`)
 
 CLI invocation (managed by `vbm_v8.lean_pool.LeanDaemonProcess` with 4-byte big-endian length-framed JSON):
 
@@ -22,7 +22,7 @@ CLI invocation (managed by `vbm_v8.lean_pool.LeanDaemonProcess` with 4-byte big-
 vbm-chat-verifier <baseModsCsv> <expectedCommit> <manifestSha> <binarySha>
 ```
 
-- `<baseModsCsv>`: comma-separated module names to import at `trustLevel := 0` (e.g. `Init` for fast local dev, `Mathlib` on server with Mathlib 4.36.0 baked in).
+- `<baseModsCsv>`: comma-separated module names to import at `trustLevel := 0` (e.g. `Init` for fast local dev, `Mathlib` on server with Mathlib 4.37.1 baked in).
 - Every reply includes the standard `VbmV8.mkBaseReply` envelope: `nonce`, `lean_commit`, `binary_sha256`, `base_manifest_sha256`, `ok`, `elapsed_ns`, and optional `error`.
 - Operations:
   - `HEALTH_CHECK`: returns `cached_oleans`, `base_const_count`, `elab_const_count`, `base_mods` (array of strings), `mathlib_loaded` (bool).
@@ -61,7 +61,7 @@ All routes under `/api/*`. Static UI served at `/`.
 - `GET /api/paper-results` -> JSON object
   - Verified offline datasets extracted from `vbm-science-review-v1.0.0.zip` by `scripts/extract_paper_data.py` (`meta`, `fig2_scaling`, `fig3_speed`, `fig4_transfer`, `fig5_withdrawal`).
 - `GET /api/sandbox/scenarios` -> `list[SandboxScenario]`
-  - Returns the zero-key real-Lean 4.36.0 `Init`-only paper scenarios (`henon-chain`, `withdrawal-diamond`, `withdrawal-contract`).
+  - Returns the zero-key real-Lean 4.37.1 `Init`-only paper scenarios (`henon-chain`, `withdrawal-diamond`, `withdrawal-contract`).
 - `POST /api/sandbox/run` -> `text/event-stream` (SSE)
   - Body: `SandboxRunRequest` (`session_id`, `scenario_id`, `recipient_model`, `use_global_cache`). Runs every theorem through the real `vbm-chat-verifier` daemon and session `IncrementalVbmStore` (no LLM key required; emits the same SSE frame vocabulary as `/api/chat/stream`).
 - `GET /api/starters` -> `list[StarterPrompt]`
@@ -90,7 +90,7 @@ All routes under `/api/*`. Static UI served at `/`.
 - `POST /api/sessions/{session_id}/withdraw` -> `WithdrawResponse`
   - Body: `WithdrawRequest` (`const_name` or `block_id`). Calls `IncrementalVbmStore.withdraw()` and returns `{ root_const_name, retired_block_ids, retired_const_names, surviving_active_count, elapsed_ms, dag: DagSnapshot }`.
 - `POST /api/sessions/{session_id}/probe-retired` -> `ProbeRetiredResponse`
-  - Body: `ProbeRetiredRequest` (`session_id`, `const_name`). Attempts a non-emitting Lean 4.36.0 verification citing `const_name` with the session's retired set enforced and returns `{ const_name, blocked, stage, diagnostic, elapsed_ms }`.
+  - Body: `ProbeRetiredRequest` (`session_id`, `const_name`). Attempts a non-emitting Lean 4.37.1 verification citing `const_name` with the session's retired set enforced and returns `{ const_name, blocked, stage, diagnostic, elapsed_ms }`.
 - `DELETE /api/sessions/{session_id}` -> `{ ok: true }`
   - Closes and removes an isolated ephemeral session directory.
 

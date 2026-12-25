@@ -162,7 +162,7 @@
   <!-- ==================== BAND 3: T0 KERNEL BOUNDARY ==================== -->
   <rect x="36" y="404" width="1368" height="106" rx="10" fill="#ECFDF5" stroke="#009E73" stroke-width="1.4"/>
   <text x="52" y="423" class="font-sans band-title" fill="#047857">3. T0 Formal Kernel Boundary</text>
-  <text x="1388" y="423" text-anchor="end" class="font-sans band-sub">Lean 4.36.0 Persistent Daemons (inference/v10/lean_v8/VbmV8/)</text>
+  <text x="1388" y="423" text-anchor="end" class="font-sans band-sub">Lean 4.37.1 Persistent Daemons (inference/v10/lean_v8/VbmV8/)</text>
 
   <!-- 3A: ProbeDaemon -->
   <rect x="220" y="434" width="320" height="64" rx="8" fill="#FFFFFF" stroke="#009E73" stroke-width="1.5" filter="url(#shadow)"/>
@@ -174,7 +174,7 @@
   <rect x="768" y="434" width="284" height="64" rx="8" fill="#FFFFFF" stroke="#009E73" stroke-width="1.5" filter="url(#shadow)"/>
   <text x="782" y="453" class="font-sans box-title">AuditDaemon &amp; Lean Parser</text>
   <text x="782" y="469" class="font-mono box-code">AuditDaemon · Verifier.lean · Goal extract</text>
-  <text x="782" y="487" class="font-sans metric" fill="#047857">Lean 4.36 lexer/parser + word firewall</text>
+  <text x="782" y="487" class="font-sans metric" fill="#047857">Lean 4.37.1 lexer/parser + word firewall</text>
 
   <!-- 3C: Soundness Guards -->
   <rect x="1084" y="434" width="304" height="64" rx="8" fill="#DCFCE7" stroke="#009E73" stroke-width="1.8" filter="url(#shadow)"/>

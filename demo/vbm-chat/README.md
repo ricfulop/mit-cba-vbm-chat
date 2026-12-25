@@ -1,13 +1,13 @@
 # VBM v8 × GigaLean — Split-Screen Math, Physics & Verified-Code Workbench
 
-> **Live Demo:** [https://gigalean-vbm.fly.dev/](https://gigalean-vbm.fly.dev/) — running on Fly.io (`performance-8x`, 8 vCPU / 32 GB RAM) with 2 warm Lean 4.36.0 + Mathlib 4.36.0 kernel workers backed by a persistent 35 GB NVMe `/data` volume.
+> **Live Demo:** [https://gigalean-vbm.fly.dev/](https://gigalean-vbm.fly.dev/) — running on Fly.io (`performance-8x`, 8 vCPU / 32 GB RAM) with 2 warm Lean 4.37.1 + Mathlib 4.37.1 kernel workers backed by a persistent 35 GB NVMe `/data` volume.
 
-Standalone web workbench and companion demo for *Verified Block Models for Cumulative Machine Intelligence* (Fulop & Gershenfeld, MIT Center for Bits and Atoms), comparing a **Standard Stateless LLM** (left pane) side-by-side against **VBM v8 + GigaLean** (right pane) using **Neon** (`gemini-4-neon-medium`), **Claude Fable 5.2** (`claude-fable-5-2`), and **Astra 6.3** (`gpt-6.3-astra`) with persistent Lean 4.36.0 (+ optional Mathlib 4) kernel verification and live [GigaLean](https://gigalean.org/) retrieval.
+Standalone web workbench and companion demo for *Verified Block Models for Cumulative Machine Intelligence* (Fulop & Gershenfeld, MIT Center for Bits and Atoms), comparing a **Standard Stateless LLM** (left pane) side-by-side against **VBM v8 + GigaLean** (right pane) using **Neon** (`gemini-4-neon-medium`), **Claude Fable 5.2** (`claude-fable-5-2`), and **Astra 6.3** (`gpt-6.3-astra`) with persistent Lean 4.37.1 (+ optional Mathlib 4) kernel verification and live [GigaLean](https://gigalean.org/) retrieval.
 
 ## Features
 
 - **Live dynamic GigaLean corpus stats & search**: Fetches live totals from `api.gigalean.org` (currently **154,763,274 Lean declarations across 2,322 repositories**, 6,935,666 formal files, and 28,569 formalized papers across 27 domains) with repository trust tiers (`verified_core`, `curated`, `community`), static `sorry_free` scan metadata, and read-only declaration/paper exploration.
-- **37 zero-key interactive Lean 4.36.0 sandboxes (6 categories)**: Every scenario runs directly through the live Lean 4.36.0 kernel daemon (`trustLevel := 0`, `.olean` emission, HMAC-SHA256 receipts) with zero API keys required, and supports **Live LLM Race** mode (pit the live stateless LLM on the left against the Lean-verified VBM pipeline on the right) and **What-If Surgery** (live assumption mutation and cascade recheck):
+- **37 zero-key interactive Lean 4.37.1 sandboxes (6 categories)**: Every scenario runs directly through the live Lean 4.37.1 kernel daemon (`trustLevel := 0`, `.olean` emission, HMAC-SHA256 receipts) with zero API keys required, and supports **Live LLM Race** mode (pit the live stateless LLM on the left against the Lean-verified VBM pipeline on the right) and **What-If Surgery** (live assumption mutation and cascade recheck):
   - **Physics (15)**: `phys-lorentz-invariance` (Minkowski Interval & Light-Cone Invariance), `phys-carnot-thermo` (Carnot Efficiency Ceiling & Perpetual Motion Ban), `phys-landauer-cba` (Landauer Limit & Reversible Computing), `phys-noether-symplectic` (Symplectic Velocity Verlet & Angular Momentum), `phys-quantum-uncertainty` (Cauchy–Schwarz & Heisenberg Uncertainty Floor), `phys-bell-chsh` (Bell–CHSH Local Hidden-Variable Ceiling), `phys-lawson-fusion` (Lawson Triple-Product Ignition Margin), `phys-schwarzschild-gr` (Schwarzschild Horizon & Exact Photon Sphere), `phys-maxwell-poynting` (Poynting Flux Orthogonality & Max Power Transfer), `phys-orbital-kepler` (Virial Theorem, Escape Speed & Hohmann Transfer), `phys-fluids-bernoulli` (Bernoulli Venturi Drop & CFL Stability), `phys-optics-snell` (Snell's Law, TIR & Rayleigh Diffraction), `phys-statmech-boltzmann` (AM–GM Max Entropy & Detailed Balance), `phys-particle-conservation` (Standard Model Charge, Baryon & Lepton Laws), `phys-condensed-supercond` (Cooper Pairs, Flux Quantization & Josephson).
   - **Pre-Verified Code (4)**: `verified-escrow` (Verified Escrow & Atomic Settlement), `verified-rbac-policy` (Verified Access-Control Policy Compiler), `verified-packet-parser` (Zero-OOB Binary Frame & Ring-Buffer Code), `verified-compiler-opt` (Verified Compiler Peephole & Folding Pass).
   - **LLM Blind Spots (7)**: `plausible-lie` (The Plausible Lie — Missing Hypotheses), `poisoned-firewall` (Poisoned-Lemma Firewall Attack), `exhaust-case-audit` (Exhaustive Edge-Case & Boundary Hunter), `cryptographic-mod-arith` (Exact Modular & Cryptographic Range Math), `scheduling-deadlock-free` (Lock-Order Deadlock Freedom & WCET Slack), `state-machine-liveness` (Autonomous Controller Safety ∀ n Steps), `sorting-list-invariants` (Verified Functional Data Structures).
@@ -20,7 +20,7 @@ Standalone web workbench and companion demo for *Verified Block Models for Cumul
 - **Three chat verification tiers (speed vs. rigor)**:
   - **Fast**: Instant VBM `T0` cache lookup + live GigaLean 154.8M+ corpus retrieval (`exclude_flagged=true`), zero fresh Lean kernel wait.
   - **Scan**: Everything in Fast, plus Lean 4 formalization of key claims checked by GigaLean's static `sorry`/axiom scanner (`POST /api/v1/audit-lean`).
-  - **Verify**: Full Lean 4.36.0 (+ optional Mathlib 4) kernel check at `trustLevel := 0` in the warm multi-worker `vbm-chat-verifier` pool, emitting `Stored.B_<id>.olean` with an HMAC-SHA256 admission receipt.
+  - **Verify**: Full Lean 4.37.1 (+ optional Mathlib 4) kernel check at `trustLevel := 0` in the warm multi-worker `vbm-chat-verifier` pool, emitting `Stored.B_<id>.olean` with an HMAC-SHA256 admission receipt.
 - **One-click upgrade, cascade withdrawal, What-If surgery & retired-block probe**: Upgrade any `T5_GIGALEAN`, `T3_STATIC`, or `UNVERIFIED` claim to `T0` kernel verification on demand, withdraw an admitted block to cascade dependents in milliseconds, mutate assumptions live via What-If Surgery, and probe the Lean kernel to verify rejection of retired blocks.
 - **Projects & Persistent Chat History**: Collapsible left sidebar backed by WAL SQLite (`workspace.db`; `/api/projects`, `/api/chats`) with search, pinning, renaming, moving chats across projects, and date-grouped history. Works anonymously via a persistent browser ID (`X-Vbm-Client-Id`) or synced to your GigaLean `@handle` (with one-click **Import local items** via `/api/workspace/claim-guest`). Projects enable **Shared VBM `.olean` Proof Libraries** by default so verified theorems accumulate across every chat in a project and are protected from TTL session purging.
 - **Real-Time Team Collaboration (Multiplayer Rooms, Cursors & OT Co-Editing)**:
@@ -38,7 +38,7 @@ Standalone web workbench and companion demo for *Verified Block Models for Cumul
 
 ### Self-Driving VBM Autoresearch Studio
 
-Autonomous multi-team Lean 4.36.0 proving studio combining isolated `.olean` DAG stores and live GigaLean retrieval with Depth/Reach/Width scaling controls (`henon-radius`, `lyapunov-horizon`, `nicomachus-tower`, and `custom` problems), rotating heterogeneous models for cross-model `.olean` relay, stall diagnosis, and topological Lean bundle export.
+Autonomous multi-team Lean 4.37.1 proving studio combining isolated `.olean` DAG stores and live GigaLean retrieval with Depth/Reach/Width scaling controls (`henon-radius`, `lyapunov-horizon`, `nicomachus-tower`, and `custom` problems), rotating heterogeneous models for cross-model `.olean` relay, stall diagnosis, and topological Lean bundle export.
 
 - **Fast vs. Verify modes**: Switch between **Fast** (GigaLean live corpus & VBM cache, no fresh kernel wait) and **Verify** (full Lean 4 + Mathlib 4 kernel check & `.olean` admission at `T0`).
 - **Durable Multi-Day / Multi-Week Background Jobs**: Launch detached jobs (`1h`, `6h`, `24h`, `7d`, `30d`) persisted in a WAL-mode SQLite ledger (`autoresearch_jobs.db`, never storing API keys or GigaLean write tokens). Reconnect from any browser tab with monotonic `after_seq` SSE replay, and control runs live via `POST/GET /api/autopilot/jobs`, `GET /api/autopilot/jobs/{run_id}/events?after_seq=0`, and `/pause`, `/resume`, `/steer`, and `/stop` endpoints.
@@ -49,7 +49,7 @@ Autonomous multi-team Lean 4.36.0 proving studio combining isolated `.olean` DAG
 
 | Badge | Code | Meaning |
 | --- | --- | --- |
-| **T0 Kernel Verified** | `T0_KERNEL` | Checked by this server's Lean 4.36.0 kernel (`trustLevel := 0`), emitted to `Stored.B_<id>.olean`, admitted with HMAC-SHA256 receipt. |
+| **T0 Kernel Verified** | `T0_KERNEL` | Checked by this server's Lean 4.37.1 kernel (`trustLevel := 0`), emitted to `Stored.B_<id>.olean`, admitted with HMAC-SHA256 receipt. |
 | **T0 Cached** | `T0_CACHED` | Exact match hit in session or shared zero-dep global `T0` store; `.olean` bytes are SHA-256 verified before reuse. |
 | **T3 Static Scan** | `T3_STATIC` | Formalized Lean 4 source checked by GigaLean's fast static scanner (`/api/v1/audit-lean`) for `sorry`, axioms, and imports — **not** kernel-elaborated. |
 | **T4 Numerically Screened** | `T4_NUMERIC` | Candidate conjecture/functional passed all valid numerical and boundary probes in the sandboxed Python T4 screener (not yet `T0` kernel-verified). |
@@ -58,11 +58,11 @@ Autonomous multi-team Lean 4.36.0 proving studio combining isolated `.olean` DAG
 | **Unverified** | `UNVERIFIED` | Natural-language or failed formalization not yet accepted by the Lean kernel. |
 | **Withdrawn** | `WITHDRAWN` | Explicitly retracted (or transitively invalidated via DAG cascade) from the active session scope. |
 
-> **GigaLean pre-scan vs. kernel verification**: GigaLean dynamically indexes 154.76M+ Lean declarations across 2,322 repositories with trust tiers (`verified_core`, `curated`, `community`) and static `sorry_free` metadata, plus a fast stateless `/api/v1/audit-lean` scanner. Those checks make **Fast** and **Scan** modes nearly instantaneous, while **Verify** (or the per-claim **Verify in Lean 4 (T0)** button) runs the actual Lean 4.36.0 kernel when you want cryptographic `T0` certainty.
+> **GigaLean pre-scan vs. kernel verification**: GigaLean dynamically indexes 154.76M+ Lean declarations across 2,322 repositories with trust tiers (`verified_core`, `curated`, `community`) and static `sorry_free` metadata, plus a fast stateless `/api/v1/audit-lean` scanner. Those checks make **Fast** and **Scan** modes nearly instantaneous, while **Verify** (or the per-claim **Verify in Lean 4 (T0)** button) runs the actual Lean 4.37.1 kernel when you want cryptographic `T0` certainty.
 
 ## Local Quickstart
 
-Prerequisites: Python 3.12+, `elan` with `leanprover/lean4:v4.36.0`.
+Prerequisites: Python 3.12+, `elan` with `leanprover/lean4:v4.37.1`.
 
 ```bash
 cd demo/vbm-chat
@@ -78,7 +78,7 @@ pip install -r requirements.txt
 uvicorn backend.app:app --host 127.0.0.1 --port 8080
 ```
 
-### Option B: Full local / server build with Mathlib 4.36.0 baked in
+### Option B: Full local / server build with Mathlib 4.37.1 baked in
 
 ```bash
 ./scripts/build_lean.sh --mathlib
@@ -93,7 +93,7 @@ Open `http://127.0.0.1:8080`.
 - **Per-tab BYOK**: Open the **Settings** modal in the top right to provide temporary API keys. They live exclusively in browser `sessionStorage`, are cleared when the tab closes, and are forwarded per-request via `X-Gemini-Api-Key` / `X-Anthropic-Api-Key` / `X-OpenAI-Api-Key` headers without being logged or persisted on disk.
 - **Optional GigaLean write key**: Set `VBM_GIGALEAN_KEY` on the server (or pass `X-GigaLean-Key` per request) to enable Layer 3 VBM block registration (`POST /api/v1/vbm/blocks`) during promotion; public intake submission (`POST /api/v1/submissions`) and local global-cache promotion work without it.
 - **Local CLI fallback (dev only)**: Set `VBM_CHAT_ALLOW_LOCAL_CLI=1` to enable local `agy` (Neon), `claude` (Fable 5.2), and `codex` (Astra) CLI fallbacks when API keys are unset.
-- **Multi-worker Lean pool**: Set `VBM_CHAT_LEAN_WORKERS=4` (default `1` locally) to run concurrent Lean 4.36.0 verifier daemons behind FastAPI with selective gzip and response caching.
+- **Multi-worker Lean pool**: Set `VBM_CHAT_LEAN_WORKERS=4` (default `1` locally) to run concurrent Lean 4.37.1 verifier daemons behind FastAPI with selective gzip and response caching.
 
 ## Regenerating Paper Results
 
@@ -114,10 +114,10 @@ python3 demo/vbm-chat/scripts/extract_paper_data.py /path/to/vbm-review-archive.
 ```bash
 cd demo/vbm-chat
 cp .env.example .env
-# Full server image with Mathlib 4.36.0 baked in
+# Full server image with Mathlib 4.37.1 baked in
 docker compose up --build
 
-# Or lightweight Lean 4.36 Core (`Init`) image:
+# Or lightweight Lean 4.37.1 Core (`Init`) image:
 WITH_MATHLIB=0 docker compose up --build
 ```
 
@@ -133,14 +133,14 @@ docker run --rm -p 8080:8080 --env-file demo/vbm-chat/.env -v vbm_chat_data:/dat
 
 Two production profiles are included (run from the **repository root**):
 
-- **Root [`fly.toml`](../../fly.toml)** (live app `gigalean-vbm` at `https://gigalean-vbm.fly.dev/`, `performance-8x` / 8 vCPU / `32768mb` RAM, 35 GB NVMe `/data` volume): keeps the Docker image compact (`WITH_MATHLIB=0`, ~984 MB) while storing the full Mathlib 4.36.0 `.olean` cache on `/data/mathlib_root` (populated once via `demo/vbm-chat/scripts/bootstrap_mathlib_volume.sh`). Runs 2 warm Mathlib workers (`VBM_CHAT_RSS_LIMIT_GIB=12`), and `demo/vbm-chat/scripts/fly_entrypoint.sh` executes the freshly built image `vbm-chat-verifier` binary directly against `/data/mathlib_root/.lean_path`.
-- **[`demo/vbm-chat/fly.core.toml`](fly.core.toml)** (fast boot ~2s, `performance-4x` / `8192mb` RAM, 4 Lean `Init` workers): runs all 37 sandboxes, What-If Surgery, Autoresearch Studio, T4 screening, raw Lean 4.36.0 checks, and live GigaLean search at lower memory cost.
+- **Root [`fly.toml`](../../fly.toml)** (live app `gigalean-vbm` at `https://gigalean-vbm.fly.dev/`, `performance-8x` / 8 vCPU / `32768mb` RAM, 35 GB NVMe `/data` volume): keeps the Docker image compact (`WITH_MATHLIB=0`, ~984 MB) while storing the full Mathlib 4.37.1 `.olean` cache on `/data/mathlib_root` (populated once via `demo/vbm-chat/scripts/bootstrap_mathlib_volume.sh`). Runs 2 warm Mathlib workers (`VBM_CHAT_RSS_LIMIT_GIB=12`), and `demo/vbm-chat/scripts/fly_entrypoint.sh` executes the freshly built image `vbm-chat-verifier` binary directly against `/data/mathlib_root/.lean_path`.
+- **[`demo/vbm-chat/fly.core.toml`](fly.core.toml)** (fast boot ~2s, `performance-4x` / `8192mb` RAM, 4 Lean `Init` workers): runs all 37 sandboxes, What-If Surgery, Autoresearch Studio, T4 screening, raw Lean 4.37.1 checks, and live GigaLean search at lower memory cost.
 
 ```bash
 fly apps create gigalean-vbm
 fly volumes create vbm_chat_data --region iad --size 35 -c fly.toml
 fly secrets set GEMINI_API_KEY="..." ANTHROPIC_API_KEY="..." OPENAI_API_KEY="..." -c fly.toml
 fly deploy -c fly.toml --remote-only
-# One-time Mathlib 4.36.0 volume bootstrap:
+# One-time Mathlib 4.37.1 volume bootstrap:
 fly ssh console -c fly.toml -C "/app/demo/vbm-chat/scripts/bootstrap_mathlib_volume.sh"
 ```

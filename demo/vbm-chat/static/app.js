@@ -624,13 +624,13 @@ function openSandboxPromptModal(scenarioOrId) {
 
   if (dom.sandboxPromptTitle) dom.sandboxPromptTitle.textContent = sc.title;
   if (dom.sandboxPromptMeta) {
-    dom.sandboxPromptMeta.textContent = `${sc.figure} · ${verified} verified Lean 4.36 blocks${traps ? ` · ${traps} soundness trap${traps > 1 ? "s" : ""}` : ""}`;
+    dom.sandboxPromptMeta.textContent = `${sc.figure} · ${verified} verified Lean 4.37.1 blocks${traps ? ` · ${traps} soundness trap${traps > 1 ? "s" : ""}` : ""}`;
   }
   if (dom.sandboxPromptUser) dom.sandboxPromptUser.textContent = promptText;
   if (dom.sandboxPromptSysLeft) dom.sandboxPromptSysLeft.textContent = BRIDGE_LEFT_SYSTEM_PROMPT;
   if (dom.sandboxPromptSysRight) dom.sandboxPromptSysRight.textContent = SANDBOX_NARRATION_SYSTEM_PROMPT;
   if (dom.sandboxPromptStepsLabel) {
-    dom.sandboxPromptStepsLabel.textContent = `Lean 4.36 Proof Chain (${(sc.steps || []).length} steps verified by kernel)`;
+    dom.sandboxPromptStepsLabel.textContent = `Lean 4.37.1 Proof Chain (${(sc.steps || []).length} steps verified by kernel)`;
   }
   if (dom.sandboxPromptSteps) {
     dom.sandboxPromptSteps.innerHTML = (sc.steps || [])
@@ -638,7 +638,7 @@ function openSandboxPromptModal(scenarioOrId) {
         const isTrap = Boolean(st.expect_reject);
         const badgeHtml = isTrap
           ? `<span class="badge badge--red">Soundness Trap · Rejected (${escapeHtml(st.expect_reject)})</span>`
-          : `<span class="badge badge--emerald">${escapeHtml(st.author_model || "Lean 4.36")}</span>`;
+          : `<span class="badge badge--emerald">${escapeHtml(st.author_model || "Lean 4.37.1")}</span>`;
         const depsHtml =
           st.depends_on && st.depends_on.length > 0
             ? `<div class="prompt-step-deps mono">depends on: ${st.depends_on.map((d) => escapeHtml(d)).join(", ")}</div>`
@@ -1526,7 +1526,7 @@ function renderHealthPills() {
   if (h.lean_ready) {
     warmupAttempts = 0;
     dom.leanDot.className = "status-dot status-dot--emerald";
-    const label = h.mathlib_loaded ? "Lean 4.36 + Mathlib 4" : "Lean 4.36 Core";
+    const label = h.mathlib_loaded ? "Lean 4.37.1 + Mathlib 4" : "Lean 4.37.1 Core";
     dom.leanPillText.textContent = label;
     const mods = (h.base_mods || []).join(", ") || "Init";
     const consts = h.base_const_count ? ` · ${formatNumber(h.base_const_count)} consts` : "";
@@ -1534,7 +1534,7 @@ function renderHealthPills() {
   } else if (h.lean_starting) {
     dom.leanDot.className = "status-dot status-dot--amber status-dot--pulse";
     dom.leanPillText.textContent = "Warming Lean kernel…";
-    dom.leanPill.title = "Lean 4.36 verifier daemon is starting up";
+    dom.leanPill.title = "Lean 4.37.1 verifier daemon is starting up";
     scheduleWarmupPoll();
   } else {
     warmupAttempts = 0;
@@ -1762,7 +1762,7 @@ function renderSandboxScenarios() {
   if (scenarios.length === 0) {
     if (dom.sandboxFilterBar) dom.sandboxFilterBar.innerHTML = "";
     dom.sandboxGrid.innerHTML =
-      '<div class="starter-skeleton">Zero-key Lean 4.36 sandboxes unavailable.</div>';
+      '<div class="starter-skeleton">Zero-key Lean 4.37.1 sandboxes unavailable.</div>';
     return;
   }
 
@@ -1807,13 +1807,13 @@ function renderSandboxScenarios() {
       <div class="starter-meta">
         <span class="badge ${figClass}">${escapeHtml(sc.figure)}</span>
         <span class="badge badge--cyan">${sc.steps.length} steps</span>
-        <span class="starter-category">Live Lean 4.36 · No API key</span>
+        <span class="starter-category">Live Lean 4.37.1 · No API key</span>
       </div>
       <div class="sandbox-title">${escapeHtml(sc.title)}</div>
       <div class="sandbox-sub">${escapeHtml(sc.subtitle)}</div>
       <div class="sandbox-actions">
         <button type="button" class="primary-btn btn-sm" data-run-sandbox>Run in Lean 4</button>
-        <button type="button" class="ghost-btn btn-sm" data-inspect-prompt="${escapeHtml(sc.id)}" title="Inspect exact LLM prompt and Lean 4.36 theorems">Inspect prompt</button>
+        <button type="button" class="ghost-btn btn-sm" data-inspect-prompt="${escapeHtml(sc.id)}" title="Inspect exact LLM prompt and Lean 4.37.1 theorems">Inspect prompt</button>
         ${
           needsRecipient
             ? `<select class="select-input select-sm" data-recipient aria-label="Recipient model">
@@ -1907,7 +1907,7 @@ function createTurnDOM(turn) {
   showWorkspace();
   const authorChip = renderAuthorChipHtml(turn.author);
   const promptBtnHtml = turn.sandboxId
-    ? `<button type="button" class="turn-prompt-btn" data-inspect-prompt="${escapeHtml(turn.sandboxId)}" title="Inspect the exact LLM prompt &amp; Lean 4.36 theorems">Inspect prompt</button>`
+    ? `<button type="button" class="turn-prompt-btn" data-inspect-prompt="${escapeHtml(turn.sandboxId)}" title="Inspect the exact LLM prompt &amp; Lean 4.37.1 theorems">Inspect prompt</button>`
     : "";
 
   // Left pane turn
@@ -2922,7 +2922,7 @@ async function handleProbeRetired(constName, buttonEl, slotEl) {
     buttonEl.textContent = "Probing Lean 4…";
   }
   slotEl.classList.remove("hidden");
-  slotEl.innerHTML = '<span class="streaming-placeholder"><span class="spinner"></span>Asking Lean 4.36 kernel to cite withdrawn constant…</span>';
+  slotEl.innerHTML = '<span class="streaming-placeholder"><span class="spinner"></span>Asking Lean 4.37.1 kernel to cite withdrawn constant…</span>';
   try {
     const res = await probeRetiredBlock(getActiveDagSessionId(), constName);
     slotEl.innerHTML = `
@@ -2934,7 +2934,7 @@ async function handleProbeRetired(constName, buttonEl, slotEl) {
     `;
     showToast(
       res.blocked
-        ? `Lean 4.36 rejected retired block ${constName}`
+        ? `Lean 4.37.1 rejected retired block ${constName}`
         : `Warning: probe was not blocked`,
       res.blocked ? "success" : "warn"
     );
@@ -2960,7 +2960,7 @@ async function handleWhatIf(constName, newCode, btnEl, resultEl) {
     btnEl.textContent = "Running Surgery…";
   }
   resultEl.classList.remove("hidden");
-  resultEl.innerHTML = '<span class="streaming-placeholder"><span class="spinner"></span>Withdrawing premise and re-verifying downstream cone in Lean 4.36…</span>';
+  resultEl.innerHTML = '<span class="streaming-placeholder"><span class="spinner"></span>Withdrawing premise and re-verifying downstream cone in Lean 4.37.1…</span>';
 
   try {
     const res = await runWhatIfSurgery(
@@ -4073,7 +4073,7 @@ function bindEvents() {
   dom.sandboxPromptCopyLeanBtn?.addEventListener("click", async () => {
     if (!activeInspectedScenario) return;
     const ok = await copyTextToClipboard(buildScenarioLeanPreview(activeInspectedScenario));
-    showToast(ok ? "Copied Lean 4.36 proof chain" : "Copy failed", ok ? "ok" : "error");
+    showToast(ok ? "Copied Lean 4.37.1 proof chain" : "Copy failed", ok ? "ok" : "error");
   });
   dom.sandboxPromptRunBtn?.addEventListener("click", () => {
     const sc = activeInspectedScenario;

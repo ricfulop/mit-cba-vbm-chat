@@ -7,7 +7,7 @@ if [[ "$(id -u)" -eq 0 ]]; then
   exec runuser -u vbm -- /usr/bin/env \
     ELAN_HOME="/opt/elan" \
     PATH="/opt/elan/bin:${PATH}" \
-    VBM_V8_SYSROOT="${VBM_V8_SYSROOT:-/opt/elan/toolchains/leanprover--lean4---v4.36.0}" \
+    VBM_V8_SYSROOT="${VBM_V8_SYSROOT:-/opt/elan/toolchains/leanprover--lean4---v4.37.1}" \
     "$0" "$@"
 fi
 
@@ -35,7 +35,7 @@ cp lakefile.mathlib.toml lakefile.toml
 echo "[bootstrap_mathlib] Running lake update..."
 lake update
 
-echo "[bootstrap_mathlib] Fetching Mathlib 4.36.0 prebuilt .olean cache..."
+echo "[bootstrap_mathlib] Fetching Mathlib 4.37.1 prebuilt .olean cache..."
 lake exe cache get
 
 echo "[bootstrap_mathlib] Building vbm-chat-verifier..."
@@ -46,6 +46,7 @@ echo "[bootstrap_mathlib] Cleaning download caches and .git metadata..."
 rm -rf "${XDG_CACHE_HOME}" "${TMPDIR}" "${HOME}" "${CHAT_DST}/.lake/packages"/*/.git
 
 sha256sum /app/demo/vbm-chat/lean/VbmChat/Verifier.lean | awk '{print $1}' > "${CHAT_DST}/.verifier_sha"
+cat /app/demo/vbm-chat/lean/lean-toolchain > "${CHAT_DST}/.toolchain"
 date -u +%Y-%m-%dT%H:%M:%SZ > "${CHAT_DST}/.ready"
 echo "[bootstrap_mathlib] Done! Ready marker written to ${CHAT_DST}/.ready"
 df -h /data

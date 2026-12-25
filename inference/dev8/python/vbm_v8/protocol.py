@@ -19,8 +19,8 @@ import struct
 import time
 from typing import Any
 
-LEAN_COMMIT = "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9"
-DEFAULT_SYSROOT = Path(os.environ.get("VBM_V8_SYSROOT", Path.home() / ".elan/toolchains/leanprover--lean4---v4.36.0"))
+LEAN_COMMIT = "6be762c4573d467cf3159beda61a8e74cc269a36"
+DEFAULT_SYSROOT = Path(os.environ.get("VBM_V8_SYSROOT", Path.home() / ".elan/toolchains/leanprover--lean4---v4.37.1"))
 DEFAULT_BIN_DIR = Path(os.environ.get("VBM_V8_BIN_DIR", Path.home() / ".local/share/vbm/v8-bin"))
 MAX_FRAME_BYTES = 4 * 1024 * 1024  # 4 MiB (4,194,304 bytes)
 ALLOWED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})

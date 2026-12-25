@@ -10,7 +10,7 @@ if [[ "$(id -u)" -eq 0 ]]; then
   exec runuser -u vbm -- /usr/bin/env \
     ELAN_HOME="${ELAN_HOME:-/opt/elan}" \
     PATH="${PATH}" \
-    VBM_V8_SYSROOT="${VBM_V8_SYSROOT:-/opt/elan/toolchains/leanprover--lean4---v4.36.0}" \
+    VBM_V8_SYSROOT="${VBM_V8_SYSROOT:-/opt/elan/toolchains/leanprover--lean4---v4.37.1}" \
     VBM_V9_PYTHON="${VBM_V9_PYTHON:-/app/inference/dev10/python}" \
     VBM_V8_PYTHON="${VBM_V8_PYTHON:-/app/inference/dev8/python}" \
     VBM_CHAT_DATA_DIR="${VBM_CHAT_DATA_DIR:-/data}" \
@@ -35,8 +35,10 @@ fi
 
 MATHLIB_LEAN_DIR="/data/mathlib_root/demo/vbm-chat/lean"
 IMAGE_VERIFIER="/app/demo/vbm-chat/lean/.lake/build/bin/vbm-chat-verifier"
-if [[ -f "${MATHLIB_LEAN_DIR}/.ready" && -f "${MATHLIB_LEAN_DIR}/.lean_path" ]]; then
-  echo "[fly_entrypoint] Activating Mathlib 4 from /data/mathlib_root"
+IMAGE_TOOLCHAIN="$(cat /app/demo/vbm-chat/lean/lean-toolchain 2>/dev/null | tr -d '[:space:]')"
+VOL_TOOLCHAIN="$(cat "${MATHLIB_LEAN_DIR}/.toolchain" 2>/dev/null | tr -d '[:space:]')"
+if [[ -f "${MATHLIB_LEAN_DIR}/.ready" && -f "${MATHLIB_LEAN_DIR}/.lean_path" && -n "${IMAGE_TOOLCHAIN}" && "${VOL_TOOLCHAIN}" == "${IMAGE_TOOLCHAIN}" ]]; then
+  echo "[fly_entrypoint] Activating Mathlib 4 (${IMAGE_TOOLCHAIN}) from /data/mathlib_root"
   export VBM_CHAT_LEAN_DIR="${MATHLIB_LEAN_DIR}"
   if [[ -x "${IMAGE_VERIFIER}" ]]; then
     export VBM_CHAT_LEAN_BIN="${IMAGE_VERIFIER}"
@@ -45,7 +47,11 @@ if [[ -f "${MATHLIB_LEAN_DIR}/.ready" && -f "${MATHLIB_LEAN_DIR}/.lean_path" ]];
   fi
   export VBM_CHAT_BASE_MODS="Mathlib"
 else
-  echo "[fly_entrypoint] Mathlib volume not ready; booting with VBM_CHAT_BASE_MODS=${VBM_CHAT_BASE_MODS:-Init}"
+  if [[ -f "${MATHLIB_LEAN_DIR}/.ready" && "${VOL_TOOLCHAIN}" != "${IMAGE_TOOLCHAIN}" ]]; then
+    echo "[fly_entrypoint] Mathlib volume toolchain mismatch (vol='${VOL_TOOLCHAIN:-unknown}', image='${IMAGE_TOOLCHAIN}'); falling back to Core until bootstrap_mathlib_volume.sh is re-run"
+  else
+    echo "[fly_entrypoint] Mathlib volume not ready; booting with VBM_CHAT_BASE_MODS=${VBM_CHAT_BASE_MODS:-Init}"
+  fi
   export VBM_CHAT_BASE_MODS="${VBM_CHAT_BASE_MODS:-Init}"
 fi
 

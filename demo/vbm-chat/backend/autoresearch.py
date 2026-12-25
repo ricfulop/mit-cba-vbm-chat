@@ -1,6 +1,6 @@
 """Self-Driving VBM Autoresearch Engine.
 
-Unites VBM isolated kernel-verified ``.olean`` DAG stores + Lean 4.36 + live GigaLean
+Unites VBM isolated kernel-verified ``.olean`` DAG stores + Lean 4.37.1 + live GigaLean
 retrieval with Nonlinearity's Scaling Laws for Autoresearch Agents:
   - Law 1 (Depth): meter effective work ``W`` (newly generated tokens only).
   - Law 2 (Reach): diagnose ``SESSION`` / ``IDEA`` / ``EXECUTION`` stalls and apply
@@ -85,13 +85,13 @@ _MODEL_DISPLAY = {
 }
 
 _ATTEMPT_SYSTEM_PROMPT = (
-    "You are an autonomous Lean 4.36 prover inside a Verified Block Model (VBM) autoresearch team. "
+    "You are an autonomous Lean 4.37.1 prover inside a Verified Block Model (VBM) autoresearch team. "
     "Output ONE JSON object and nothing else: "
     '{"title": "...", "ident": "Stored.<CamelSlug>", "lean_code": "...", "notes": "one sentence"}'
 )
 
 _DECOMPOSE_SYSTEM_PROMPT = (
-    "You decompose a mathematical or physics conjecture into a minimal dependency DAG of Lean 4.36 "
+    "You decompose a mathematical or physics conjecture into a minimal dependency DAG of Lean 4.37.1 "
     "subgoals for parallel proof teams. Output ONE JSON object and nothing else: "
     '{"subgoals": [{"id": "s1", "title": "...", "statement": "...", "depends_on": []}], '
     '"basins": ["strategy A", "strategy B"]}'
@@ -116,7 +116,7 @@ Structure your explanation into exactly four sections:
 1. ## Plain-English Intuition & Big Picture
 2. ## Step-by-Step Mathematical Proof Walkthrough (cover every active `Stored.*` block in topological order and explain how each lemma enables the next)
 3. ## How Self-Driving Found It (summarize stalls, clean refreshes, outside reviews, VBM withdrawals, escalations, and cross-model relays)
-4. ## Formal Verification Receipt (list active block count, `scope_sha256`, axioms, and Lean 4.36 check status)
+4. ## Formal Verification Receipt (list active block count, `scope_sha256`, axioms, and Lean 4.37.1 check status)
 
 Do not invent block names, axioms, or theorems that are not in the prompt."""
 
@@ -157,7 +157,7 @@ def _topo_sort_active_blocks(dag: DagSnapshot) -> list[BlockNode]:
 def build_topological_lean_bundle(
     dag: DagSnapshot, *, title: str = "Verified Proof Library", problem: str = "",
 ) -> str:
-    """Emit a single self-contained Lean 4.36 file with active blocks in topological order."""
+    """Emit a single self-contained Lean 4.37.1 file with active blocks in topological order."""
     ordered = _topo_sort_active_blocks(dag)
     axioms = sorted({ax for n in ordered for ax in n.axioms})
     lines = [
@@ -344,7 +344,7 @@ def _challenge_nicomachus() -> AutopilotChallenge:
         title="Nicomachus Sum of Cubes",
         subtitle="Decompose and prove 4·Σk³ = (2·Σk)² via cross-model .olean relay",
         problem=(
-            "Prove Nicomachus's theorem in Lean 4.36 Core (Init): "
+            "Prove Nicomachus's theorem in Lean 4.37.1 Core (Init): "
             "4 * (Nat.rec 0 (fun k acc => acc + (k + 1)^3) n) = "
             "(2 * (Nat.rec 0 (fun k acc => acc + (k + 1)) n))^2 "
             "by composing triangular sum, algebraic step identity, and cube sum."
@@ -422,7 +422,7 @@ def list_challenges() -> list[AutopilotChallenge]:
     return [c.model_copy(deep=True) for c in AUTOPILOT_CHALLENGES.values()]
 
 
-# ------------------------------------------------------------------ Lean 4.36 Core snippets
+# ------------------------------------------------------------------ Lean 4.37.1 Core snippets
 def _henon_direct_code(ident: str, r: int, mult: int) -> str:
     return f"""theorem {ident} (b c x y : Int)
     (hb : b.natAbs ≤ 4) (hc : c.natAbs ≤ 12) (hx : {r} < x.natAbs) (hxy : y.natAbs ≤ x.natAbs) :
@@ -1639,7 +1639,7 @@ class AutopilotEngine:
                     _DECOMPOSE_SYSTEM_PROMPT,
                     (
                         f"Problem:\n{problem}\n\n"
-                        f"Environment: {'Mathlib 4' if mathlib else 'Lean 4.36 Core (Init only, no Mathlib)'}\n"
+                        f"Environment: {'Mathlib 4' if mathlib else 'Lean 4.37.1 Core (Init only, no Mathlib)'}\n"
                         f"GigaLean hits: {', '.join(h.name for h in gl_hits[:6]) or 'none'}\n"
                         f"Create 3 to 4 small Lean 4 subgoals and {req.team_count} distinct proof strategies."
                     ),
@@ -2281,7 +2281,7 @@ class AutopilotEngine:
             kms = f"{b.kernel_ms:.1f} ms" if b.kernel_ms is not None else "n/a"
             steps_md.append(
                 f"### {idx}. `{b.const_name}`\n"
-                f"- **Author model:** {b.proved_by_model or 'Lean 4.36'} · **Deps:** {deps} · **Kernel:** `{kms}` · **Receipt:** `{b.olean_sha256[:12]}`\n"
+                f"- **Author model:** {b.proved_by_model or 'Lean 4.37.1'} · **Deps:** {deps} · **Kernel:** `{kms}` · **Receipt:** `{b.olean_sha256[:12]}`\n"
                 f"- **Formal type:** `{stmt[:320]}`"
             )
 
@@ -2306,7 +2306,7 @@ class AutopilotEngine:
             f"- **Session:** `{dag.session_id}`\n"
             f"- **Active T0 blocks:** {dag.active_count} (verified receipts: {dag.receipt_verified_count})\n"
             f"- **Scope SHA-256:** `{dag.scope_sha256 or 'n/a'}`\n"
-            f"- **Axioms:** {', '.join(f'`{a}`' for a in axioms) if axioms else 'none (pure Lean 4.36 kernel)'}\n\n"
+            f"- **Axioms:** {', '.join(f'`{a}`' for a in axioms) if axioms else 'none (pure Lean 4.37.1 kernel)'}\n\n"
             "_Note: generated deterministically from the kernel-verified DAG (no LLM key required). "
             "Configure an LLM CLI/API key for a prose essay walkthrough._"
         )
@@ -2589,7 +2589,7 @@ class AutopilotEngine:
                     (
                         f"Certified {challenge.metric_label}: {ts.best_metric:g}"
                         if challenge.goal_kind == "bound_tighten" and ts.best_metric is not None
-                        else f"All {len(ts.frontier)} subgoals verified in Lean 4.36."
+                        else f"All {len(ts.frontier)} subgoals verified in Lean 4.37.1."
                     )
                     if node is not None
                     else (
@@ -2735,7 +2735,7 @@ class AutopilotEngine:
                 await emit_activity(
                     ts,
                     phase="lean_verifying",
-                    model="Lean 4.36",
+                    model="Lean 4.37.1",
                     detail=f"Checking {v_ident} ({ref_count} .olean dep(s))",
                 )
 
@@ -3209,7 +3209,7 @@ class AutopilotEngine:
         env = (
             "ENVIRONMENT: Mathlib 4 is loaded. You may use Mathlib lemmas and tactics (`ring`, `linarith`, `nlinarith`, `norm_num`, `positivity`, `field_simp`, `gcongr`, `grind`, `simp only [...]`)."
             if mathlib
-            else "ENVIRONMENT: Lean 4.36 Core (`Init`) ONLY — no Mathlib. Use Nat, Int, Bool, List, Prop and core tactics (`omega`, `simp only`, `induction`, `exact`, `rw`, `have`, `decide`)."
+            else "ENVIRONMENT: Lean 4.37.1 Core (`Init`) ONLY — no Mathlib. Use Nat, Int, Bool, List, Prop and core tactics (`omega`, `simp only`, `induction`, `exact`, `rw`, `have`, `decide`)."
         )
         goal_hint = (
             f"{active_sg.title} {active_sg.statement} {active_sg.last_error}"
@@ -3362,7 +3362,7 @@ class AutopilotEngine:
             override = req.model_overrides.get(synth_model.value)
             prompt = (
                 f"PROBLEM: {challenge.problem}\n"
-                f"ENV: {'Mathlib 4' if mathlib else 'Lean 4.36 Core (Init)'}\n"
+                f"ENV: {'Mathlib 4' if mathlib else 'Lean 4.37.1 Core (Init)'}\n"
                 f"DEAD ENDS: {'; '.join(ts.dead_ends[-6:]) or '(none)'}\n"
                 f"GIGALEAN HITS: {', '.join(h.name for h in hits[:6]) or '(none)'}\n\n"
                 "Propose up to 2 NEW definitions / candidate Lyapunov or entropy functionals with a pure Python T4 "
@@ -3458,7 +3458,7 @@ class AutopilotEngine:
                         await emit_event(
                             ts,
                             action=LeverAction.SYNTHESIZE,
-                            model="Lean 4.36",
+                            model="Lean 4.37.1",
                             title=f"Admitted definition {node.const_name}",
                             detail="Safe total definition compiled to .olean (does not score target until used in a theorem).",
                             const_name=node.const_name,

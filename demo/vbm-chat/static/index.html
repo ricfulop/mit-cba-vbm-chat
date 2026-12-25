@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>VBM × GigaLean — Verified Block Models Companion Demo</title>
-  <meta name="description" content="Companion demo for Verified Block Models for Cumulative Machine Intelligence (MIT CBA): side-by-side LLM vs. Lean 4.36 kernel memory, zero-key interactive paper sandboxes, and live GigaLean corpus search.">
+  <meta name="description" content="Companion demo for Verified Block Models for Cumulative Machine Intelligence (MIT CBA): side-by-side LLM vs. Lean 4.37.1 kernel memory, zero-key interactive paper sandboxes, and live GigaLean corpus search.">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -262,7 +262,7 @@
               <button type="button" class="seg-btn" data-mode="scan" role="radio" aria-checked="false" title="Fast + formalize key claims and run GigaLean static sorry/axiom scanner (T3)">
                 Scan
               </button>
-              <button type="button" class="seg-btn" data-mode="verify" role="radio" aria-checked="false" title="Full Lean 4.36 + Mathlib 4 kernel check &amp; .olean block admission into VBM store (T0)">
+              <button type="button" class="seg-btn" data-mode="verify" role="radio" aria-checked="false" title="Full Lean 4.37.1 + Mathlib 4 kernel check &amp; .olean block admission into VBM store (T0)">
                 Verify
               </button>
             </div>
@@ -294,7 +294,7 @@
       <section id="empty-state" class="empty-state">
         <div class="empty-header">
           <h1 class="empty-headline">Verified Block Models for Cumulative Machine Intelligence</h1>
-          <p class="empty-sub">Companion demo for the MIT Center for Bits and Atoms VBM paper. Run Lean 4.36 proof chains and live cascade withdrawals and compare vs frontier LLMs.</p>
+          <p class="empty-sub">Companion demo for the MIT Center for Bits and Atoms VBM paper. Run Lean 4.37.1 proof chains and live cascade withdrawals and compare vs frontier LLMs.</p>
           <div class="paper-metrics-strip">
             <span><strong>24% → 79%</strong> success (fixed weights)</span>
             <span><strong>5.6×</strong> proofs / solver hr</span>
@@ -308,7 +308,7 @@
         <div class="empty-section-block">
           <div class="empty-section-head">
             <div class="empty-section-label">Demos</div>
-            <label class="checkbox-control race-toggle" title="Stream a live stateless LLM on the left pane to race against VBM + Lean 4.36 on the right">
+            <label class="checkbox-control race-toggle" title="Stream a live stateless LLM on the left pane to race against VBM + Lean 4.37.1 on the right">
               <input type="checkbox" id="sandbox-race-toggle">
               <span>Race live LLM on left pane</span>
             </label>
@@ -413,7 +413,7 @@
     <div class="drawer-header">
       <div>
         <h2 id="autopilot-drawer-title" class="drawer-title">Self-Driving Autoresearch Studio</h2>
-        <p class="drawer-sub">Scaling laws (Depth · Reach · Width) over isolated VBM <code>.olean</code> team stores + Lean 4.36 + GigaLean</p>
+        <p class="drawer-sub">Scaling laws (Depth · Reach · Width) over isolated VBM <code>.olean</code> team stores + Lean 4.37.1 + GigaLean</p>
       </div>
       <div class="drawer-header-actions">
         <span id="ap-status-text" class="mini-status">Ready</span>
@@ -515,7 +515,7 @@
             <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-toggle-t4" checked><span>⚗ T4 Synthesis</span></label>
             <label class="checkbox-control ap-chk"><input type="checkbox" id="ap-toggle-autopromote"><span>↑ Auto-Promote T0 → GigaLean</span></label>
           </div>
-          <span id="ap-mode-hint" class="mode-hint">Runs real Lean 4.36 kernel, .olean admission, stalls &amp; withdrawals with zero API keys</span>
+          <span id="ap-mode-hint" class="mode-hint">Runs real Lean 4.37.1 kernel, .olean admission, stalls &amp; withdrawals with zero API keys</span>
         </div>
       </section>
 
@@ -828,7 +828,7 @@
 
         <div class="settings-section">
           <h3 class="settings-heading">Local CLI Subscription Bridge (Optional)</h3>
-          <p class="settings-note">On a hosted website, browsers cannot launch local CLIs directly. Run our zero-dependency loopback helper on your machine to route LLM calls through your own <code>agy</code> (Neon), <code>claude</code> (Fable 5.2), or <code>codex</code> (Astra 6.3) CLI subscription while Lean 4.36 and GigaLean run on the server. Token stays strictly in browser <code>sessionStorage</code>.</p>
+          <p class="settings-note">On a hosted website, browsers cannot launch local CLIs directly. Run our zero-dependency loopback helper on your machine to route LLM calls through your own <code>agy</code> (Neon), <code>claude</code> (Fable 5.2), or <code>codex</code> (Astra 6.3) CLI subscription while Lean 4.37.1 and GigaLean run on the server. Token stays strictly in browser <code>sessionStorage</code>.</p>
 
           <div class="bridge-cmd-row">
             <code id="bridge-cmd-code" class="bridge-cmd-code mono">curl -sSL /api/local-bridge/script -o vbm_local_bridge.py &amp;&amp; python3 vbm_local_bridge.py --allow-origin http://127.0.0.1:8080</code>
@@ -918,7 +918,7 @@
             <span class="badge badge--emerald mono">T0</span>
             <div>
               <strong>Kernel Verified (Strongest)</strong>
-              <p>Type-checked by the Lean 4.36 kernel right now, firewall-clean (no <code>sorry</code>, <code>admit</code>, custom axioms, <code>IO</code>, or <code>native_decide</code>), compiled to an HMAC-signed <code>.olean</code> block with a SHA-256 receipt.</p>
+              <p>Type-checked by the Lean 4.37.1 kernel right now, firewall-clean (no <code>sorry</code>, <code>admit</code>, custom axioms, <code>IO</code>, or <code>native_decide</code>), compiled to an HMAC-signed <code>.olean</code> block with a SHA-256 receipt.</p>
             </div>
           </div>
           <div class="trust-row" data-trust-row="T0_CACHED">
@@ -967,7 +967,7 @@
             <span class="badge badge--red mono">⊘</span>
             <div>
               <strong>Withdrawn (Cascade Retired)</strong>
-              <p>Explicitly retired from the session library along with every downstream block that depended on it. The Lean 4.36 kernel irrevocably rejects citing retired names in this session.</p>
+              <p>Explicitly retired from the session library along with every downstream block that depended on it. The Lean 4.37.1 kernel irrevocably rejects citing retired names in this session.</p>
             </div>
           </div>
         </div>
@@ -981,7 +981,7 @@
       <div class="modal-header">
         <div>
           <h2 id="publish-modal-title" class="drawer-title">Publish Verified Blocks to GigaLean</h2>
-          <p class="drawer-sub">Contribute T0 kernel-verified Lean 4.36 theorems to the shared GigaLean intake queue.</p>
+          <p class="drawer-sub">Contribute T0 kernel-verified Lean 4.37.1 theorems to the shared GigaLean intake queue.</p>
         </div>
         <button id="publish-close-btn" class="icon-btn" type="button" aria-label="Close publish modal">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6L6 18M6 6l12 12"/></svg>
@@ -993,7 +993,7 @@
         <div class="form-grid-2">
           <div class="form-row">
             <label class="field-label" for="pub-title">Submission Title</label>
-            <input id="pub-title" class="text-input" type="text" required minlength="3" maxlength="200" placeholder="Hénon Escape Radius R* = 6 (Lean 4.36)">
+            <input id="pub-title" class="text-input" type="text" required minlength="3" maxlength="200" placeholder="Hénon Escape Radius R* = 6 (Lean 4.37.1)">
           </div>
           <div class="form-row">
             <label class="field-label" for="pub-author">Author</label>
@@ -1076,7 +1076,7 @@
       <div class="modal-header">
         <div>
           <h2 id="bridge-modal-title" class="drawer-title">Install Local Bridge</h2>
-          <p class="drawer-sub">Use your own LLM CLI subscription (<code>agy</code>, <code>claude</code>, <code>codex</code>) without API keys — or run Lean 4.36 locally for faster dedicated compute.</p>
+          <p class="drawer-sub">Use your own LLM CLI subscription (<code>agy</code>, <code>claude</code>, <code>codex</code>) without API keys — or run Lean 4.37.1 locally for faster dedicated compute.</p>
         </div>
         <button id="bridge-modal-close-btn" class="icon-btn" type="button" aria-label="Close Local Bridge modal">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6L6 18M6 6l12 12"/></svg>
@@ -1130,10 +1130,10 @@
 
         <div class="bridge-option-card">
           <div class="label-between">
-            <h3 class="settings-heading">Option 2 — Full Local Compute (Dedicated Lean 4.36 + CLI)</h3>
+            <h3 class="settings-heading">Option 2 — Full Local Compute (Dedicated Lean 4.37.1 + CLI)</h3>
             <span class="badge badge--cyan">Fastest Local</span>
           </div>
-          <p class="settings-note">Run your own 4-worker Lean 4.36 verifier pool and local CLI subscription directly on your machine with zero network latency to the hosted kernel.</p>
+          <p class="settings-note">Run your own 4-worker Lean 4.37.1 verifier pool and local CLI subscription directly on your machine with zero network latency to the hosted kernel.</p>
           <div class="bridge-cmd-row bridge-cmd-row--top">
             <pre id="bridge-modal-local-code" class="bridge-cmd-code bridge-cmd-code--pre mono">git clone https://github.com/ricfulop/mit-cba-vbm-chat.git &amp;&amp; cd mit-cba-vbm-chat
 ./demo/vbm-chat/scripts/build_lean.sh
@@ -1408,14 +1408,14 @@ cd demo/vbm-chat &amp;&amp; VBM_CHAT_ALLOW_LOCAL_CLI=1 VBM_CHAT_LEAN_WORKERS=4 u
 
         <div class="prompt-section">
           <div class="prompt-section-head">
-            <span class="prompt-section-label" id="sandbox-prompt-steps-label">Lean 4.36 Proof Chain (Right Pane · Kernel Verified)</span>
+            <span class="prompt-section-label" id="sandbox-prompt-steps-label">Lean 4.37.1 Proof Chain (Right Pane · Kernel Verified)</span>
             <button id="sandbox-prompt-copy-lean-btn" class="ghost-btn btn-xs" type="button">Copy all Lean 4</button>
           </div>
           <div id="sandbox-prompt-steps" class="prompt-steps-list"></div>
         </div>
 
         <div class="modal-footer">
-          <span class="mini-status">Exact prompt sent to the LLM &amp; theorems checked by Lean 4.36</span>
+          <span class="mini-status">Exact prompt sent to the LLM &amp; theorems checked by Lean 4.37.1</span>
           <button id="sandbox-prompt-run-btn" class="primary-btn btn-sm" type="button">Run in Lean 4</button>
         </div>
       </div>

@@ -1,0 +1,7 @@
+# turbo-lean configuration for mit-cba-vbm-chat shared VbmV8 library
+
+[cache]
+auto_pull = false
+
+[unsafe]
+allow = ["main", "VbmV8.*"]

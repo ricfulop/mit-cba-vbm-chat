@@ -1,4 +1,4 @@
-"""10 MIT Center for Bits and Atoms (CBA) innovation demos verified in Lean 4.36.
+"""10 MIT Center for Bits and Atoms (CBA) innovation demos verified in Lean 4.37.1.
 
 Grounded directly in landmark CBA papers and theses (https://cba.mit.edu/docs/index.html):
  1. Distributed Offline PUFs: Fuzzy Extractors & Signed Merkle Commitments (`cba-offline-puf`)
@@ -12,7 +12,7 @@ Grounded directly in landmark CBA papers and theses (https://cba.mit.edu/docs/in
  9. Bulk-Spin NMR Quantum Computing & 1-Query Grover Search (`cba-nmr-quantum-search`)
 10. Internet 0 Physical Packets & Near-Field Intra-Body PAN (`cba-internet0-pan`)
 
-Each demo presents a clean, constructive 5-step Lean 4.36 proof chain (no trap lemmas
+Each demo presents a clean, constructive 5-step Lean 4.37.1 proof chain (no trap lemmas
 or withdrawals) compatible with both Core (`Init`) and live `Mathlib` deployments,
 conforming strictly to the `VbmChat/Verifier.lean` soundness firewall.
 """

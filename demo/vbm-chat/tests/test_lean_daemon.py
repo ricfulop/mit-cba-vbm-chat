@@ -324,9 +324,12 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
         "cba-relative-robots-maxl",
         "cba-nmr-quantum-search",
         "cba-internet0-pan",
+        # 2 Flagship Mega-Demos
+        "mega-lunar-lander-stack",
+        "mega-frontier-blueprint-swarm",
     }
 
-    # Verify every theorem and expected rejection across all 22 scenarios through the real Lean 4.36 daemon
+    # Verify every theorem and expected rejection across all 22 scenarios through the real Lean 4.37.1 daemon
     for sc_idx, sc_summary in enumerate(scenarios, 1):
         spec = get_scenario(sc_summary.id)
         assert spec is not None

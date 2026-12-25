@@ -347,6 +347,9 @@ class HealthResponse(BaseModel):
     use_global_cache: bool = True
     vbm_version: str = "0.1.0-dev.10"
     v10_telemetry: dict[str, int] = Field(default_factory=dict)
+    turbo_lean_available: bool = False
+    turbo_lean_version: str = ""
+    turbo_lean_bwrap: bool = False
 
 
 class SandboxStepPreview(BaseModel):
@@ -1109,3 +1112,22 @@ class TeamSummary(BaseModel):
 class TeamDetail(TeamSummary):
     members: list[TeamMemberInfo] = Field(default_factory=list)
     invites: list[TeamInviteInfo] = Field(default_factory=list)
+
+
+class TurboLeanAuditRequest(BaseModel):
+    lean_code: str = Field(..., min_length=1, max_length=65536)
+    run_falsify: bool = False
+    run_quarantine: bool = False
+    falsify_budget_ms: int = Field(default=3000, ge=250, le=10000)
+
+
+class TurboLeanAuditResponse(BaseModel):
+    available: bool
+    ok: bool
+    toolchain: str = "leanprover/lean4:v4.37.1"
+    turbo_lean_version: str = ""
+    bwrap: bool = False
+    audit_spec: dict[str, Any] | None = None
+    falsify: dict[str, Any] | None = None
+    quarantine: dict[str, Any] | None = None
+    error: str | None = None

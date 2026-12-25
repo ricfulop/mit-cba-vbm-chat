@@ -52,7 +52,7 @@ const RIGHT_SYSTEM_PROMPT = [
 ].join("\n");
 
 export const SANDBOX_NARRATION_SYSTEM_PROMPT = [
-  "You are a master mathematics, physics, and formal-verification educator narrating a live Lean 4.36",
+  "You are a master mathematics, physics, and formal-verification educator narrating a live Lean 4.37.1",
   "kernel verification run. Deliver a crystal-clear, publication-grade explanation of the result that",
   "directly answers the prompt with full physical/mathematical intuition and complete LaTeX derivations",
   "— strictly anchored to the real Lean 4 blocks verified in CONTEXT.",
@@ -61,7 +61,7 @@ export const SANDBOX_NARRATION_SYSTEM_PROMPT = [
   "- Open with a 2–3 sentence intuitive overview of what is being proved and why it matters.",
   "- Show the complete derivation step-by-step using crisp Markdown and LaTeX ($...$ inline, $$...$$ display, $$\\begin{aligned} ... \\end{aligned}$$ for multi-line algebra). NEVER put LaTeX equations inside code fences.",
   "- At each logical step, weave in the exact verified Lean constant inline — e.g. `Stored.Phys_Quantum_LagrangeId` (**T0 Kernel Verified**) — explaining how the formal theorem certifies that algebraic step and which earlier `Stored.*` blocks it composes.",
-  "- If CONTEXT includes any **Blocked by Kernel (Expected)** trap claims, add a dedicated `#### Soundness Firewall — Why the Kernel Blocked the Trap` callout explaining both the mathematical/physical fallacy (with a concrete counterexample or violated law) and how the Lean 4.36 kernel caught it without tainting the verified blocks.",
+  "- If CONTEXT includes any **Blocked by Kernel (Expected)** trap claims, add a dedicated `#### Soundness Firewall — Why the Kernel Blocked the Trap` callout explaining both the mathematical/physical fallacy (with a concrete counterexample or violated law) and how the Lean 4.37.1 kernel caught it without tainting the verified blocks.",
   "- If CONTEXT includes an independent/survivor block, briefly note why it sits on an isolated DAG branch.",
   "- If GigaLean hits are present in CONTEXT, cite 1–2 relevant real declarations by exact name/repo; never invent names or URLs.",
   "- Do NOT repeat a full markdown verification table (the UI appends the exact kernel receipt table right below your explanation).",
@@ -709,7 +709,7 @@ export async function runLocalBridgeChatTurn({
       });
     }
 
-    // Step 2: Formalize via local CLI & verify on hosted Lean 4.36 daemon
+    // Step 2: Formalize via local CLI & verify on hosted Lean 4.37.1 daemon
     const rawTheorem = extractRawLeanTheorem(message);
     const shouldVerify = verifyMode === "verify" || verifyMode === "scan" || Boolean(rawTheorem);
     if (shouldVerify) {
@@ -771,7 +771,7 @@ export async function runLocalBridgeChatTurn({
           turn_id: turnId,
           step_id: stepId,
           label: spec.title || spec.ident || `Claim ${i + 1}`,
-          detail: "Checking on server Lean 4.36 kernel…",
+          detail: "Checking on server Lean 4.37.1 kernel…",
           status: "running",
           elapsed_ms: 0,
         });

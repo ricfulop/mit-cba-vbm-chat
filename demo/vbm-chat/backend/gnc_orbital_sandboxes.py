@@ -1,4 +1,4 @@
-"""6 zero-key Lean 4.36 Core (`Init`) Guidance, Navigation & Control (GNC) and Orbital Mechanics demos.
+"""6 zero-key Lean 4.37.1 Core (`Init`) Guidance, Navigation & Control (GNC) and Orbital Mechanics demos.
 
 Covers:
 1. Hohmann Transfer Orbit & Vis-Viva Energy Step (`gnc-hohmann-transfer`)
@@ -8,7 +8,7 @@ Covers:
 5. Spacecraft ADCS Reaction-Wheel Momentum & Sun Keep-Out (`gnc-attitude-slew-cmg`)
 6. Space Situational Awareness: 3σ Conjunction Screening & CAM (`gnc-orbital-conjunction`)
 
-Every theorem is pure Lean 4.36 Core (`Init`) with zero external dependencies and
+Every theorem is pure Lean 4.37.1 Core (`Init`) with zero external dependencies and
 conforms strictly to the `VbmChat/Verifier.lean` firewall.
 """
 

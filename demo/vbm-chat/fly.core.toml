@@ -1,6 +1,6 @@
-# High-performance Fly.io deployment for VBM v8 x GigaLean Chat (Lean 4.36 Core / Init)
+# High-performance Fly.io deployment for VBM v8 x GigaLean Chat (Lean 4.37.1 Core / Init)
 # ~2s boot, ~4x lower cost than Mathlib mode; runs all 22 live sandboxes, What-If Surgery,
-# Self-Driving Autoresearch Studio kernel demos, raw Lean 4.36 checks, and GigaLean 149.95M+.
+# Self-Driving Autoresearch Studio kernel demos, raw Lean 4.37.1 checks, and GigaLean 149.95M+.
 # Rename `app` below to your Fly app name, then deploy from the repository root:
 #   fly volumes create vbm_chat_data --region iad --size 10 -c demo/vbm-chat/fly.core.toml
 #   fly secrets set GEMINI_API_KEY=... OPENAI_API_KEY=... -c demo/vbm-chat/fly.core.toml

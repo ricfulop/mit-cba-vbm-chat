@@ -4,7 +4,7 @@
 Runs strictly on loopback (127.0.0.1 / localhost / ::1) with zero third-party
 dependencies so visitors on a hosted VBM Chat website can route LLM calls
 through their own logged-in `agy` (Neon), `claude` (Fable 5.2), or `codex`
-(Astra 6.3) CLI subscriptions while Lean 4.36 and GigaLean run on the server.
+(Astra 6.3) CLI subscriptions while Lean 4.37.1 and GigaLean run on the server.
 
 Usage:
   python3 vbm_local_bridge.py --allow-origin https://your-demo-host.example

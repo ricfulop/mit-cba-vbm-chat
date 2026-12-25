@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Build from the repository root so `inference/dev8` remains the single source of truth:
 #   docker build -f demo/vbm-chat/Dockerfile -t vbm-chat .
-# Build without Mathlib 4 (fast Lean 4.36 Core / Init image):
+# Build without Mathlib 4 (fast Lean 4.37.1 Core / Init image):
 #   docker build -f demo/vbm-chat/Dockerfile --build-arg WITH_MATHLIB=0 -t vbm-chat:core .
 
 ARG WITH_MATHLIB=1
@@ -15,7 +15,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
     ELAN_HOME=/opt/elan \
     PATH="/opt/elan/bin:${PATH}" \
-    VBM_V8_SYSROOT=/opt/elan/toolchains/leanprover--lean4---v4.36.0 \
+    VBM_V8_SYSROOT=/opt/elan/toolchains/leanprover--lean4---v4.37.1 \
     VBM_V9_PYTHON=/app/inference/dev10/python \
     VBM_V8_PYTHON=/app/inference/dev8/python \
     VBM_CHAT_DATA_DIR=/data \
@@ -23,6 +23,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     VBM_CHAT_PORT=8080
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+      bubblewrap \
       build-essential \
       ca-certificates \
       curl \
@@ -37,12 +38,22 @@ RUN groupadd --gid 1000 vbm \
     && mkdir -p /opt/elan /app /data \
     && chown -R vbm:vbm /opt/elan /app /data
 
-# Install elan and Lean 4.36.0 toolchain
+# Install elan and Lean 4.37.1 toolchain
 RUN curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-      | sh -s -- -y --no-modify-path --default-toolchain leanprover/lean4:v4.36.0 \
-    && elan toolchain install leanprover/lean4:v4.36.0 \
+      | sh -s -- -y --no-modify-path --default-toolchain leanprover/lean4:v4.37.1 \
+    && elan toolchain install leanprover/lean4:v4.37.1 \
     && lean --version \
     && chown -R vbm:vbm /opt/elan
+
+# Install SHA-256-verified turbo-lean binary (for anti-narrowing audit-spec, falsify, and bwrap receipts)
+RUN TMPD=$(mktemp -d) \
+    && curl -fsSL https://github.com/lfglabs-dev/turbo-lean/releases/download/turbo-lean-bin/turbo-lean-x86_64-linux.tar.gz -o "$TMPD/tl.tar.gz" \
+    && curl -fsSL https://github.com/lfglabs-dev/turbo-lean/releases/download/turbo-lean-bin/turbo-lean-x86_64-linux.tar.gz.sha256 -o "$TMPD/tl.sha256" \
+    && (cd "$TMPD" && awk '{print $1 "  tl.tar.gz"}' tl.sha256 | sha256sum -c -) \
+    && tar -xzf "$TMPD/tl.tar.gz" -C "$TMPD" \
+    && install -m 0755 "$(find "$TMPD" -type f -name turbo-lean | head -n 1)" /usr/local/bin/turbo-lean \
+    && rm -rf "$TMPD" \
+    && turbo-lean --version
 
 WORKDIR /app
 
@@ -59,7 +70,7 @@ COPY --chown=vbm:vbm demo/vbm-chat /app/demo/vbm-chat
 
 RUN chmod +x /app/demo/vbm-chat/scripts/build_lean.sh /app/demo/vbm-chat/scripts/fly_entrypoint.sh /app/demo/vbm-chat/scripts/bootstrap_mathlib_volume.sh
 
-# Build vbm-chat-verifier (and fetch prebuilt Mathlib 4.36.0 .olean cache when WITH_MATHLIB=1)
+# Build vbm-chat-verifier (and fetch prebuilt Mathlib 4.37.1 .olean cache when WITH_MATHLIB=1)
 USER vbm
 RUN rm -rf /app/demo/vbm-chat/lean/.lake /app/demo/vbm-chat/lean/.lean_path /app/inference/dev8/lean/.lake \
     && if [ "${WITH_MATHLIB}" = "1" ]; then \

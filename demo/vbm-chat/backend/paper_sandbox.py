@@ -1,6 +1,6 @@
-"""Zero-key interactive paper sandboxes verified live by the Lean 4.36.0 daemon.
+"""Zero-key interactive paper sandboxes verified live by the Lean 4.37.1 daemon.
 
-Every theorem in this module is pure Lean 4.36.0 Core (`Init`) and conforms strictly
+Every theorem in this module is pure Lean 4.37.1 Core (`Init`) and conforms strictly
 to the `VbmChat/Verifier.lean` firewall (no `def`, `inductive`, `lemma`, `sorry`,
 `axiom`, `import`, or banned keywords even inside comments).
 """
@@ -626,7 +626,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
         title="Hénon Map Cross-Model Chain",
         subtitle="Fable 5.2 proves 3 forward-escape lemmas → recipient invokes result 3 in one step",
         description=(
-            "Runs the Lean 4.36 kernel on a 4-step proof chain modeled on Fig. 1C (paper arXiv:2609.24449). "
+            "Runs the Lean 4.37.1 kernel on a 4-step proof chain modeled on Fig. 1C (paper arXiv:2609.24449). "
             "Fable 5.2 proves coordinate doubling, the 2ⁿ iteration bound, and forward escape; your selected "
             "recipient model (Neon or Astra 6.3) reuses the verified escape block directly to bound doubly bounded orbits."
         ),
@@ -645,7 +645,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
             "In the paper's evaluation across 20 four-step sequences (120 transfers), **unaided models solved only "
             "21% (47 / 225)** on the 25-theorem benchmark, and **1 of 225** finished within 60 seconds.\n\n"
             "*Notice: this left pane displays the paper's measured baseline (no LLM API key needed). "
-            "The right pane runs the Lean 4.36 kernel live.*"
+            "The right pane runs the Lean 4.37.1 kernel live.*"
         ),
         default_withdraw_const="Stored.Henon_StepDoubles",
         steps=(
@@ -695,7 +695,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
         subtitle="L → A, L → B, A & B → C, plus independent proof D — withdraw L live",
         description=(
             "Constructs the exact five-node dependency topology from Fig. 5A in the live session's "
-            "IncrementalVbmStore with Lean 4.36 .olean artifacts and HMAC-SHA256 receipts. "
+            "IncrementalVbmStore with Lean 4.37.1 .olean artifacts and HMAC-SHA256 receipts. "
             "Withdraw Premise L afterward to watch A, B, and C cascade to WITHDRAWN while D survives — "
             "then probe the kernel to confirm L can no longer be cited."
         ),
@@ -711,7 +711,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
             "- **200 / 200** independent requests (`D`) stayed active and usable.\n"
             "- **0** stale results were ever served.\n"
             "- Across 45 live proof-library withdrawals, the median update took **6.7 ms** (45/45 failed Lean recheck).\n\n"
-            "*Right pane executes Lean 4.36 verification and .olean admission; click Withdraw after completion.*"
+            "*Right pane executes Lean 4.37.1 verification and .olean admission; click Withdraw after completion.*"
         ),
         default_withdraw_const="Stored.WithdrawDemo_PremiseL",
         steps=(
@@ -770,7 +770,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
         subtitle="Check the paper's Withdrawal.lean safety & maximality theorems live",
         description=(
             "Kernel-verifies the core authorization contract from results/lifecycle/Withdrawal.lean "
-            "(closed_path → withdrawal → keep_greatest) as three chained Lean 4.36 theorems across "
+            "(closed_path → withdrawal → keep_greatest) as three chained Lean 4.37.1 theorems across "
             "Fable 5.2, Neon, and Astra 6.3, showing that dependency-closed survival is both safe and maximal."
         ),
         gigalean_query="transitive closure withdrawal invariant",
@@ -781,7 +781,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
             "- **`closed_path`**: local closure (`eligible x → uses x y → eligible y`) propagates along every path.\n"
             "- **`withdrawal`**: any closed eligible set disjoint from `retired` avoids `retired` everywhere downstream.\n"
             "- **`keep_greatest`**: the canonical survivor set `Keep old retired` is the largest safe subset of `old`.\n\n"
-            "The right pane encodes the transitive path relation impredicatively in pure Lean 4.36 `Init` "
+            "The right pane encodes the transitive path relation impredicatively in pure Lean 4.37.1 `Init` "
             "and admits each theorem as an HMAC-signed `.olean` block across all three models."
         ),
         default_withdraw_const="Stored.Vbm_ClosedPath",
@@ -823,7 +823,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
         subtitle="Two textbook-looking Nat claims fail live in Lean; corrected versions admit cleanly",
         description=(
             "Submits two seductive algebraic shortcuts missing boundary conditions ($k > 0$ and $b \\le a$) "
-            "directly to the Lean 4.36 kernel. Both are blocked at elaboration instead of being waved through "
+            "directly to the Lean 4.37.1 kernel. Both are blocked at elaboration instead of being waved through "
             "in prose, then their repaired forms are verified and chained across models."
         ),
         gigalean_query="mul_left_cancel sub_add_cancel",
@@ -834,7 +834,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
             "$$k a = k b \\implies a = b \\quad (\\text{false at } k = 0)$$\n\n"
             "$$(a - b) + b = a \\quad (\\text{false for } a < b \\text{ in } \\N)$$\n\n"
             "A stateless LLM routinely writes a sleek derivation canceling $k$ or subtracting $b$ without "
-            "guarding the edge case. The Lean 4.36 kernel rejects both unguarded claims before admitting a block, "
+            "guarding the edge case. The Lean 4.37.1 kernel rejects both unguarded claims before admitting a block, "
             "then admits the repaired cross-model proof once $k > 0$ and $b \\le a$ are explicit."
         ),
         default_withdraw_const="Stored.Fixed_CancelPos",
@@ -949,7 +949,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
         title="10-Block AMM Invariant Tower",
         subtitle="6-layer constant-product ($xy \\le k$) tower across 3 models + mid-tower premise surgery",
         description=(
-            "Builds a 10-theorem DeFi AMM safety tower in Lean 4.36 Core across Fable 5.2, Neon, and Astra 6.3 "
+            "Builds a 10-theorem DeFi AMM safety tower in Lean 4.37.1 Core across Fable 5.2, Neon, and Astra 6.3 "
             "proving constant-product preservation, fee-adjusted quoting, two-hop no-drain safety, and LP share "
             "conservation. Withdraw mid-tower `Amm_QuoteFloorSafe` to retire exactly 6 dependent blocks while 4 survive."
         ),
@@ -986,7 +986,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
         subtitle="Proves discrete exponential decay & finite-time settling alongside live GigaLean hits",
         description=(
             "Pairs live GigaLean retrieval for Lyapunov formalizations with a 4-block discrete contraction "
-            "certificate in Lean 4.36 Core: step halving, $2^n$ exponential decay, sublevel invariance, "
+            "certificate in Lean 4.37.1 Core: step halving, $2^n$ exponential decay, sublevel invariance, "
             "and finite-time settling to zero at $n = V(0) + 1$."
         ),
         gigalean_query="Lyapunov",
@@ -997,7 +997,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
             "$$\\begin{aligned} 2^n V(n) &\\le V(0) \\\\ V(0) \\le B &\\implies \\forall n,\\; V(n) \\le B \\\\ V(V(0) + 1) &= 0 \\end{aligned}$$\n\n"
             "Standalone LLMs routinely invent nonexistent Lean declaration names when asked about recent "
             "research formalizations. Here the right pane queries GigaLean live for real `Lyapunov` declarations "
-            "while checking a fresh 4-step contraction chain in Lean 4.36."
+            "while checking a fresh 4-step contraction chain in Lean 4.37.1."
         ),
         default_withdraw_const="Stored.Lyap_StepHalves",
         steps=(
@@ -1012,7 +1012,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
         figure="Systems · BFT",
         category="killer-apps",
         title="BFT Quorum Safety & Off-by-One Trap",
-        subtitle="Catches a buggy $2f$ quorum split-brain, then proves $2f+1$ agreement in Lean 4.36",
+        subtitle="Catches a buggy $2f$ quorum split-brain, then proves $2f+1$ agreement in Lean 4.37.1",
         description=(
             "Demonstrates distributed-systems safety in pure integer arithmetic: first submits a classic "
             "$q = 2f$ off-by-one quorum bound (blocked live by Lean), then builds a 4-block cross-model proof "
@@ -1044,7 +1044,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
         title="20-Step Exponential Horizon (2²⁰)",
         subtitle="19 cross-model handoffs proving $2^{20}(x_0+1) \\le x_{20}+1$ — withdraw Step 10 mid-chain",
         description=(
-            "Chains 20 verified Lean 4.36 blocks across Fable 5.2, Neon, and Astra 6.3 for an abstract "
+            "Chains 20 verified Lean 4.37.1 blocks across Fable 5.2, Neon, and Astra 6.3 for an abstract "
             "doubling recurrence ($2x_i + 1 \\le x_{i+1}$), reaching $2^{20} = 1{,}048{,}576$ at Step 20. "
             "Withdraw Step 10 (`Horizon20_S10`) afterward to retire Steps 10–20 while Steps 1–9 stay active."
         ),
@@ -1081,7 +1081,7 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
             "$$f(0) + 100 \\le f(100)$$\n\n"
             "Even at **95%** per-step reliability, a stateless single-pass chain survives with probability "
             "$0.95^{100} \\approx 0.59\\%$. With VBM, every step is verified locally as an HMAC-signed "
-            "`.olean` block; the entire 100-block pipeline completes in ~**14 s** on Lean 4.36, and "
+            "`.olean` block; the entire 100-block pipeline completes in ~**14 s** on Lean 4.37.1, and "
             "withdrawing `Scale100_S050` retires **51** blocks while preserving **49** in milliseconds."
         ),
         default_withdraw_const="Stored.Scale100_S050",
@@ -1527,7 +1527,7 @@ def _build_sandbox_summary_markdown(
 
     verified_line = (
         f"Verified **{verified_count}** blocks at `trustLevel := 0` and blocked **{blocked_count}** "
-        f"unsound trap claim{'s' if blocked_count != 1 else ''} in the Lean 4.36 kernel; every sound `.olean` "
+        f"unsound trap claim{'s' if blocked_count != 1 else ''} in the Lean 4.37.1 kernel; every sound `.olean` "
         f"is admitted with an HMAC-SHA256 receipt in your isolated session store."
         if blocked_count > 0
         else f"Verified **{verified_count} of {len(spec.steps)}** blocks at `trustLevel := 0` and admitted each `.olean` "
@@ -1655,7 +1655,7 @@ async def stream_sandbox_turn(
     api_keys: Any = None,
     max_timeout_s: float = 30.0,
 ) -> AsyncIterator[Event]:
-    """Run a paper sandbox scenario directly through the Lean 4.36 daemon with concurrent GigaLean and optional live LLM race."""
+    """Run a paper sandbox scenario directly through the Lean 4.37.1 daemon with concurrent GigaLean and optional live LLM race."""
     spec = get_scenario(req.scenario_id)
     if spec is None:
         yield ("error", {"turn_id": "", "message": f"Unknown sandbox scenario: {req.scenario_id}"})
@@ -1846,7 +1846,7 @@ async def stream_sandbox_turn(
                 {
                     "turn_id": turn_id,
                     "step_id": "lean_check",
-                    "label": "Lean 4.36 kernel check",
+                    "label": "Lean 4.37.1 kernel check",
                     "detail": msg,
                     "status": "error",
                     "elapsed_ms": 0.0,
@@ -2591,7 +2591,7 @@ async def probe_retired_block(
     stores: SessionStoreManager,
     max_timeout_s: float = 15.0,
 ) -> ProbeRetiredResponse:
-    """Ask the real Lean 4.36.0 verifier to check a theorem referencing ``const_name`` with retired names enforced."""
+    """Ask the real Lean 4.37.1 verifier to check a theorem referencing ``const_name`` with retired names enforced."""
     t0 = time.perf_counter()
     retired = await asyncio.to_thread(stores.retired_names, session_id)
     probe_ident = f"Stored.Probe_{uuid.uuid4().hex[:8]}"

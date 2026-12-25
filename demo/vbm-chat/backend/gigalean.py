@@ -1016,7 +1016,7 @@ class GigaLeanBridge:
         domain: str = "formalized-papers-general",
         notes: str = "",
         license_name: str = "MIT",
-        lean_toolchain: str = "leanprover/lean4:v4.36.0",
+        lean_toolchain: str = "leanprover/lean4:v4.37.1",
         gigalean_key: str | None = None,
         auth_token: str | None = None,
         handle: str | None = None,
