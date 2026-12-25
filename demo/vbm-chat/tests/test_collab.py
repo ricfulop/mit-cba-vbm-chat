@@ -377,8 +377,13 @@ def test_phase3_cursors_follow_mode_and_ws_ot_coediting(tmp_path: Path):
             # Follow mode + view.state sync
             ws_alice.send_json({"type": "follow.set", "target_peer_id": ric_peer_id})
             ws_ric.send_json({"type": "view.state", "active_view": "dag", "selected_dag_node_id": "blk_42"})
-            vs = _recv_until(ws_alice, "presence.update")
-            assert vs["peer"]["active_view"] == "dag" and vs["peer"]["selected_dag_node_id"] == "blk_42"
+            vs = None
+            for _ in range(10):
+                msg = _recv_until(ws_alice, "presence.update")
+                if msg["peer"]["peer_id"] == ric_peer_id and msg["peer"]["active_view"] == "dag":
+                    vs = msg
+                    break
+            assert vs is not None and vs["peer"]["selected_dag_node_id"] == "blk_42"
 
             # Concurrent OT instructions.patch with same base_rev=0!
             # @ricfulop inserts "Lean " at pos 6 ("Hello Lean world")
