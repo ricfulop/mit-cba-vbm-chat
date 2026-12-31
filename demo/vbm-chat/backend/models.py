@@ -205,6 +205,7 @@ class BlockNode(BaseModel):
     direct_dep_ids: list[str] = Field(default_factory=list)
     direct_dep_names: list[str] = Field(default_factory=list)
     proved_by_model: str = ""
+    lean_toolchain: str = "leanprover/lean4:v4.37.1"
     kernel_ms: float | None = None
     slot: int = 0
     created_at_ns: int = 0
@@ -220,6 +221,7 @@ class DagEdge(BaseModel):
 class DagSnapshot(BaseModel):
     session_id: str
     scope_sha256: str = ""
+    lean_toolchain: str = "leanprover/lean4:v4.37.1"
     active_count: int = 0
     withdrawn_count: int = 0
     cache_hits: int = 0
@@ -1116,6 +1118,8 @@ class TeamDetail(TeamSummary):
 
 class TurboLeanAuditRequest(BaseModel):
     lean_code: str = Field(..., min_length=1, max_length=65536)
+    informal_statement: str | None = Field(default=None, max_length=4000)
+    include_spec_card: bool = True
     run_falsify: bool = False
     run_quarantine: bool = False
     falsify_budget_ms: int = Field(default=3000, ge=250, le=10000)
@@ -1128,6 +1132,21 @@ class TurboLeanAuditResponse(BaseModel):
     turbo_lean_version: str = ""
     bwrap: bool = False
     audit_spec: dict[str, Any] | None = None
+    spec_card: dict[str, Any] | None = None
+    statement_alignment: dict[str, Any] | None = None
     falsify: dict[str, Any] | None = None
     quarantine: dict[str, Any] | None = None
     error: str | None = None
+
+
+class SessionExportBundleResponse(BaseModel):
+    ok: bool = True
+    session_id: str
+    scope_sha256: str = ""
+    lean_toolchain: str = "leanprover/lean4:v4.37.1"
+    active_count: int = 0
+    bundle_sha256: str = ""
+    authority_policy: dict[str, Any] = Field(default_factory=dict)
+    files: dict[str, str] = Field(default_factory=dict)
+    file_sha256s: dict[str, str] = Field(default_factory=dict)
+    manifest: dict[str, Any] = Field(default_factory=dict)

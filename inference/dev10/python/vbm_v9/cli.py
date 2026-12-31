@@ -13,11 +13,23 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 import sys
 
+from .eval_protocol import multi_run_comparison, summarize_dual_scope_eval
 from .gigalean_client import GigaLeanClient
-from .protocol import LEAN_COMMIT, RELEASE_VERSION, resolve_bin_dir, resolve_sysroot
+from .local_authority import export_authoritative_repo, recheck_local_repo
+from .protocol import (
+    DEFAULT_LEAN_TOOLCHAIN,
+    LEAN_COMMIT,
+    RELEASE_VERSION,
+    resolve_bin_dir,
+    resolve_sysroot,
+    toolchain_from_sysroot,
+)
 from .serving import DEFAULT_SPARK_PROFILE, SERVING_PROFILES, get_serving_profile
+from .spec_alignment import audit_statement_alignment
+from .store import IncrementalVbmStore
 from .turbo_lean import TurboLeanGate, statement_to_theorem_snippet
 
 
@@ -54,6 +66,30 @@ def main(argv: list[str] | None = None) -> int:
     p_fl.add_argument("--ident", default="vbm_goal")
     p_fl.add_argument("--budget-ms", type=int, default=3000)
 
+    p_sa = sub.add_parser("spec-audit", help="Run deterministic statement-specification alignment audit + optional turbo-lean spec-card")
+    p_sa.add_argument("target", help="Path to .lean file or Lean proposition/theorem string")
+    p_sa.add_argument("--informal", default="", help="Optional informal theorem/program specification to cross-check")
+    p_sa.add_argument("--no-spec-card", action="store_true", help="Skip turbo-lean spec-card even if installed")
+
+    p_ex = sub.add_parser("export-repo", help="Export active blocks from a local VBM SQLite store to a version-controlled Lean 4 repo")
+    p_ex.add_argument("db_path", help="Path to local VBM store SQLite DB")
+    p_ex.add_argument("out_dir", help="Target directory for version-controlled Lean 4 repository")
+    p_ex.add_argument("--family", default=None)
+    p_ex.add_argument("--toolchain", default=DEFAULT_LEAN_TOOLCHAIN)
+
+    p_rc = sub.add_parser("recheck-local", help="Verify manifest checksums and locally kernel-recheck an exported VBM repo")
+    p_rc.add_argument("repo_dir", help="Path to exported local VBM Lean 4 repository")
+    p_rc.add_argument("--no-turbo-lean", action="store_true", help="Use lake build instead of turbo-lean ci-verify")
+
+    p_at = sub.add_parser("audit-toolchain", help="Audit a local VBM store for toolchain/commit drift and optionally cascade-retract")
+    p_at.add_argument("db_path", help="Path to local VBM store SQLite DB")
+    p_at.add_argument("--target-commit", default=LEAN_COMMIT)
+    p_at.add_argument("--target-toolchain", default=DEFAULT_LEAN_TOOLCHAIN)
+    p_at.add_argument("--retract", action="store_true", help="Atomically cascade-retract drifted blocks and dependents")
+
+    p_er = sub.add_parser("eval-report", help="Compute dual-scope + multi-run paired statistics from an evaluation JSON file")
+    p_er.add_argument("results_json", help="Path to evaluation JSON containing 'records' and/or 'runs_baseline'/'runs_treatment'")
+
     args = parser.parse_args(argv)
 
     if args.cmd == "status":
@@ -65,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
         out = {
             "release": f"v{RELEASE_VERSION}",
             "lean_commit": LEAN_COMMIT,
+            "lean_toolchain": toolchain_from_sysroot(sysroot),
             "sysroot": str(sysroot),
             "bin_dir": str(bin_dir),
             "binaries_present": {
@@ -177,6 +214,66 @@ def main(argv: list[str] | None = None) -> int:
         res = gate.falsify(src, budget_ms=args.budget_ms)
         print(json.dumps(res.to_dict(), indent=2, ensure_ascii=False))
         return 1 if res.falsified else 0
+
+    if args.cmd == "spec-audit":
+        p = Path(args.target)
+        src = p.read_text(encoding="utf-8") if p.is_file() else args.target
+        card_raw = None
+        if not args.no_spec_card:
+            gate = TurboLeanGate()
+            if gate.available():
+                card_out = gate.spec_card(src)
+                card_raw = card_out.raw or card_out.to_dict()
+        rep = audit_statement_alignment(src, informal_statement=args.informal or None, spec_card=card_raw)
+        print(json.dumps(rep.to_dict(), indent=2, ensure_ascii=False))
+        return 0 if rep.ok else 1
+
+    if args.cmd == "export-repo":
+        with IncrementalVbmStore(args.db_path) as store:
+            exp = export_authoritative_repo(
+                store,
+                args.out_dir,
+                family_id=args.family,
+                lean_toolchain=args.toolchain,
+            )
+        print(json.dumps(exp.to_dict(), indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "recheck-local":
+        rep = recheck_local_repo(args.repo_dir, use_turbo_lean=not args.no_turbo_lean)
+        print(json.dumps(rep.to_dict(), indent=2, ensure_ascii=False))
+        return 0 if rep.ok else 1
+
+    if args.cmd == "audit-toolchain":
+        with IncrementalVbmStore(args.db_path) as store:
+            if args.retract:
+                res = store.retract_on_toolchain_change(
+                    target_lean_commit=args.target_commit,
+                    target_toolchain=args.target_toolchain,
+                )
+            else:
+                res = store.audit_toolchain_drift(
+                    target_lean_commit=args.target_commit,
+                    target_toolchain=args.target_toolchain,
+                )
+        from dataclasses import asdict
+
+        print(json.dumps(asdict(res), indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "eval-report":
+        doc = json.loads(Path(args.results_json).read_text(encoding="utf-8"))
+        out: dict[str, object] = {}
+        if isinstance(doc.get("records"), list):
+            out["dual_scope"] = summarize_dual_scope_eval(doc["records"])
+        if isinstance(doc.get("runs_baseline"), list) and isinstance(doc.get("runs_treatment"), list):
+            out["multi_run"] = multi_run_comparison(
+                doc["runs_baseline"],
+                doc["runs_treatment"],
+                k_values=tuple(doc.get("k_values") or (1,)),
+            )
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 0
 
     return 2
 

@@ -97,7 +97,7 @@ Formatting & pedagogy:
 - If CONTEXT includes any **Blocked by Kernel (Expected)** trap claims, add a dedicated
   `#### Soundness Firewall — Why the Kernel Blocked the Trap` callout explaining both the
   mathematical/physical fallacy (with a concrete counterexample or violated law) and how the Lean
-  4.36 kernel caught it without tainting the verified blocks.
+  4.37.1 kernel caught it without tainting the verified blocks.
 - If CONTEXT includes an independent/survivor block, briefly note why it sits on an isolated DAG
   branch (unaffected if you withdraw a premise from the main chain).
 - If GigaLean hits are present in CONTEXT, cite 1–2 relevant real declarations by exact name/repo;
@@ -128,10 +128,15 @@ def _block_lines(active_blocks: Sequence[BlockNode], *, goal_text: str = "") -> 
             }
             for b in active_blocks
         ]
-        ranked = rank_preview_statements(goal_text, payloads, top_k=24)
+        ranked = rank_preview_statements(goal_text, payloads, top_k=24, name_invariant=True)
         rows = []
         for item in ranked:
-            tag = f"  [rw overlap: {', '.join(item.overlap_tokens[:3])}]" if item.overlap_tokens else ""
+            tags: list[str] = []
+            if item.overlap_tokens:
+                tags.append(f"rw overlap: {', '.join(item.overlap_tokens[:3])}")
+            if item.rewrite_hint:
+                tags.append(item.rewrite_hint[:80])
+            tag = f"  [{' | '.join(tags)}]" if tags else ""
             rows.append(f"  - {item.candidate} : {item.statement}{tag}")
         return "\n".join(rows) if rows else "  (none yet)"
     rows = []

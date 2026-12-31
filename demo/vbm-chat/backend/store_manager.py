@@ -21,7 +21,13 @@ import time
 from pathlib import Path
 from typing import Any, Literal
 
-from vbm_v9.protocol import LEAN_COMMIT, StoredRef, file_sha256
+from vbm_v9.protocol import (
+    DEFAULT_LEAN_TOOLCHAIN,
+    LEAN_COMMIT,
+    StoredRef,
+    file_sha256,
+    normalize_lean_toolchain,
+)
 from vbm_v9.store import (
     BlockAdmission,
     IncrementalVbmStore,
@@ -212,6 +218,9 @@ class SessionStoreManager:
             direct_dep_ids=list(blk.direct_dep_ids),
             direct_dep_names=dep_names,
             proved_by_model=str(r.get("proved_by_model", "")),
+            lean_toolchain=normalize_lean_toolchain(
+                str(r.get("lean_toolchain") or DEFAULT_LEAN_TOOLCHAIN)
+            ),
             kernel_ms=float(kernel) if isinstance(kernel, (int, float)) else None,
             slot=blk.slot,
             created_at_ns=blk.created_at_ns,
@@ -412,6 +421,7 @@ class SessionStoreManager:
         kernel_ms: float,
         elab_ms: float,
         base_import: str,
+        lean_toolchain: str = DEFAULT_LEAN_TOOLCHAIN,
         promote_global: bool = True,
     ) -> BlockNode:
         norm_stmt = normalize_statement(statement) or normalize_statement(extract_statement(lean_code))
@@ -423,6 +433,7 @@ class SessionStoreManager:
             "pretty_type": pretty_type,
             "decl_kind": "definition" if str(verdict.get("decl_kind", "theorem")) == "definition" else "theorem",
             "proved_by_model": proved_by_model,
+            "lean_toolchain": normalize_lean_toolchain(lean_toolchain),
             "kernel_ms": kernel_ms,
             "elab_ms": elab_ms,
             "norm_code_sha256": norm_code,
@@ -708,6 +719,7 @@ class SessionStoreManager:
         return DagSnapshot(
             session_id=session_id,
             scope_sha256=store.scope_sha256(family_id=FAMILY_ID),
+            lean_toolchain=DEFAULT_LEAN_TOOLCHAIN,
             active_count=active,
             withdrawn_count=len(ordered) - active,
             cache_hits=hits,

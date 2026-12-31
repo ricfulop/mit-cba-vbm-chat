@@ -7,6 +7,7 @@ from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 import os
@@ -20,7 +21,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
-from vbm_v9.protocol import LEAN_COMMIT, RELEASE_VERSION
+from vbm_v9.local_authority import HOSTED_REGISTRY_POLICY
+from vbm_v9.protocol import DEFAULT_LEAN_TOOLCHAIN, LEAN_COMMIT, RELEASE_VERSION
 
 from . import DEMO_ROOT
 from .bridge_relay import BridgeRelayError, BridgeRelayHub, JOB_TIMEOUT_S
@@ -57,6 +59,7 @@ from .models import (
     SHARE_ID_RE,
     SandboxRunRequest,
     SandboxScenario,
+    SessionExportBundleResponse,
     ShareCreateRequest,
     ShareCreateResponse,
     ShareSnapshotResponse,
@@ -1939,6 +1942,8 @@ def create_app(
         _rate_limit(request)
         result = await run_turbo_lean_audit(
             req.lean_code,
+            informal_statement=req.informal_statement,
+            include_spec_card=req.include_spec_card,
             run_falsify=req.run_falsify,
             run_quarantine=req.run_quarantine,
             falsify_budget_ms=req.falsify_budget_ms,
@@ -1985,6 +1990,7 @@ def create_app(
                 domain=body.domain,
                 notes=notes,
                 license_name=body.license,
+                lean_toolchain=dag.lean_toolchain,
                 gigalean_key=gl_key,
                 auth_token=gl_token,
                 handle=profile.handle if profile else None,
@@ -2014,6 +2020,7 @@ def create_app(
                     lean_statement=top_node.pretty_type or top_node.statement or top_node.const_name,
                     dependencies=[],
                     block_id=f"vbm-{dag.scope_sha256[:16]}" if dag.scope_sha256 else "",
+                    lean_toolchain=top_node.lean_toolchain,
                     gigalean_key=gl_key,
                     auth_token=gl_token,
                     handle=profile.handle if profile else None,
@@ -2190,6 +2197,101 @@ def create_app(
     async def session_dag(session_id: str) -> DagSnapshot:
         _check_session(session_id)
         return await asyncio.to_thread(stores.get_dag, session_id)
+
+    @app.get("/api/sessions/{session_id}/export-bundle", response_model=SessionExportBundleResponse)
+    async def export_session_bundle(
+        session_id: str,
+        title: str = Query("VBM Verified Proof Library", max_length=200),
+    ) -> SessionExportBundleResponse:
+        """Export a self-contained, version-controllable local Lean 4 repo bundle.
+
+        Treats hosted registries as a convenience cache and gives the user pinned
+        ``lean-toolchain``, ``lakefile.toml``, ``turbo-lean.toml``, topological
+        ``Blocks.lean``, SHA-256 ``vbm_manifest.json``, and ``recheck_local.sh`` so
+        final proofs can be rechecked locally.
+        """
+        _check_session(session_id)
+        dag = await asyncio.to_thread(stores.get_dag, session_id)
+        tc = dag.lean_toolchain or DEFAULT_LEAN_TOOLCHAIN
+        active_nodes = [n for n in dag.nodes if n.status == "active"]
+        blocks_lean = build_topological_lean_bundle(dag, title=title)
+        lakefile_toml = (
+            'name = "VbmSessionProofs"\n'
+            'version = "0.1.0"\n'
+            'defaultTargets = ["Blocks"]\n\n'
+            "[[lean_lib]]\n"
+            'name = "Blocks"\n'
+        )
+        turbo_toml = (
+            "[axioms]\n"
+            'allow = ["propext", "Classical.choice", "Quot.sound"]\n\n'
+            "[unsafe]\n"
+            "allow = []\n"
+        )
+        recheck_sh = (
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            'echo "[vbm-recheck] Verifying local proof bundle under $(cat lean-toolchain)"\n'
+            "if command -v turbo-lean >/dev/null 2>&1; then\n"
+            "  turbo-lean ci-verify --mode trusted --policy turbo-lean.toml Blocks.lean\n"
+            "else\n"
+            "  lake build\n"
+            "fi\n"
+        )
+        files: dict[str, str] = {
+            "lean-toolchain": f"{tc}\n",
+            "lakefile.toml": lakefile_toml,
+            "turbo-lean.toml": turbo_toml,
+            "Blocks.lean": blocks_lean,
+            "recheck_local.sh": recheck_sh,
+        }
+        file_sha256s = {
+            path: hashlib.sha256(content.encode("utf-8")).hexdigest()
+            for path, content in sorted(files.items())
+        }
+        manifest: dict[str, Any] = {
+            "schema": "vbm-local-bundle-v1",
+            "exported_at_utc": datetime.now(timezone.utc).isoformat(),
+            "session_id": session_id,
+            "scope_sha256": dag.scope_sha256,
+            "lean_toolchain": tc,
+            "lean_commit": LEAN_COMMIT,
+            "active_count": len(active_nodes),
+            "authority_policy": HOSTED_REGISTRY_POLICY,
+            "files": file_sha256s,
+            "blocks": [
+                {
+                    "block_id": n.block_id,
+                    "const_name": n.const_name,
+                    "mod_name": n.mod_name,
+                    "lean_toolchain": n.lean_toolchain,
+                    "olean_sha256": n.olean_sha256,
+                    "axioms": list(n.axioms),
+                    "direct_dep_ids": list(n.direct_dep_ids),
+                    "direct_dep_names": list(n.direct_dep_names),
+                    "proved_by_model": n.proved_by_model,
+                }
+                for n in active_nodes
+            ],
+        }
+        manifest_json = json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+        files["vbm_manifest.json"] = manifest_json
+        file_sha256s["vbm_manifest.json"] = hashlib.sha256(manifest_json.encode("utf-8")).hexdigest()
+        bundle_sha256 = hashlib.sha256(
+            json.dumps(file_sha256s, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        return SessionExportBundleResponse(
+            ok=True,
+            session_id=session_id,
+            scope_sha256=dag.scope_sha256,
+            lean_toolchain=tc,
+            active_count=len(active_nodes),
+            bundle_sha256=bundle_sha256,
+            authority_policy=HOSTED_REGISTRY_POLICY,
+            files=files,
+            file_sha256s=file_sha256s,
+            manifest=manifest,
+        )
 
     @app.post("/api/sessions/{session_id}/withdraw", response_model=WithdrawResponse)
     async def withdraw(session_id: str, body: WithdrawRequest, request: Request) -> WithdrawResponse:

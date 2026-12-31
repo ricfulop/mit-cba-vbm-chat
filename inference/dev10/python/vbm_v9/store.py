@@ -30,11 +30,13 @@ from typing import Any
 
 from .protocol import (
     ALLOWED_AXIOMS,
+    DEFAULT_LEAN_TOOLCHAIN,
     LEAN_COMMIT,
     StoredRef,
     file_sha256,
     is_block_id,
     is_hex64,
+    normalize_lean_toolchain,
 )
 
 STORE_POLICY_V8 = "vbm-v8-olean-dag-v1"
@@ -163,6 +165,20 @@ class StoredBlock:
             olean_path=self.olean_path,
             sha256=self.olean_sha256,
         )
+
+
+@dataclass(frozen=True)
+class ToolchainDriftReport:
+    """Result of auditing or cascading retraction when the Lean toolchain changes."""
+
+    target_lean_commit: str
+    target_toolchain: str
+    matching_active_count: int
+    drifted_block_ids: tuple[str, ...]
+    drifted_const_names: tuple[str, ...]
+    retired_block_ids: tuple[str, ...] = ()
+    retired_const_names: tuple[str, ...] = ()
+    surviving_active_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -1333,3 +1349,88 @@ class IncrementalVbmStore:
                     self._check_olean_file(blk, stored_root=stored_root)
 
             return [blk.to_stored_ref() for blk in ordered_blocks]
+
+    def audit_toolchain_drift(
+        self,
+        *,
+        target_lean_commit: str | None = None,
+        target_toolchain: str | None = None,
+        family_id: str | None = None,
+    ) -> ToolchainDriftReport:
+        """Identify active blocks whose pinned Lean commit or toolchain differs from target.
+
+        Treats a Lean toolchain upgrade (e.g., v4.36.0 -> v4.37.1) as an upstream change.
+        """
+        eff_commit = (target_lean_commit or self.lean_commit).strip()
+        eff_tc = normalize_lean_toolchain(target_toolchain or DEFAULT_LEAN_TOOLCHAIN)
+        with self._read_snapshot():
+            active = self.list_active(family_id=family_id)
+            drifted_ids: list[str] = []
+            drifted_names: list[str] = []
+            matching = 0
+            for blk in active:
+                blk_tc_raw = blk.recipe.get("lean_toolchain")
+                tc_mismatch = bool(
+                    target_toolchain
+                    and blk_tc_raw
+                    and normalize_lean_toolchain(str(blk_tc_raw)).lower() != eff_tc.lower()
+                )
+                commit_mismatch = bool(eff_commit and blk.lean_commit != eff_commit)
+                if commit_mismatch or tc_mismatch:
+                    drifted_ids.append(blk.block_id)
+                    drifted_names.append(blk.const_name)
+                else:
+                    matching += 1
+            return ToolchainDriftReport(
+                target_lean_commit=eff_commit,
+                target_toolchain=eff_tc,
+                matching_active_count=matching,
+                drifted_block_ids=tuple(sorted(drifted_ids)),
+                drifted_const_names=tuple(sorted(drifted_names)),
+                surviving_active_count=matching,
+            )
+
+    def retract_on_toolchain_change(
+        self,
+        *,
+        target_lean_commit: str | None = None,
+        target_toolchain: str | None = None,
+        family_id: str | None = None,
+    ) -> ToolchainDriftReport:
+        """Retract all active blocks pinned to a stale Lean toolchain/commit and cascade to dependents."""
+        drift = self.audit_toolchain_drift(
+            target_lean_commit=target_lean_commit,
+            target_toolchain=target_toolchain,
+            family_id=family_id,
+        )
+        if not drift.drifted_block_ids:
+            return drift
+
+        retired_ids: set[str] = set()
+        retired_names: set[str] = set()
+        for cname in drift.drifted_const_names:
+            # Skip if already transitively retired by an earlier root in this cascade
+            with self._read_snapshot():
+                still_active = (
+                    (family_id, cname) in self._active_by_const
+                    if family_id is not None
+                    else bool(self._active_const_index.get(cname))
+                )
+            if not still_active:
+                continue
+            rep = self.withdraw(cname, family_id=family_id, include_script_mentions=True)
+            retired_ids.update(rep.retired_block_ids)
+            retired_names.update(rep.retired_const_names)
+
+        with self._read_snapshot():
+            surviving = len(self.list_active(family_id=family_id))
+        return ToolchainDriftReport(
+            target_lean_commit=drift.target_lean_commit,
+            target_toolchain=drift.target_toolchain,
+            matching_active_count=drift.matching_active_count,
+            drifted_block_ids=drift.drifted_block_ids,
+            drifted_const_names=drift.drifted_const_names,
+            retired_block_ids=tuple(sorted(retired_ids)),
+            retired_const_names=tuple(sorted(retired_names)),
+            surviving_active_count=surviving,
+        )

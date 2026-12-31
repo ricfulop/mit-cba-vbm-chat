@@ -240,6 +240,24 @@ def _materialize_ephemeral_project(
 
 
 @dataclass(frozen=True)
+class SpecCardOutcome:
+    available: bool
+    ok: bool
+    audit_ok: bool = False
+    hygiene_clean: bool = False
+    status: str = "unknown"
+    analysis_tier: str = "source_syntactic"
+    cards: list[dict[str, Any]] = field(default_factory=list)
+    unchecked_boundaries: list[str] = field(default_factory=list)
+    raw: dict[str, Any] = field(default_factory=dict)
+    elapsed_ms: float = 0.0
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class SpecAuditOutcome:
     available: bool
     ok: bool
@@ -453,6 +471,80 @@ class TurboLeanGate:
                 "bwrap": self.has_bwrap(),
                 "error": f"{type(exc).__name__}: {exc}",
             }
+
+    def spec_card(
+        self,
+        source_or_path: str | Path,
+        *,
+        decl: str | None = None,
+        policy: str = "default",
+        public_only: bool = False,
+        timeout_s: float = 15.0,
+    ) -> SpecCardOutcome:
+        """Run ``turbo-lean spec-card --json`` for human-auditable contract cards & witnesses."""
+        if not self.available():
+            return SpecCardOutcome(
+                available=False,
+                ok=False,
+                status="unavailable",
+                error="turbo-lean binary not installed",
+            )
+
+        is_path = isinstance(source_or_path, Path) or (
+            isinstance(source_or_path, str)
+            and "\n" not in source_or_path
+            and len(source_or_path) < 512
+            and os.path.exists(source_or_path)
+        )
+        tmp_ctx: tempfile.TemporaryDirectory[str] | None = None
+        try:
+            if is_path:
+                target = Path(source_or_path)
+            else:
+                tmp_ctx = tempfile.TemporaryDirectory(prefix="vbm_tl_card_")
+                target = Path(tmp_ctx.name) / "Candidate.lean"
+                body = str(source_or_path)
+                if not body.endswith("\n"):
+                    body += "\n"
+                target.write_text(body, encoding="utf-8")
+
+            cmd = self._base_cmd("spec-card")
+            cmd.extend(["--json", "--policy", policy])
+            if decl:
+                cmd.extend(["--decl", decl])
+            if public_only:
+                cmd.append("--public-only")
+            cmd.append(str(target))
+
+            rc, out, err, elapsed_ms = self._run(cmd, timeout_s=timeout_s)
+            raw = _parse_json_output(out, err)
+            ok = bool(raw.get("ok", rc == 0)) if raw else (rc == 0)
+            summary = raw.get("summary") if isinstance(raw.get("summary"), dict) else {}
+            audit_ok = bool(summary.get("audit_ok", ok))
+            hygiene_clean = bool(summary.get("hygiene_clean", ok))
+            cards = raw.get("cards") if isinstance(raw.get("cards"), list) else []
+            unchecked = [str(x) for x in (raw.get("unchecked_boundaries") or [])] if isinstance(raw.get("unchecked_boundaries"), list) else []
+            err_msg = None if (ok or audit_ok) else (str(raw.get("error") or err.strip() or "") or None)
+            return SpecCardOutcome(
+                available=True,
+                ok=ok,
+                audit_ok=audit_ok,
+                hygiene_clean=hygiene_clean,
+                status=str(raw.get("status") or ("ok" if ok else "failed")),
+                analysis_tier=str(raw.get("analysis_tier") or "source_syntactic"),
+                cards=cards,
+                unchecked_boundaries=unchecked,
+                raw=raw,
+                elapsed_ms=round(elapsed_ms, 2),
+                error=err_msg,
+            )
+        except subprocess.TimeoutExpired:
+            return SpecCardOutcome(available=True, ok=False, status="timeout", error=f"spec-card timed out after {timeout_s}s")
+        except Exception as exc:
+            return SpecCardOutcome(available=True, ok=False, status="error", error=f"{type(exc).__name__}: {exc}")
+        finally:
+            if tmp_ctx is not None:
+                tmp_ctx.cleanup()
 
     def audit_spec(
         self,

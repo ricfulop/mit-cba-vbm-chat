@@ -218,13 +218,56 @@ class PrefixGoalTrace:
 
 
 @dataclass(frozen=True)
+class StructuralSignature:
+    """Name-invariant structural representation of a Lean statement for retrieval and prompting."""
+
+    relation: str  # "eq" | "iff" | "le" | "lt" | "imp" | "prop"
+    head_symbols: tuple[str, ...]
+    operators: tuple[str, ...]
+    binder_types: tuple[str, ...]
+    lhs_tokens: tuple[str, ...]
+    rhs_tokens: tuple[str, ...]
+    alpha_skeleton: str
+    rewrite_hint: str
+
+
+@dataclass(frozen=True)
 class RankedPreviewItem:
-    """Statement-first ReadOnlyPreviewAdapter item ranked by static symbol overlap."""
+    """Statement-first ReadOnlyPreviewAdapter item ranked by static structural overlap."""
 
     candidate: str
     statement: str
     overlap_tokens: tuple[str, ...]
     payload: dict[str, Any]
+    structural_score: float = 0.0
+    rewrite_hint: str = ""
+
+
+@dataclass(frozen=True)
+class TurnProgressSample:
+    """Per-turn search telemetry for capacity-floor / difficulty-aware escalation."""
+
+    turn: int
+    prefix_depth: int
+    open_goals: int
+    error_rate: float
+    blocks_retrieved: int = 0
+    blocks_referenced: int = 0
+    goal_complexity: float = 0.0
+
+
+@dataclass(frozen=True)
+class EscalationDecision:
+    """Structured recommendation when a model is below a target's difficulty floor."""
+
+    action: str  # "continue" | "decompose_subgoals" | "escalate_model"
+    below_capacity_floor: bool
+    library_rescue_unlikely: bool
+    confidence: float
+    reasons: tuple[str, ...]
+    turns_observed: int
+    max_prefix_depth: int
+    avg_error_rate: float
 
 
 def select_turn_strategies(
@@ -527,6 +570,251 @@ def extract_missing_lemma_queries(
     return queries[: max(0, int(max_queries))]
 
 
+_STRUCT_OPERATORS: tuple[str, ...] = (
+    "++",
+    ".reverse",
+    ".length",
+    ".map",
+    ".foldl",
+    ".foldr",
+    ".filter",
+    "^",
+    "*",
+    "+",
+    "-",
+    "/",
+    "%",
+    "∣",
+    "∈",
+    "⊆",
+    "∀",
+    "∃",
+)
+_STRUCT_RELATIONS: tuple[tuple[str, str], ...] = (
+    ("↔", "iff"),
+    ("<->", "iff"),
+    ("=", "eq"),
+    ("≤", "le"),
+    ("<=", "le"),
+    ("≥", "le"),
+    (">=", "le"),
+    ("<", "lt"),
+    (">", "lt"),
+    ("→", "imp"),
+    ("->", "imp"),
+)
+_BINDER_GROUP_RE = re.compile(r"[\(\{]([A-Za-z0-9_'\s]+?)\s*:\s*([^()\{\}]+)[\)\}]")
+_WORD_TOKEN_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_']*\b")
+
+
+def _strip_outer_foralls(statement: str) -> tuple[list[tuple[list[str], str]], str]:
+    """Peel leading `∀` / `forall` / bracketed binders and return `(binders, body)`."""
+    s = " ".join((statement or "").split())
+    # Strip optional declaration header (`theorem Foo ... : ...`) so name never leaks into structure
+    s = re.sub(
+        r"^(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma|def|abbrev|example)\s+[^\s(\[{:=]+\s*",
+        "",
+        s,
+    )
+    binders: list[tuple[list[str], str]] = []
+    # Collect leading bracketed binders before `:`
+    while s and s[0] in "([{":
+        close = {"(": ")", "[": "]", "{": "}"}[s[0]]
+        depth = 0
+        end = -1
+        for i, ch in enumerate(s):
+            if ch == s[0]:
+                depth += 1
+            elif ch == close:
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+        if end == -1:
+            break
+        inner = s[1:end].strip()
+        if ":" in inner:
+            lhs, rhs = inner.split(":", 1)
+            binders.append((lhs.strip().split(), rhs.strip()))
+        s = s[end + 1 :].strip()
+    if s.startswith(":") and not s.startswith(":="):
+        s = s[1:].strip()
+    while True:
+        m = re.match(r"^(?:∀|forall)\s+([^,]+),(.+)$", s)
+        if not m:
+            break
+        bseg = m.group(1).strip()
+        s = m.group(2).strip()
+        groups = _BINDER_GROUP_RE.findall(bseg)
+        if groups:
+            for lhs, rhs in groups:
+                binders.append((lhs.strip().split(), rhs.strip()))
+        elif ":" in bseg:
+            lhs, rhs = bseg.split(":", 1)
+            binders.append((lhs.strip().split(), rhs.strip()))
+    # Strip trailing proof if present
+    idx_assign = s.find(":=")
+    if idx_assign != -1:
+        s = s[:idx_assign].strip()
+    return binders, s
+
+
+def _split_top_level_rel(body: str) -> tuple[str, str, str]:
+    """Return `(relation_kind, lhs, rhs)` at the outermost top-level relation."""
+    # Peel top-level implications to inspect conclusion relation first
+    cur = body.strip()
+    while True:
+        depth = 0
+        imp_pos = -1
+        imp_len = 0
+        for i, ch in enumerate(cur):
+            if ch in "([{⟨":
+                depth += 1
+            elif ch in ")]}⟩":
+                depth = max(0, depth - 1)
+            elif depth == 0:
+                if cur.startswith("→", i):
+                    imp_pos, imp_len = i, 1
+                    break
+                if cur.startswith("->", i):
+                    imp_pos, imp_len = i, 2
+                    break
+        if imp_pos == -1:
+            break
+        nxt = cur[imp_pos + imp_len :].strip()
+        if not nxt:
+            break
+        cur = nxt
+
+    for op, rkind in _STRUCT_RELATIONS:
+        if rkind == "imp":
+            continue
+        depth = 0
+        for i, ch in enumerate(cur):
+            if ch in "([{⟨":
+                depth += 1
+            elif ch in ")]}⟩":
+                depth = max(0, depth - 1)
+            elif depth == 0 and cur.startswith(op, i):
+                # Avoid matching `=` inside `<=` / `>=` / `!=` / `:=`
+                if op == "=" and i > 0 and cur[i - 1] in "<>!:":
+                    continue
+                lhs = cur[:i].strip()
+                rhs = cur[i + len(op) :].strip()
+                if lhs and rhs:
+                    return rkind, lhs, rhs
+    return "prop", cur, ""
+
+
+def extract_structural_signature(statement: str) -> StructuralSignature:
+    """Extract a name-invariant structural signature from a Lean statement.
+
+    Alpha-normalizes bound variables (`v0`, `v1`, ...), extracts operators,
+    relation kind, and LHS/RHS rewrite tokens so retrieval and prompt rendering
+    depend on mathematical structure rather than descriptive theorem identifiers.
+    """
+    binders, body = _strip_outer_foralls(statement)
+    bound_map: dict[str, str] = {}
+    binder_types: list[str] = []
+    var_idx = 0
+    for names, btype in binders:
+        binder_types.append(btype)
+        for nm in names:
+            if nm and nm not in bound_map and _WORD_TOKEN_RE.fullmatch(nm):
+                bound_map[nm] = f"v{var_idx}"
+                var_idx += 1
+
+    def _alpha_norm(expr: str) -> str:
+        if not bound_map:
+            return " ".join(expr.split())
+        return _WORD_TOKEN_RE.sub(lambda m: bound_map.get(m.group(0), m.group(0)), " ".join(expr.split()))
+
+    norm_body = _alpha_norm(body)
+    rel_kind, lhs, rhs = _split_top_level_rel(norm_body)
+    head_syms = tuple(sorted(extract_head_symbols(body)))
+    ops = tuple(op for op in _STRUCT_OPERATORS if op in body)
+    lhs_toks = tuple(sorted(extract_head_symbols(lhs) | {op for op in _STRUCT_OPERATORS if op in lhs}))
+    rhs_toks = tuple(sorted(extract_head_symbols(rhs) | {op for op in _STRUCT_OPERATORS if op in rhs}))
+
+    if rel_kind == "eq" and lhs and rhs:
+        hint = f"rw: {lhs[:60]} ↦ {rhs[:60]}"
+    elif rel_kind == "iff" and lhs and rhs:
+        hint = f"iff: {lhs[:55]} ↔ {rhs[:55]}"
+    elif rel_kind in ("le", "lt") and lhs and rhs:
+        sym = "≤" if rel_kind == "le" else "<"
+        hint = f"bound: {lhs[:55]} {sym} {rhs[:55]}"
+    else:
+        hint = f"{rel_kind}: {norm_body[:80]}"
+
+    return StructuralSignature(
+        relation=rel_kind,
+        head_symbols=head_syms,
+        operators=ops,
+        binder_types=tuple(sorted(set(binder_types))),
+        lhs_tokens=lhs_toks,
+        rhs_tokens=rhs_toks,
+        alpha_skeleton=f"{rel_kind}|{' '.join(ops)}|{norm_body[:120]}",
+        rewrite_hint=hint,
+    )
+
+
+def anonymize_block_names(
+    blocks: Sequence[Mapping[str, Any]],
+    *,
+    prefix: str = "Stored.B_",
+    name_keys: Sequence[str] = ("candidate", "const_name", "name"),
+    text_keys: Sequence[str] = ("statement", "lean_code", "pretty_type", "proof"),
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Deterministically replace descriptive block names with opaque IDs (`Stored.B_001`).
+
+    Returns `(anonymized_blocks, opaque_to_original)` for controlled identifier-anonymization
+    ablations (e.g., measuring whether a prover relies on descriptive lemma names vs statements).
+    """
+    orig_to_opaque: dict[str, str] = {}
+    opaque_to_orig: dict[str, str] = {}
+
+    for idx, blk in enumerate(blocks, 1):
+        orig = ""
+        for k in name_keys:
+            val = str(blk.get(k) or "").strip()
+            if val:
+                orig = val
+                break
+        if orig and orig not in orig_to_opaque:
+            opaque = f"{prefix}{idx:03d}"
+            orig_to_opaque[orig] = opaque
+            opaque_to_orig[opaque] = orig
+
+    # Replace longest names first to avoid prefix collisions
+    ordered_pairs = sorted(orig_to_opaque.items(), key=lambda kv: -len(kv[0]))
+    patterns = [
+        (re.compile(r"(?<![A-Za-z0-9_.'])" + re.escape(orig) + r"(?![A-Za-z0-9_'])"), opq)
+        for orig, opq in ordered_pairs
+    ]
+
+    def _rewrite(text: str) -> str:
+        out = text
+        for pat, opq in patterns:
+            out = pat.sub(opq, out)
+        return out
+
+    anon_out: list[dict[str, Any]] = []
+    for blk in blocks:
+        rec = dict(blk)
+        for k in name_keys:
+            val = rec.get(k)
+            if isinstance(val, str) and val.strip() in orig_to_opaque:
+                rec[k] = orig_to_opaque[val.strip()]
+        for k in text_keys:
+            val = rec.get(k)
+            if isinstance(val, str) and val:
+                rec[k] = _rewrite(val)
+        if isinstance(rec.get("direct_dep_names"), list):
+            rec["direct_dep_names"] = [orig_to_opaque.get(str(d), str(d)) for d in rec["direct_dep_names"]]
+        anon_out.append(rec)
+    return anon_out, opaque_to_orig
+
+
 def extract_head_symbols(statement: str) -> set[str]:
     """Extract qualified constants and core algebraic/list head symbols from a Lean statement."""
     return set(_HEAD_SYMBOL_RE.findall(statement or ""))
@@ -537,22 +825,51 @@ def rank_preview_statements(
     served_payloads: Sequence[Mapping[str, Any]],
     *,
     top_k: int | None = 5,
+    name_invariant: bool = True,
 ) -> list[RankedPreviewItem]:
-    """P3: Statically rank `ReadOnlyPreviewAdapter.serve(..., details=False)` payloads by symbol overlap.
+    """P3: Statically rank `ReadOnlyPreviewAdapter.serve(..., details=False)` payloads by structure.
 
-    Preserves `no_match` candidates while bubbling rewrite-relevant statements to the top
-    and capping prompt context to `top_k`.
+    Uses statement-only structural overlap (head symbols, operators, relation kind,
+    and LHS/RHS rewrite subterm alignment) rather than descriptive block identifiers,
+    making retrieval invariant to block-name anonymization while preserving `no_match`
+    candidates and capping prompt context to `top_k`.
     """
     goal_syms = extract_head_symbols(goal_statement)
-    scored: list[tuple[int, int, RankedPreviewItem]] = []
+    goal_sig = extract_structural_signature(goal_statement) if name_invariant else None
+    goal_ops = set(goal_sig.operators) if goal_sig else set()
+    goal_all_toks = goal_syms | goal_ops
+
+    scored: list[tuple[float, int, int, RankedPreviewItem]] = []
     for idx, payload in enumerate(served_payloads):
         cand = str(payload.get("candidate") or "")
         stmt = str(payload.get("statement") or "")
         if not cand and not stmt:
             continue
-        overlap = tuple(sorted(goal_syms & extract_head_symbols(stmt)))
+        stmt_syms = extract_head_symbols(stmt)
+        overlap = tuple(sorted(goal_syms & stmt_syms))
+        if name_invariant and goal_sig is not None:
+            sig = extract_structural_signature(stmt)
+            op_overlap = set(sig.operators) & goal_ops
+            lhs_overlap = set(sig.lhs_tokens) & goal_all_toks
+            rhs_overlap = set(sig.rhs_tokens) & goal_all_toks
+            type_overlap = set(sig.binder_types) & set(goal_sig.binder_types)
+            rel_bonus = 0.5 if (sig.relation == goal_sig.relation and sig.relation != "prop") else 0.0
+            rw_bonus = 1.5 * len(lhs_overlap) + 0.75 * len(rhs_overlap) if sig.relation in ("eq", "iff") else 0.0
+            score = (
+                3.0 * len(overlap)
+                + 1.0 * len(op_overlap)
+                + 0.4 * len(type_overlap)
+                + rel_bonus
+                + rw_bonus
+            )
+            hint = sig.rewrite_hint
+        else:
+            score = float(len(overlap))
+            hint = ""
+
         scored.append(
             (
+                round(score, 4),
                 len(overlap),
                 idx,
                 RankedPreviewItem(
@@ -560,14 +877,133 @@ def rank_preview_statements(
                     statement=stmt,
                     overlap_tokens=overlap,
                     payload=dict(payload),
+                    structural_score=round(score, 4),
+                    rewrite_hint=hint,
                 ),
             )
         )
-    scored.sort(key=lambda item: (-item[0], -item[1]))
-    ranked = [item[2] for item in scored]
+    scored.sort(key=lambda item: (-item[0], -item[1], -item[2]))
+    ranked = [item[3] for item in scored]
     if top_k is not None and top_k > 0:
         return ranked[:top_k]
     return ranked
+
+
+def estimate_goal_complexity(statement: str) -> float:
+    """Heuristic complexity score (0..100+) for a Lean goal based on binders, constants, and length."""
+    sig = extract_structural_signature(statement)
+    s = (statement or "").strip()
+    quant_count = s.count("∀") + s.count("∃") + len(re.findall(r"\b(?:forall|exists)\b", s))
+    score = (
+        4.0 * len(sig.binder_types)
+        + 2.5 * len(sig.head_symbols)
+        + 1.5 * len(sig.operators)
+        + 3.0 * quant_count
+        + min(40.0, len(s) / 25.0)
+    )
+    return round(score, 2)
+
+
+class CapacityFloorMonitor:
+    """Detects when a prover model is below a target's difficulty floor.
+
+    Empirically, a smaller model far below the difficulty of a frontier target is
+    not rescued by injecting additional library blocks (e.g., 30B solved 0/60 frontier
+    targets without blocks and only 2/60 with blocks). Tracking turn-over-turn prefix
+    depth, elaboration/syntax error rates, and block utilization lets controllers
+    escalate early to a stronger model or explicit subgoal decomposition instead of
+    burning retrieval turns.
+    """
+
+    def __init__(
+        self,
+        *,
+        min_turns_for_escalation: int = 2,
+        high_error_threshold: float = 0.85,
+        high_complexity_threshold: float = 28.0,
+    ) -> None:
+        self.min_turns_for_escalation = max(1, int(min_turns_for_escalation))
+        self.high_error_threshold = float(high_error_threshold)
+        self.high_complexity_threshold = float(high_complexity_threshold)
+        self._samples: list[TurnProgressSample] = []
+
+    @property
+    def samples(self) -> tuple[TurnProgressSample, ...]:
+        return tuple(self._samples)
+
+    def record(self, sample: TurnProgressSample) -> EscalationDecision:
+        self._samples.append(sample)
+        return self.assess()
+
+    def assess(self) -> EscalationDecision:
+        n = len(self._samples)
+        if n == 0:
+            return EscalationDecision(
+                action="continue",
+                below_capacity_floor=False,
+                library_rescue_unlikely=False,
+                confidence=0.0,
+                reasons=(),
+                turns_observed=0,
+                max_prefix_depth=0,
+                avg_error_rate=0.0,
+            )
+
+        max_depth = max(s.prefix_depth for s in self._samples)
+        avg_err = sum(s.error_rate for s in self._samples) / n
+        max_complexity = max(s.goal_complexity for s in self._samples)
+        total_retrieved = sum(s.blocks_retrieved for s in self._samples)
+        total_referenced = sum(s.blocks_referenced for s in self._samples)
+        recent = self._samples[-self.min_turns_for_escalation :]
+        stalled_depth = len(recent) >= self.min_turns_for_escalation and all(
+            s.prefix_depth == recent[0].prefix_depth for s in recent
+        )
+
+        reasons: list[str] = []
+        if n >= self.min_turns_for_escalation and max_depth == 0 and avg_err >= self.high_error_threshold:
+            reasons.append(
+                f"zero valid tactic prefix across {n} turns (avg error rate {avg_err:.0%})"
+            )
+        if n >= self.min_turns_for_escalation and total_retrieved > 0 and total_referenced == 0 and max_depth == 0:
+            reasons.append(
+                f"retrieved {total_retrieved} library block(s) with 0 usable applications"
+            )
+        if stalled_depth and max_complexity >= self.high_complexity_threshold:
+            reasons.append(
+                f"stalled at prefix depth {max_depth} on high-complexity goal ({max_complexity:.1f})"
+            )
+
+        below_floor = (
+            n >= self.min_turns_for_escalation
+            and max_depth == 0
+            and (avg_err >= self.high_error_threshold or (total_retrieved > 0 and total_referenced == 0))
+        )
+        library_rescue_unlikely = below_floor and (
+            total_retrieved > 0 or max_complexity >= self.high_complexity_threshold
+        )
+
+        if below_floor and (avg_err >= self.high_error_threshold or max_complexity >= self.high_complexity_threshold):
+            action = "escalate_model"
+            confidence = min(0.95, 0.55 + 0.15 * len(reasons) + 0.05 * (n - self.min_turns_for_escalation))
+        elif stalled_depth and n >= self.min_turns_for_escalation:
+            action = "decompose_subgoals"
+            if not reasons:
+                reasons.append(f"tactic prefix depth stalled at {max_depth} across last {len(recent)} turns")
+            confidence = min(0.85, 0.45 + 0.15 * len(reasons))
+        else:
+            action = "continue"
+            confidence = 0.2
+
+        return EscalationDecision(
+            action=action,
+            below_capacity_floor=below_floor,
+            library_rescue_unlikely=library_rescue_unlikely,
+            confidence=round(confidence, 3),
+            reasons=tuple(reasons),
+            turns_observed=n,
+            max_prefix_depth=max_depth,
+            avg_error_rate=round(avg_err, 4),
+        )
 
 
 def verify_speculative_helper(

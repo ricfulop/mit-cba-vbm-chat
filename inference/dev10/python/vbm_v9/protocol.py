@@ -21,8 +21,32 @@ from typing import Any
 
 RELEASE_VERSION = "0.1.0-dev.10"
 LEAN_COMMIT = "6be762c4573d467cf3159beda61a8e74cc269a36"
+DEFAULT_LEAN_TOOLCHAIN = "leanprover/lean4:v4.37.1"
 DEFAULT_SYSROOT = Path.home() / ".elan" / "toolchains" / "leanprover--lean4---v4.37.1"
 DEFAULT_BIN_DIR = Path.home() / ".local" / "share" / "vbm" / "v9-bin"
+
+
+def normalize_lean_toolchain(toolchain: str | None) -> str:
+    """Normalize a Lean toolchain string (`v4.37.1`, `leanprover--lean4---v4.37.1`, etc.)."""
+    raw = (toolchain or "").strip()
+    if not raw:
+        return DEFAULT_LEAN_TOOLCHAIN
+    if "---" in raw and "--" in raw:
+        org_repo, tag = raw.split("---", 1)
+        return f"{org_repo.replace('--', '/')}:{tag}"
+    if "/" not in raw and ":" not in raw:
+        tag = raw if raw.startswith("v") else f"v{raw}"
+        return f"leanprover/lean4:{tag}"
+    return raw
+
+
+def toolchain_from_sysroot(sysroot: str | Path | None = None) -> str:
+    """Infer a canonical `leanprover/lean4:vX.Y.Z` identifier from a Lean sysroot path."""
+    path = resolve_sysroot(sysroot)
+    name = path.name
+    if "---" in name and "--" in name:
+        return normalize_lean_toolchain(name)
+    return DEFAULT_LEAN_TOOLCHAIN
 
 
 def resolve_sysroot(sysroot: str | Path | None = None) -> Path:

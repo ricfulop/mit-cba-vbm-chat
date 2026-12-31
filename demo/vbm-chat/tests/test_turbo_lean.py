@@ -129,3 +129,57 @@ def test_promotion_gate_blocks_vacuous_theorem() -> None:
     const_names = [n.const_name for n, _, _ in cands]
     assert "Stored.add_comm_nat" in const_names
     assert "Stored.vacuous_claim" not in const_names
+
+
+def test_audit_endpoint_statement_alignment_informal_drift_and_export_bundle(tmp_path: Path) -> None:
+    import hashlib
+    from backend.prompts import _block_lines
+
+    with _make_client(tmp_path) as client:
+        # 1. Statement-specification alignment + informal mismatch works even without falsify
+        resp = client.post(
+            "/api/turbo-lean/audit",
+            json={
+                "lean_code": "theorem sub_drift (a b : Nat) : a - b + b = a := by omega\n",
+                "informal_statement": "For all positive real numbers a and b, there exists a unique x with a - b + b = a.",
+                "include_spec_card": True,
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["statement_alignment"] is not None
+        finding_codes = {f["code"] for f in data["statement_alignment"]["findings"]}
+        assert "nat_truncated_subtraction" in finding_codes
+        assert data["statement_alignment"]["informal_alignment"]["aligned"] is False
+        assert data["statement_alignment"]["informal_alignment"]["mismatch_count"] >= 2
+
+        # 2. Local-first session export bundle returns pinned lean-toolchain, manifest & SHA-256s
+        exp_resp = client.get("/api/sessions/sess_export_1234/export-bundle")
+        assert exp_resp.status_code == 200
+        exp = exp_resp.json()
+        assert exp["ok"] is True
+        assert exp["lean_toolchain"] == "leanprover/lean4:v4.37.1"
+        assert exp["authority_policy"]["hosted_registry_role"] == "convenience_cache"
+        assert exp["authority_policy"]["authoritative"] is False
+        assert "lean-toolchain" in exp["files"]
+        assert "lakefile.toml" in exp["files"]
+        assert "turbo-lean.toml" in exp["files"]
+        assert "Blocks.lean" in exp["files"]
+        assert "recheck_local.sh" in exp["files"]
+        assert "vbm_manifest.json" in exp["files"]
+        for rel, content in exp["files"].items():
+            assert hashlib.sha256(content.encode("utf-8")).hexdigest() == exp["file_sha256s"][rel]
+
+    # 3. Name-invariant _block_lines emits structural rewrite hint even for anonymized Stored.B_ names
+    anon_node = BlockNode(
+        block_id="blk_anon_1",
+        const_name="Stored.B_001",
+        mod_name="Stored.B_001",
+        statement="theorem Stored.B_001 (x y : Nat) : x + y = y + x",
+        pretty_type="forall x y : Nat, x + y = y + x",
+        status="active",
+    )
+    lines = _block_lines([anon_node], goal_text="∀ (a b : Nat), a + b = b + a")
+    assert "Stored.B_001" in lines
+    assert "rw" in lines or "=" in lines
+

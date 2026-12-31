@@ -1073,6 +1073,7 @@ class GigaLeanBridge:
         lean_statement: str,
         dependencies: list[dict[str, Any]],
         block_id: str = "",
+        lean_toolchain: str = "leanprover/lean4:v4.37.1",
         gigalean_key: str | None = None,
         auth_token: str | None = None,
         handle: str | None = None,
@@ -1084,6 +1085,7 @@ class GigaLeanBridge:
             "statement_title": statement_title,
             "lean_statement": lean_statement,
             "verification_tier": "T0",
+            "lean_toolchain": lean_toolchain,
             "dependencies": dependencies,
         }
         if block_id:
