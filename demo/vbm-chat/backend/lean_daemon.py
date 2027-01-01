@@ -6,6 +6,7 @@ import asyncio
 from collections import deque
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -13,14 +14,17 @@ import threading
 import time
 from typing import Any
 
+from vbm_v9.cslib import build_lean_paths_with_cslib, discover_cslib_overlay, module_hints_cslib
 from vbm_v9.lean_pool import LeanDaemonProcess
-from vbm_v9.protocol import LEAN_COMMIT, ManifestPin, StoredRef, file_sha256
+from vbm_v9.protocol import LEAN_COMMIT, ManifestPin, StoredRef, file_sha256, toolchain_from_sysroot
 
 from .config import Settings
 from .models import VerifyOutcome
 
+log = logging.getLogger("vbm_chat.lean_daemon")
 
-def _lean_paths(settings: Settings) -> tuple[Path, ...]:
+
+def _resolve_lean_paths_and_cslib(settings: Settings) -> tuple[tuple[Path, ...], bool]:
     raw = settings.lean_path_override
     saved = settings.lean_dir / ".lean_path"
     if not raw and saved.is_file():
@@ -37,7 +41,33 @@ def _lean_paths(settings: Settings) -> tuple[Path, ...]:
         ).strip()
     paths = [(settings.lean_dir / Path(p).expanduser()).resolve() for p in raw.split(os.pathsep) if p]
     paths.append((settings.lean_sysroot / "lib/lean").resolve())
-    return tuple(dict.fromkeys(paths))
+    base_paths = tuple(dict.fromkeys(paths))
+    if settings.cslib_overlay_dir is None:
+        return base_paths, False
+    requires_cslib = any(module_hints_cslib(m) for m in settings.base_mods)
+    try:
+        overlay = discover_cslib_overlay(
+            settings.cslib_overlay_dir,
+            lean_toolchain=toolchain_from_sysroot(settings.lean_sysroot),
+            require_toolchain_match=True,
+        )
+        merged = build_lean_paths_with_cslib(
+            base_paths,
+            overlay,
+            sysroot=settings.lean_sysroot,
+            include_sysroot=True,
+        )
+        return merged, True
+    except Exception as exc:
+        if requires_cslib:
+            raise
+        log.warning("Skipping optional CSLib overlay at %s: %s", settings.cslib_overlay_dir, exc)
+        return base_paths, False
+
+
+def _lean_paths(settings: Settings) -> tuple[Path, ...]:
+    paths, _ = _resolve_lean_paths_and_cslib(settings)
+    return paths
 
 
 class ChatVerifierPool:
@@ -51,18 +81,25 @@ class ChatVerifierPool:
         self._pending_recycle: set[int] = set()
         self._started = False
         self._starting = False
+        self._cslib_overlay_ready = False
         self._cached_health: dict[str, Any] | None = None
         self._cached_health_at: float = 0.0
 
     def _format_health(self, raw: dict[str, Any], *, busy: bool = False, starting: bool = False) -> dict[str, Any]:
+        raw_mods = raw.get("base_mods")
+        base_mods = [str(m) for m in raw_mods] if isinstance(raw_mods, list) else list(self.settings.base_mods)
         return {
             "ready": bool(raw.get("ok")) and not starting,
             "ok": bool(raw.get("ok")) and not starting,
             "busy": busy,
             "starting": starting,
             "lean_commit": raw.get("lean_commit", LEAN_COMMIT),
-            "base_mods": raw.get("base_mods", list(self.settings.base_mods)),
-            "mathlib_loaded": bool(raw.get("mathlib_loaded", "Mathlib" in self.settings.base_mods)),
+            "base_mods": base_mods,
+            "mathlib_loaded": bool(raw.get("mathlib_loaded", "Mathlib" in base_mods)),
+            "cslib_loaded": bool(
+                raw.get("cslib_loaded", any(module_hints_cslib(str(m)) for m in base_mods))
+            ),
+            "cslib_overlay_ready": bool(raw.get("cslib_overlay_ready", self._cslib_overlay_ready)),
             "base_const_count": int(raw.get("base_const_count", 0) or 0),
             "cached_oleans": int(raw.get("cached_oleans", 0) or 0),
             "error": raw.get("error"),
@@ -84,8 +121,9 @@ class ChatVerifierPool:
                 self.daemon_error = None
             workers: list[LeanDaemonProcess] = []
             last_reply: dict[str, Any] | None = None
+            cslib_overlay_ready = False
             try:
-                paths = _lean_paths(settings)
+                paths, cslib_overlay_ready = _resolve_lean_paths_and_cslib(settings)
                 pin = ManifestPin.from_paths(paths, settings.base_mods)
                 digest = file_sha256(settings.lean_bin)
 
@@ -143,6 +181,7 @@ class ChatVerifierPool:
                 with self._available:
                     self._starting = False
                     self._started = False
+                    self._cslib_overlay_ready = False
                     self._cached_health = None
                     self._cached_health_at = 0.0
                     self.daemon_error = str(exc) or type(exc).__name__
@@ -152,6 +191,7 @@ class ChatVerifierPool:
                 self._idle.extend(workers)
                 self._starting = False
                 self._started = True
+                self._cslib_overlay_ready = cslib_overlay_ready
                 self.daemon_error = None
                 self._cached_health = self._format_health(last_reply or {"ok": True})
                 self._cached_health_at = time.monotonic()
@@ -192,6 +232,9 @@ class ChatVerifierPool:
         with self._lifecycle, self._available:
             if self._started:
                 self._started = False
+                self._cslib_overlay_ready = False
+                self._cached_health = None
+                self._cached_health_at = 0.0
                 self._available.notify_all()
                 self._available.wait_for(lambda: len(self._idle) == self.settings.lean_workers)
                 self._close_idle()

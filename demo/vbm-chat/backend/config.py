@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 
 from . import DEMO_ROOT
+from vbm_v9.cslib import resolve_cslib_overlay_dir
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -88,6 +89,7 @@ class Settings:
     cors_origins: tuple[str, ...]
     gigalean_key: str | None = None
     repair_fanout: int = 2
+    cslib_overlay_dir: Path | None = None
 
     @property
     def sessions_dir(self) -> Path:
@@ -157,4 +159,5 @@ class Settings:
             cors_origins=cors_origins,
             gigalean_key=os.environ.get("VBM_GIGALEAN_KEY") or None,
             repair_fanout=max(1, min(3, _env_int("VBM_CHAT_REPAIR_FANOUT", 2))),
+            cslib_overlay_dir=resolve_cslib_overlay_dir(),
         )

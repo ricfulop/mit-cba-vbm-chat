@@ -522,3 +522,274 @@ def test_native_batch_typesearch_single_rtt_and_prefer_mathlib(tmp_path: Path):
 
     asyncio.run(_run())
 
+
+def test_cslib_prefer_cslib_bridge_and_overlay_path_assembly(tmp_path: Path):
+    import json as _json
+    from backend.gigalean import is_cslib_hit, merge_hits
+    from backend.lean_daemon import _resolve_lean_paths_and_cslib
+
+    cslib_hit = GigaLeanHit(
+        name="Cslib.Automata.DA.FinAcc",
+        kind="structure",
+        repo="leanprover/cslib",
+        type_sig="Type",
+        trust_level="verified_core",
+        sorry_free=True,
+    )
+    ext_hit = GigaLeanHit(
+        name="Other.Automata.DFA",
+        kind="structure",
+        repo="someone/other-repo",
+        type_sig="Type",
+        trust_level="verified_core",
+        sorry_free=True,
+    )
+    mathlib_hit = GigaLeanHit(
+        name="Mathlib.Automata.DFA",
+        kind="structure",
+        repo="leanprover-community/mathlib4",
+        type_sig="Type",
+        trust_level="verified_core",
+        sorry_free=True,
+    )
+    assert is_cslib_hit(cslib_hit) is True
+    assert is_cslib_hit(ext_hit) is False
+    ranked = merge_hits([[ext_hit, mathlib_hit, cslib_hit]], 4, prefer_mathlib=True, prefer_cslib=True)
+    assert [h.name for h in ranked] == [
+        "Cslib.Automata.DA.FinAcc",
+        "Mathlib.Automata.DFA",
+        "Other.Automata.DFA",
+    ]
+
+    async def _run() -> None:
+        seen: list[tuple[str, str, Any]] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            if req.method == "POST":
+                body = _json.loads(req.content.decode("utf-8"))
+                seen.append((req.method, req.url.path, body))
+                return httpx.Response(
+                    200,
+                    json={
+                        "ok": True,
+                        "snapshot_id": "snap-cslib",
+                        "prefer_cslib": True if body.get("domain") == "computer-science-verification" else body.get("prefer_cslib"),
+                        "declarations": [
+                            {
+                                "name": "Mathlib.LTS.Bisim",
+                                "kind": "def",
+                                "repo": "leanprover-community/mathlib4",
+                                "path": "Mathlib/LTS.lean",
+                                "type_sig": "Prop",
+                                "trust_level": "verified_core",
+                                "sorry_free": True,
+                            },
+                            {
+                                "name": "Cslib.LTS.Bisimilarity",
+                                "kind": "def",
+                                "repo": "leanprover/cslib",
+                                "path": "Cslib/Foundations/Semantics/LTS/Bisimulation.lean",
+                                "type_sig": "Prop",
+                                "trust_level": "verified_core",
+                                "sorry_free": True,
+                            },
+                        ],
+                        "papers": [],
+                        "merged_hits": [
+                            {
+                                "name": "Mathlib.LTS.Bisim",
+                                "kind": "def",
+                                "repo": "leanprover-community/mathlib4",
+                                "path": "Mathlib/LTS.lean",
+                                "type_sig": "Prop",
+                                "trust_level": "verified_core",
+                                "sorry_free": True,
+                            },
+                            {
+                                "name": "Cslib.LTS.Bisimilarity",
+                                "kind": "def",
+                                "repo": "leanprover/cslib",
+                                "path": "Cslib/Foundations/Semantics/LTS/Bisimulation.lean",
+                                "type_sig": "Prop",
+                                "trust_level": "verified_core",
+                                "sorry_free": True,
+                            },
+                        ],
+                    },
+                )
+            seen.append((req.method, req.url.path, dict(req.url.params)))
+            return httpx.Response(200, json={"snapshot_id": "snap-cslib", "hits": []})
+
+        async with httpx.AsyncClient(base_url="https://api.gigalean.org", transport=httpx.MockTransport(handler)) as client:
+            settings = _test_settings(tmp_path, gigalean_offline=False, search_cache_ttl_s=60.0)
+            bridge = GigaLeanBridge(settings, client=client)
+
+            # Cache key must isolate prefer_cslib=None vs False vs True; None omits wire key
+            r_none = await bridge.search("Bisimilarity", mode="hybrid", limit=4, prefer_cslib=None)
+            r_false = await bridge.search("Bisimilarity", mode="hybrid", limit=4, prefer_cslib=False)
+            r_true = await bridge.search("Bisimilarity", mode="hybrid", limit=4, prefer_cslib=True)
+            assert len(seen) == 3
+            assert "prefer_cslib" not in seen[0][2]
+            assert seen[1][2].get("prefer_cslib") is False
+            assert seen[2][2].get("prefer_cslib") is True
+            assert r_none.hits[0].name == "Mathlib.LTS.Bisim"
+            assert r_false.hits[0].name == "Mathlib.LTS.Bisim"
+            assert r_true.hits[0].name == "Cslib.LTS.Bisimilarity"
+
+            # Server-side auto-activated prefer_cslib=True must not be clobbered by merge_hits
+            r_auto = await bridge.search(
+                "Bisimilarity",
+                mode="hybrid",
+                domain="computer-science-verification",
+                limit=4,
+                prefer_cslib=None,
+            )
+            assert "prefer_cslib" not in seen[3][2]
+            assert r_auto.hits[0].name == "Cslib.LTS.Bisimilarity"
+
+            await bridge.search("Bisimilarity", mode="typesearch", limit=4, prefer_cslib=True)
+            assert seen[4][0] == "GET" and seen[4][2].get("prefer_cslib") == "true"
+
+            await bridge.search_types_batch(["Cslib.LTS.Bisimilarity"], prefer_cslib=True)
+            assert seen[5][1] == "/api/v1/typesearch/batch"
+            assert seen[5][2].get("prefer_cslib") is True
+
+            # Auto-detect Cslib hint inside retrieve_subgoal_lemmas
+            await bridge.retrieve_subgoal_lemmas(
+                "Cslib.LTS.Bisimilarity lts s1 s2",
+                "⊢ Cslib.LTS.Bisimilarity lts s1 s2",
+                max_queries=2,
+                limit=4,
+            )
+            assert seen[6][1] == "/api/v1/subgoal-retrieve"
+            assert seen[6][2].get("prefer_cslib") is True
+
+        # Non-200 POST fallbacks preserve prefer_cslib=True down to GET /api/v1/typesearch
+        fb_seen: list[tuple[str, str, Any]] = []
+
+        def fallback_handler(req: httpx.Request) -> httpx.Response:
+            if req.method == "POST":
+                fb_seen.append((req.method, req.url.path, _json.loads(req.content.decode("utf-8"))))
+                return httpx.Response(503, json={"error": "fallback"})
+            fb_seen.append((req.method, req.url.path, dict(req.url.params)))
+            return httpx.Response(
+                200,
+                json={
+                    "snapshot_id": "snap-fb",
+                    "prefer_cslib": True,
+                    "hits": [
+                        {
+                            "name": "Mathlib.Automata.DFA",
+                            "kind": "structure",
+                            "repo": "leanprover-community/mathlib4",
+                            "type_sig": "Type",
+                            "trust_level": "verified_core",
+                            "sorry_free": True,
+                        },
+                        {
+                            "name": "Cslib.Automata.DA.FinAcc",
+                            "kind": "structure",
+                            "repo": "leanprover/cslib",
+                            "type_sig": "Type",
+                            "trust_level": "verified_core",
+                            "sorry_free": True,
+                        },
+                    ],
+                },
+            )
+
+        async with httpx.AsyncClient(base_url="https://api.gigalean.org", transport=httpx.MockTransport(fallback_handler)) as fb_client:
+            fb_settings = _test_settings(tmp_path, gigalean_offline=False, search_cache_ttl_s=0.0)
+            fb_bridge = GigaLeanBridge(fb_settings, client=fb_client)
+            r_fb = await fb_bridge.search("DA.FinAcc", mode="hybrid", limit=4, prefer_cslib=True)
+            assert r_fb.hits[0].name == "Cslib.Automata.DA.FinAcc"
+            ts_gets = [p for m, path, p in fb_seen if m == "GET" and path == "/api/v1/typesearch"]
+            assert ts_gets and ts_gets[-1].get("prefer_cslib") == "true"
+
+            r_bfb = await fb_bridge.search_types_batch(["DA.FinAcc"], prefer_cslib=True)
+            assert r_bfb.hits[0].name == "Cslib.Automata.DA.FinAcc"
+            ts_gets2 = [p for m, path, p in fb_seen if m == "GET" and path == "/api/v1/typesearch"]
+            assert len(ts_gets2) >= 2 and ts_gets2[-1].get("prefer_cslib") == "true"
+
+            sub_hits = await fb_bridge.retrieve_subgoal_lemmas(
+                "Cslib.Automata.DA.FinAcc",
+                "⊢ Cslib.Automata.DA.FinAcc",
+                max_queries=1,
+                limit=4,
+            )
+            assert sub_hits and sub_hits[0].name == "Cslib.Automata.DA.FinAcc"
+            ts_gets3 = [p for m, path, p in fb_seen if m == "GET" and path == "/api/v1/typesearch"]
+            assert len(ts_gets3) >= 3 and ts_gets3[-1].get("prefer_cslib") == "true"
+
+    asyncio.run(_run())
+
+    # ChatVerifierPool health formatting & close() reset
+    pool = ChatVerifierPool(_test_settings(tmp_path, lean_enabled=False, base_mods=("Mathlib", "Cslib")))
+    pool._cslib_overlay_ready = True
+    h_pos = pool._format_health({"ok": True, "base_mods": None})
+    assert h_pos["cslib_loaded"] is True
+    assert h_pos["cslib_overlay_ready"] is True
+    pool._started = True
+    pool._idle.clear()
+    pool.settings = replace(pool.settings, lean_workers=0)
+    pool.close()
+    assert pool._cslib_overlay_ready is False
+    h_closed = pool._format_health({"ok": False})
+    assert h_closed["cslib_overlay_ready"] is False
+
+    # Optional CSLib overlay merges paths while keeping sysroot last and failing soft when mismatched
+    base_dir = tmp_path / "base_olean"
+    base_dir.mkdir()
+    sysroot = tmp_path / "toolchains" / "leanprover--lean4---v4.37.1"
+    (sysroot / "lib" / "lean").mkdir(parents=True)
+
+    good_overlay = tmp_path / "cslib_good"
+    cslib_lib = good_overlay / ".lake" / "build" / "lib" / "lean"
+    cslib_lib.mkdir(parents=True)
+    (cslib_lib / "Cslib.olean").write_bytes(b"fake-olean")
+    (good_overlay / "lean-toolchain").write_text("leanprover/lean4:v4.37.1\n", encoding="utf-8")
+
+    s_good = _test_settings(
+        tmp_path,
+        lean_sysroot=sysroot,
+        lean_path_override=str(base_dir),
+        base_mods=("Init",),
+        cslib_overlay_dir=good_overlay,
+    )
+    paths, ready = _resolve_lean_paths_and_cslib(s_good)
+    assert ready is True
+    assert cslib_lib.resolve() in [p.resolve() for p in paths]
+    assert paths[-1].resolve() == (sysroot / "lib" / "lean").resolve()
+
+    # Toolchain mismatch fails soft when Cslib is NOT in base_mods
+    bad_overlay = tmp_path / "cslib_bad"
+    bad_lib = bad_overlay / ".lake" / "build" / "lib" / "lean"
+    bad_lib.mkdir(parents=True)
+    (bad_lib / "Cslib.olean").write_bytes(b"fake-olean")
+    (bad_overlay / "lean-toolchain").write_text("leanprover/lean4:v4.29.0-rc8\n", encoding="utf-8")
+
+    s_soft = _test_settings(
+        tmp_path,
+        lean_sysroot=sysroot,
+        lean_path_override=str(base_dir),
+        base_mods=("Init",),
+        cslib_overlay_dir=bad_overlay,
+    )
+    paths_soft, ready_soft = _resolve_lean_paths_and_cslib(s_soft)
+    assert ready_soft is False
+    assert bad_lib.resolve() not in [p.resolve() for p in paths_soft]
+
+    # Toolchain mismatch fails closed when Cslib IS explicitly in base_mods
+    s_strict = _test_settings(
+        tmp_path,
+        lean_sysroot=sysroot,
+        lean_path_override=str(base_dir),
+        base_mods=("Cslib",),
+        cslib_overlay_dir=bad_overlay,
+    )
+    try:
+        _resolve_lean_paths_and_cslib(s_strict)
+        raise AssertionError("expected ValueError on toolchain mismatch when Cslib is in base_mods")
+    except ValueError as exc:
+        assert "toolchain mismatch" in str(exc).lower()
+

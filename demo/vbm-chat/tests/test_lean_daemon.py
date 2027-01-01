@@ -327,6 +327,11 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
         # 2 Flagship Mega-Demos
         "mega-lunar-lander-stack",
         "mega-frontier-blueprint-swarm",
+        # 4 CSLib (Lean CS Library) demos
+        "cslib-auth-gate-dfa",
+        "cslib-mutex-lts",
+        "cslib-handshake-ccs",
+        "cslib-verified-mergesort",
     }
 
     # Verify every theorem and expected rejection across all 22 scenarios through the real Lean 4.37.1 daemon
@@ -425,6 +430,39 @@ def test_paper_sandboxes_real_lean_daemon(pool, tmp_path):
                 report = store.withdraw("Stored.Scale100_S050", family_id="chat")
                 assert len(report.retired_const_names) == 51
                 assert report.surviving_active_count == 49
+
+            if spec.id == "cslib-auth-gate-dfa":
+                report = store.withdraw("Stored.Cslib_AuthStepRevoke", family_id="chat")
+                assert sorted(report.retired_const_names) == [
+                    "Stored.Cslib_AuthRejectsAfterRevoke",
+                    "Stored.Cslib_AuthStepRevoke",
+                ]
+                assert report.surviving_active_count == 6
+
+            if spec.id == "cslib-mutex-lts":
+                report = store.withdraw("Stored.Cslib_MutexStepSafe", family_id="chat")
+                assert sorted(report.retired_const_names) == [
+                    "Stored.Cslib_MutexDeadlockFree",
+                    "Stored.Cslib_MutexSafetyInvariant",
+                    "Stored.Cslib_MutexStepSafe",
+                ]
+                assert report.surviving_active_count == 5
+
+            if spec.id == "cslib-handshake-ccs":
+                report = store.withdraw("Stored.Cslib_HandshakeStepReq", family_id="chat")
+                assert sorted(report.retired_const_names) == [
+                    "Stored.Cslib_HandshakeCompleteExec",
+                    "Stored.Cslib_HandshakeStepReq",
+                ]
+                assert report.surviving_active_count == 6
+
+            if spec.id == "cslib-verified-mergesort":
+                report = store.withdraw("Stored.Cslib_MergeSortWithinBudget", family_id="chat")
+                assert sorted(report.retired_const_names) == [
+                    "Stored.Cslib_MergeSortWithinBudget",
+                    "Stored.Cslib_TwoShardMasterBudget",
+                ]
+                assert report.surviving_active_count == 6
 
     # Test real probe_retired_block against SessionStoreManager + real Lean daemon
     cfg = replace(pool.settings, data_dir=tmp_path / "probe_data")

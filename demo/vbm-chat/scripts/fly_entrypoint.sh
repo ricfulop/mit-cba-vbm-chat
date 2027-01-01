@@ -17,6 +17,7 @@ if [[ "$(id -u)" -eq 0 ]]; then
     VBM_CHAT_HOST="${VBM_CHAT_HOST:-0.0.0.0}" \
     VBM_CHAT_PORT="${VBM_CHAT_PORT:-8080}" \
     VBM_CHAT_BASE_MODS="${VBM_CHAT_BASE_MODS:-Init}" \
+    VBM_CSLIB_OVERLAY_DIR="${VBM_CSLIB_OVERLAY_DIR:-}" \
     VBM_CHAT_LEAN_WORKERS="${VBM_CHAT_LEAN_WORKERS:-4}" \
     VBM_CHAT_LEAN_STARTUP_TIMEOUT_S="${VBM_CHAT_LEAN_STARTUP_TIMEOUT_S:-240}" \
     VBM_CHAT_LEAN_HEALTH_TTL_S="${VBM_CHAT_LEAN_HEALTH_TTL_S:-60}" \
@@ -50,7 +51,9 @@ if [[ -f "${MATHLIB_LEAN_DIR}/.ready" && -f "${MATHLIB_LEAN_DIR}/.lean_path" && 
   else
     export VBM_CHAT_LEAN_BIN="${MATHLIB_LEAN_DIR}/.lake/build/bin/vbm-chat-verifier"
   fi
-  export VBM_CHAT_BASE_MODS="Mathlib"
+  if [[ -z "${VBM_CHAT_BASE_MODS:-}" || "${VBM_CHAT_BASE_MODS}" == "Init" ]]; then
+    export VBM_CHAT_BASE_MODS="Mathlib"
+  fi
 else
   if [[ -f "${MATHLIB_LEAN_DIR}/.ready" && "${VOL_TOOLCHAIN}" != "${IMAGE_TOOLCHAIN}" ]]; then
     echo "[fly_entrypoint] Mathlib volume toolchain mismatch (vol='${VOL_TOOLCHAIN:-unknown}', image='${IMAGE_TOOLCHAIN}'); falling back to Core until bootstrap_mathlib_volume.sh is re-run"
@@ -58,6 +61,20 @@ else
     echo "[fly_entrypoint] Mathlib volume not ready; booting with VBM_CHAT_BASE_MODS=${VBM_CHAT_BASE_MODS:-Init}"
   fi
   export VBM_CHAT_BASE_MODS="${VBM_CHAT_BASE_MODS:-Init}"
+fi
+
+CSLIB_OVERLAY_DIR="/data/cslib_overlay"
+if [[ -z "${VBM_CSLIB_OVERLAY_DIR:-}" && -f "${CSLIB_OVERLAY_DIR}/.ready" ]]; then
+  CSLIB_TOOLCHAIN=""
+  if [[ -f "${CSLIB_OVERLAY_DIR}/lean-toolchain" ]]; then
+    CSLIB_TOOLCHAIN="$(tr -d '[:space:]' < "${CSLIB_OVERLAY_DIR}/lean-toolchain" 2>/dev/null || true)"
+  fi
+  if [[ -n "${IMAGE_TOOLCHAIN}" && "${CSLIB_TOOLCHAIN}" == "${IMAGE_TOOLCHAIN}" ]]; then
+    echo "[fly_entrypoint] Activating CSLib .olean overlay (${IMAGE_TOOLCHAIN}) from ${CSLIB_OVERLAY_DIR}"
+    export VBM_CSLIB_OVERLAY_DIR="${CSLIB_OVERLAY_DIR}"
+  else
+    echo "[fly_entrypoint] CSLib overlay toolchain mismatch (vol='${CSLIB_TOOLCHAIN:-unknown}', image='${IMAGE_TOOLCHAIN:-unknown}'); skipping overlay"
+  fi
 fi
 
 cd /app/demo/vbm-chat

@@ -339,6 +339,8 @@ class HealthResponse(BaseModel):
     lean_commit: str
     base_mods: list[str]
     mathlib_loaded: bool
+    cslib_loaded: bool = False
+    cslib_overlay_ready: bool = False
     base_const_count: int = 0
     daemon_error: str | None = None
     models: dict[str, ModelStatus]
