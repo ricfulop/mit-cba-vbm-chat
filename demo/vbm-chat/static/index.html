@@ -17,7 +17,7 @@
   <script defer src="/static/vendor/katex/contrib/copy-tex.min.js"></script>
 
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230b0d10'/%3E%3Cpath d='M4 6l8 13 8-13' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M8.5 6L12 11.5 15.5 6' fill='none' stroke='%2310b981' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=20261221a">
+  <link rel="stylesheet" href="/static/styles.css?v=20270101a">
 </head>
 <body>
   <div class="app-shell">
@@ -84,6 +84,13 @@
           </svg>
           <span>Library DAG</span>
           <span id="dag-count-badge" class="count-badge">0</span>
+        </button>
+
+        <button id="api-toggle-btn" class="icon-btn icon-btn--labeled" type="button" title="Headless REST API (/api/v1), Streamable HTTP MCP (/mcp/v1), and Wolfram / LeanLink paclet">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 9l-3 3 3 3M16 9l3 3-3 3M13.5 7l-3 10"/>
+          </svg>
+          <span class="hide-sm">API &amp; MCP</span>
         </button>
 
         <button id="export-chat-btn" class="icon-btn icon-btn--labeled" type="button" title="Export paper draft (.md), Lean 4 proofs (.lean), audit JSON, or publish to GigaLean">
@@ -301,6 +308,7 @@
             <span><strong>6.7 ms</strong> median withdrawal</span>
             <button type="button" id="empty-paper-btn" class="strip-link-btn">View Figs. 1–5 →</button>
             <button type="button" id="empty-autopilot-btn" class="strip-link-btn strip-link-btn--emerald">Self-Driving Mode →</button>
+            <button type="button" id="empty-api-btn" class="strip-link-btn">API · MCP · Wolfram →</button>
             <button type="button" id="empty-bridge-btn" class="strip-link-btn">Install Local Bridge →</button>
           </div>
         </div>
@@ -339,6 +347,10 @@
           <div class="footer-meta">
             <span>© 2026 Ric Fulop, MIT Center for Bits and Atoms · <strong>VBM × GigaLean</strong> · Open-Source MIT License</span>
             <div class="footer-links">
+              <a href="#api-mcp" id="footer-api-link">API &amp; MCP</a>
+              <a href="#wolfram" id="footer-wolfram-link">Wolfram Paclet</a>
+              <a href="/.well-known/mcp.json" target="_blank" rel="noopener">mcp.json</a>
+              <a href="/openapi.json" target="_blank" rel="noopener">OpenAPI</a>
               <a href="#local-bridge" id="footer-bridge-link">Install Local Bridge</a>
               <a href="/api/local-bridge/script" download="vbm_local_bridge.py">Download Bridge Script</a>
               <a href="https://gigalean.org" target="_blank" rel="noopener">gigalean.org</a>
@@ -673,6 +685,210 @@
     </div>
     <div class="drawer-body" id="paper-drawer-body">
       <div class="dag-empty">Loading verified paper results…</div>
+    </div>
+  </aside>
+
+  <!-- Slide-over Headless API, MCP & Wolfram Drawer -->
+  <aside id="api-drawer" class="drawer drawer--wide hidden" role="dialog" aria-modal="true" aria-labelledby="api-drawer-title">
+    <div class="drawer-header">
+      <div>
+        <h2 id="api-drawer-title" class="drawer-title">Headless API, MCP &amp; Wolfram</h2>
+        <p class="drawer-sub">Deterministic Lean 4.37.1 + Mathlib 4 verification (<code>trustLevel := 0</code>), <code>turbo-lean</code> audit, T4 screening, and persistent <code>.olean</code> DAGs — zero LLM keys required.</p>
+      </div>
+      <button id="api-close-btn" class="icon-btn" type="button" aria-label="Close API &amp; MCP drawer">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 6L6 18M6 6l12 12"/>
+        </svg>
+      </button>
+    </div>
+    <div class="paper-tabs" role="tablist" aria-label="Headless integration guides">
+      <button type="button" class="paper-tab is-active" data-api-tab="mcp" role="tab" aria-selected="true">MCP Server (/mcp/v1)</button>
+      <button type="button" class="paper-tab" data-api-tab="rest" role="tab" aria-selected="false">REST API (/api/v1)</button>
+      <button type="button" class="paper-tab" data-api-tab="wolfram" role="tab" aria-selected="false">Wolfram &amp; LeanLink</button>
+    </div>
+    <div class="drawer-body" id="api-drawer-body">
+      <!-- Tab 1: Streamable HTTP MCP -->
+      <section class="api-panel" data-api-panel="mcp">
+        <div class="api-card">
+          <div class="label-between">
+            <h3 class="settings-heading">Streamable HTTP MCP (2025-11-25)</h3>
+            <span class="badge badge--emerald">10 tools · 3 resources</span>
+          </div>
+          <p class="settings-note">Connect any MCP-capable coding agent, research harness, or Wolfram AgentTools stack directly to VBM alongside <a href="https://gigalean.org/#mcp" target="_blank" rel="noopener">GigaLean MCP</a> (<code>https://api.gigalean.org/mcp/v1</code>). Anonymous access works out of the box; pass <code>X-VBM-Api-Key</code> for 5× rate limits.</p>
+          <div class="api-endpoint-row">
+            <code class="api-endpoint-pill mono">https://vbm.gigalean.org/mcp/v1</code>
+            <button type="button" class="ghost-btn btn-xs" data-copy-code="vbm-mcp-url">Copy URL</button>
+            <a class="ghost-btn btn-xs" href="/.well-known/mcp.json" target="_blank" rel="noopener">/.well-known/mcp.json ↗</a>
+            <a class="ghost-btn btn-xs" href="/openapi.json" target="_blank" rel="noopener">OpenAPI ↗</a>
+          </div>
+          <pre id="vbm-mcp-url" class="hidden">https://vbm.gigalean.org/mcp/v1</pre>
+        </div>
+
+        <div class="api-card">
+          <div class="api-code-head">
+            <span class="field-label">Claude Code (pair GigaLean + VBM MCP)</span>
+            <button type="button" class="ghost-btn btn-xs" data-copy-code="api-code-claude">Copy</button>
+          </div>
+          <pre id="api-code-claude" class="api-code-pre mono">claude mcp add --transport http gigalean https://api.gigalean.org/mcp/v1
+claude mcp add --transport http vbm https://vbm.gigalean.org/mcp/v1</pre>
+
+          <div class="api-code-head">
+            <span class="field-label">Cursor / Windsurf / Claude Desktop (<code>mcp.json</code>)</span>
+            <button type="button" class="ghost-btn btn-xs" data-copy-code="api-code-cursor">Copy</button>
+          </div>
+          <pre id="api-code-cursor" class="api-code-pre mono">{
+  "mcpServers": {
+    "gigalean": { "url": "https://api.gigalean.org/mcp/v1" },
+    "vbm":      { "url": "https://vbm.gigalean.org/mcp/v1" }
+  }
+}</pre>
+
+          <div class="api-code-head">
+            <span class="field-label">Codex CLI (<code>~/.codex/config.toml</code>)</span>
+            <button type="button" class="ghost-btn btn-xs" data-copy-code="api-code-codex">Copy</button>
+          </div>
+          <pre id="api-code-codex" class="api-code-pre mono">[mcp_servers.gigalean]
+url = "https://api.gigalean.org/mcp/v1"
+
+[mcp_servers.vbm]
+url = "https://vbm.gigalean.org/mcp/v1"</pre>
+        </div>
+
+        <div class="api-card">
+          <h3 class="settings-heading">Available MCP Tools</h3>
+          <table class="api-table">
+            <thead>
+              <tr><th>Tool</th><th>Purpose</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>vbm_health</code></td><td>Lean 4.37.1 + Mathlib 4 daemon readiness, loaded base modules, <code>turbo-lean</code> status</td></tr>
+              <tr><td><code>vbm_verify_lean</code></td><td>Stateless <code>T0</code> kernel verification (<code>admit=false</code>) or persistent <code>.olean</code> DAG admission (<code>admit=true</code>)</td></tr>
+              <tr><td><code>vbm_turbo_audit</code></td><td>Deterministic spec alignment + <code>turbo-lean</code> ~12 ms vacuity/falsification/quarantine receipt</td></tr>
+              <tr><td><code>vbm_t4_screen</code></td><td>Sandboxed numerical &amp; counterexample conjecture screener before Lean proof search</td></tr>
+              <tr><td><code>vbm_dag_get</code></td><td>Inspect active/withdrawn nodes, directed dependency edges, axioms, and <code>scope_sha256</code></td></tr>
+              <tr><td><code>vbm_dag_withdraw</code></td><td>Cascade-withdraw a block and all transitive dependents in milliseconds</td></tr>
+              <tr><td><code>vbm_dag_restore</code></td><td>Restore withdrawn block(s) and optionally transitive dependents into active scope</td></tr>
+              <tr><td><code>vbm_probe_retired</code></td><td>Confirm Lean 4.37.1 rejects any proof citing a retired <code>Stored.*</code> constant</td></tr>
+              <tr><td><code>vbm_export_bundle</code></td><td>Export portable Lake project (<code>Blocks.lean</code>, <code>lean-toolchain</code>, <code>vbm_manifest.json</code>, <code>recheck_local.sh</code>)</td></tr>
+              <tr><td><code>vbm_gigalean_search</code></td><td>Convenience read-only GigaLean hybrid/type/paper search</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab 2: Headless REST API -->
+      <section class="api-panel hidden" data-api-panel="rest">
+        <div class="api-card">
+          <div class="label-between">
+            <h3 class="settings-heading">Headless REST Endpoints (<code>/api/v1/*</code>)</h3>
+            <a class="ghost-btn btn-xs" href="/openapi.json" target="_blank" rel="noopener">OpenAPI JSON ↗</a>
+          </div>
+          <p class="settings-note">Stable JSON endpoints for notebooks, CI verification, Python scripts, and Wolfram Language. Stateless <code>POST /api/v1/verify</code> runs the live Lean 4.37.1 + Mathlib 4 kernel with zero LLM calls and zero disk mutation; pass <code>admit: true</code> with a <code>session_id</code> to build a persistent <code>.olean</code> DAG.</p>
+          <table class="api-table">
+            <thead>
+              <tr><th>Route</th><th>Description</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>GET /api/v1/health</code></td><td>Toolchain, Mathlib/CSLib status, <code>turbo-lean</code> &amp; API version</td></tr>
+              <tr><td><code>POST /api/v1/verify</code></td><td>Verify Lean 4 declaration (stateless or admit into session DAG)</td></tr>
+              <tr><td><code>POST /api/v1/audit</code></td><td>Statement alignment + <code>turbo-lean</code> vacuity/falsify/quarantine audit</td></tr>
+              <tr><td><code>POST /api/v1/t4/screen</code></td><td>Sandboxed numerical counterexample screener</td></tr>
+              <tr><td><code>GET /api/v1/sessions/{id}/dag</code></td><td>Fetch active/withdrawn nodes, edges, and <code>scope_sha256</code></td></tr>
+              <tr><td><code>POST /api/v1/sessions/{id}/withdraw</code></td><td>Cascade-withdraw by <code>const_name</code> or <code>block_id</code></td></tr>
+              <tr><td><code>POST /api/v1/sessions/{id}/restore</code></td><td>Restore withdrawn block(s)</td></tr>
+              <tr><td><code>POST /api/v1/sessions/{id}/probe-retired</code></td><td>Probe Lean firewall on a retired constant</td></tr>
+              <tr><td><code>GET /api/v1/sessions/{id}/export-bundle</code></td><td>Export locally recheckable Lake project + SHA-256 manifest</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="api-card">
+          <div class="api-code-head">
+            <span class="field-label">Stateless Lean 4.37.1 + Mathlib 4 Verification</span>
+            <button type="button" class="ghost-btn btn-xs" data-copy-code="api-code-curl-verify">Copy</button>
+          </div>
+          <pre id="api-code-curl-verify" class="api-code-pre mono">curl -sS https://vbm.gigalean.org/api/v1/verify \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "lean_code": "theorem Stored.GaussSum (n : Nat) : 2 * (n * (n + 1) / 2) = n * (n + 1) := by omega",
+    "summary": "Twice the n-th triangular number equals n*(n+1)."
+  }' | jq .</pre>
+
+          <div class="api-code-head">
+            <span class="field-label">Admit to Session VBM DAG &amp; Export Local-First Lake Bundle</span>
+            <button type="button" class="ghost-btn btn-xs" data-copy-code="api-code-curl-dag">Copy</button>
+          </div>
+          <pre id="api-code-curl-dag" class="api-code-pre mono">curl -sS https://vbm.gigalean.org/api/v1/verify \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "lean_code": "theorem Stored.GaussSum (n : Nat) : 2 * (n * (n + 1) / 2) = n * (n + 1) := by omega",
+    "session_id": "my_lab_session_01",
+    "admit": true
+  }' | jq '{ok, trust_level, olean_sha256, active: .dag.active_count}'
+
+curl -sS 'https://vbm.gigalean.org/api/v1/sessions/my_lab_session_01/export-bundle' | jq '.files | keys'</pre>
+        </div>
+      </section>
+
+      <!-- Tab 3: Wolfram Language & LeanLink -->
+      <section class="api-panel hidden" data-api-panel="wolfram">
+        <div class="api-card">
+          <div class="label-between">
+            <h3 class="settings-heading">MITCBA/GigaLean Wolfram Paclet</h3>
+            <span class="badge badge--cyan">Wolfram 14/15 · LeanLink</span>
+          </div>
+          <p class="settings-note">Pure Wolfram Language client for both <strong>GigaLean</strong> (<code>api.gigalean.org</code>) and <strong>VBM</strong> (<code>vbm.gigalean.org</code>): returns native <code>Association</code>, <code>Dataset</code>, and <code>Graph</code> objects, registers native <code>LLMTool</code>s for Wolfram 15 Notebook Assistant / Chatbook, and auto-bridges with <a href="https://github.com/WolframInstitute/LeanLink" target="_blank" rel="noopener"><code>Wolfram/LeanLink</code></a> when installed.</p>
+          <div class="api-endpoint-row">
+            <a class="primary-btn btn-xs" href="https://github.com/ricfulop/gigalean-wolfram" target="_blank" rel="noopener">GitHub: ricfulop/gigalean-wolfram ↗</a>
+            <a class="ghost-btn btn-xs" href="https://gigalean.org/#code" target="_blank" rel="noopener">GigaLean Editor Docs ↗</a>
+          </div>
+        </div>
+
+        <div class="api-card">
+          <div class="api-code-head">
+            <span class="field-label">Install &amp; Verify from Any Wolfram Notebook</span>
+            <button type="button" class="ghost-btn btn-xs" data-copy-code="api-code-wl-quick">Copy</button>
+          </div>
+          <pre id="api-code-wl-quick" class="api-code-pre mono">PacletInstall["https://github.com/ricfulop/gigalean-wolfram/releases/latest/download/MITCBA__GigaLean-1.0.0.paclet"];
+Needs["MITCBA`GigaLean`"];
+
+(* 1. Search GigaLean's 12M+ Lean 4 files &amp; check specification traps *)
+GigaLeanTypeSearch["|- _ + _ = _ + _", "Limit" -> 5]
+GigaLeanSpecAudit["theorem sub_add (n : Nat) : n - 1 + 1 = n := by sorry"]
+
+(* 2. Kernel-verify in Lean 4.37.1 + Mathlib 4 and inspect the VBM DAG as a Wolfram Graph *)
+VBMVerifyLean[
+  "theorem Stored.GaussSum (n : Nat) : 2 * (n * (n + 1) / 2) = n * (n + 1) := by omega",
+  "SessionID" -> "wolfram_demo_01",
+  "Admit" -> True
+]
+VBMDag["wolfram_demo_01", "Format" -> "Graph"]</pre>
+
+          <div class="api-code-head">
+            <span class="field-label">Wolfram/LeanLink + Wolfram 15 Notebook Assistant (<code>LLMTool</code>)</span>
+            <button type="button" class="ghost-btn btn-xs" data-copy-code="api-code-wl-leanlink">Copy</button>
+          </div>
+          <pre id="api-code-wl-leanlink" class="api-code-pre mono">(* Equational proof -> LeanLink ProofToLean -> GigaLean SpecAudit -> VBM T0 verification *)
+Needs["Wolfram`LeanLink`"];
+proof = FindEquationalProof[a == c, {a == b, b == c}];
+VBMVerifyProofObject[proof, "SessionID" -> "wolfram_demo_01", "Admit" -> True]
+
+(* Expose GigaLean + VBM as native LLMTools inside Wolfram 15 Notebook Assistant / Chatbook *)
+LLMConfiguration["Tools" -> Join[GigaLeanLLMTools[], VBMLLMTools[]]]</pre>
+
+          <div class="api-code-head">
+            <span class="field-label">Dual-MCP Agent Stack (Wolfram AgentTools + GigaLean + VBM)</span>
+            <button type="button" class="ghost-btn btn-xs" data-copy-code="api-code-wl-dual">Copy</button>
+          </div>
+          <pre id="api-code-wl-dual" class="api-code-pre mono">{
+  "mcpServers": {
+    "wolfram":  { "url": "https://services.wolfram.com/api/mcp" },
+    "gigalean": { "url": "https://api.gigalean.org/mcp/v1" },
+    "vbm":      { "url": "https://vbm.gigalean.org/mcp/v1" }
+  }
+}</pre>
+        </div>
+      </section>
     </div>
   </aside>
 
@@ -1425,6 +1641,6 @@ cd demo/vbm-chat &amp;&amp; VBM_CHAT_ALLOW_LOCAL_CLI=1 VBM_CHAT_LEAN_WORKERS=4 u
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="/static/app.js?v=20261223a"></script>
+  <script type="module" src="/static/app.js?v=20270101a"></script>
 </body>
 </html>
