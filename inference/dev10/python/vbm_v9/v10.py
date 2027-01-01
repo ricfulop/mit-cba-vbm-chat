@@ -15,10 +15,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 import re
 import time
 from typing import Any
 
+from .cslib import resolve_prefer_cslib
 from .protocol import ProbeItem, StoredRef
 
 # P2: Pure propositional/equality plumbing constants emitted by Lean 4.37.1 `simp only [...]`.
@@ -108,6 +110,59 @@ SUBGOAL_OPERATOR_LEMMAS: tuple[tuple[str, tuple[str, ...]], ...] = (
 _QUALIFIED_PUBLIC_RE = re.compile(
     r"\b(?:List|Nat|Int|Array|String|Fin|Option|Bool|Prod|Sum|Eq|And|Or)\.[A-Za-z_][A-Za-z0-9_']*\b"
 )
+_CSLIB_QUALIFIED_PUBLIC_RE = re.compile(
+    r"\bCslib(?:\.[A-Za-z_][A-Za-z0-9_']*)+\b"
+)
+
+# P1 (CSLib): Construct -> targeted CSLib foundation hints when CSLib mode is active.
+CSLIB_SUBGOAL_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "TimeM",
+        (
+            "Cslib.Algorithms.Lean.TimeM.pure",
+            "Cslib.Algorithms.Lean.TimeM.bind",
+            "Cslib.Algorithms.Lean.TimeM.tick",
+        ),
+    ),
+    (
+        "FinAcc",
+        (
+            "Cslib.Automata.DA.FinAcc",
+            "Cslib.Automata.DA.FinAcc.run",
+        ),
+    ),
+    (
+        "IsBisimulation",
+        (
+            "Cslib.LTS.IsBisimulation",
+            "Cslib.LTS.Bisimilar",
+            "Cslib.LTS.TraceEq",
+        ),
+    ),
+    (
+        "Bisimilar",
+        (
+            "Cslib.LTS.IsBisimulation",
+            "Cslib.LTS.Bisimilar",
+        ),
+    ),
+    (
+        "TraceEq",
+        (
+            "Cslib.LTS.TraceEq",
+            "Cslib.LTS.Bisimilar",
+        ),
+    ),
+    (
+        "CCS",
+        (
+            "Cslib.CCS.Process",
+            "Cslib.CCS.Tr",
+            "Cslib.CCS.Terminated",
+        ),
+    ),
+)
+
 _HEAD_SYMBOL_RE = re.compile(
     r"(?:[A-Z][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_']*)|\b(?:reverse|length|map|append|foldl|foldr|filter|concat|pow|succ|pred)\b"
 )
@@ -544,6 +599,9 @@ def extract_missing_lemma_queries(
     current_allowed: Iterable[str] = (),
     held: Iterable[str] = (),
     max_queries: int = 10,
+    prefer_cslib: bool | None = None,
+    domain: str | None = None,
+    lake_manifest: str | Path | Mapping[str, Any] | None = None,
 ) -> list[str]:
     """P1: Derive targeted public lemma queries from failed scripts and the stuck Lean subgoal."""
     seen: set[str] = set(current_allowed) | set(SAFE_SIMP_PLUMBING)
@@ -555,13 +613,36 @@ def extract_missing_lemma_queries(
             seen.add(name)
             queries.append(name)
 
+    failed_blob = "\n".join(sc for sc in failed_scripts if sc)
+    cslib_active = resolve_prefer_cslib(
+        prefer_cslib,
+        domain=domain,
+        lake_manifest=lake_manifest,
+        goal_statement=goal_statement,
+        diagnostic=stuck_subgoal,
+        failed_code=failed_blob,
+    )
+
     # Source A: Public qualified names already attempted by failed LLM scripts.
     for sc in failed_scripts:
         for nm in _QUALIFIED_PUBLIC_RE.findall(sc or ""):
             _add(nm)
+        if cslib_active:
+            for nm in _CSLIB_QUALIFIED_PUBLIC_RE.findall(sc or ""):
+                _add(nm)
 
-    # Source B: Operator-derived core lemmas matching the stuck subgoal or goal statement.
+    # Source B: CSLib construct hints when CSLib mode is active.
     inspect_text = f"{stuck_subgoal or ''}\n{goal_statement or ''}"
+    if cslib_active:
+        for nm in _CSLIB_QUALIFIED_PUBLIC_RE.findall(inspect_text):
+            _add(nm)
+        for token, lemma_names in CSLIB_SUBGOAL_HINTS:
+            pat = rf"\b{re.escape(token)}\b"
+            if re.search(pat, inspect_text) or re.search(pat, failed_blob):
+                for nm in lemma_names:
+                    _add(nm)
+
+    # Source C: Operator-derived core lemmas matching the stuck subgoal or goal statement.
     for op, lemma_names in SUBGOAL_OPERATOR_LEMMAS:
         if op in inspect_text:
             for nm in lemma_names:
