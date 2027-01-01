@@ -11,23 +11,26 @@ Provides thread-local HTTPS keep-alive RPCs over /mcp/v1 with:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 import http.client
 import json
 import os
+from pathlib import Path
 import re
 import ssl
 import threading
 import time
 from typing import Any
 
+from .cslib import serialize_lake_manifest
 from .protocol import RELEASE_VERSION
 
 DEFAULT_GIGALEAN_HOST = "api.gigalean.org"
 DEFAULT_GIGALEAN_PORT = 443
 DEFAULT_GIGALEAN_UA = f"vbm-v9-standard/{RELEASE_VERSION}"
 MAX_BATCH_ITEMS = 256
+MAX_TYPE_SEARCH_BATCH_QUERIES = 16
 
 
 class GigaLeanError(RuntimeError):
@@ -55,7 +58,7 @@ class GigaLeanTiming:
 
 @dataclass(frozen=True)
 class GigaLeanHit:
-    """One declaration hit returned by gigalean_type_search."""
+    """One declaration hit returned by GigaLean search/retrieval RPCs."""
 
     name: str
     kind: str = ""
@@ -66,6 +69,11 @@ class GigaLeanHit:
     source_header: str = ""
     is_private: bool = False
     head_sha: str | None = None
+    is_mathlib_core: bool = False
+    is_cslib_core: bool = False
+    is_foundation_core: bool = False
+    sorry_free: bool | None = None
+    trust_level: str = ""
 
 
 @dataclass(frozen=True)
@@ -78,6 +86,51 @@ class GigaLeanSearchResult:
     timing: GigaLeanTiming
     decl_count: int | None = None
     repo_count: int | None = None
+    prefer_cslib: bool | None = None
+
+
+@dataclass(frozen=True)
+class GigaLeanTypeSearchBatchResult:
+    """Result envelope for gigalean_type_search_batch."""
+
+    queries: tuple[str, ...]
+    snapshot_id: str | None
+    merged_hits: tuple[GigaLeanHit, ...]
+    results: tuple[dict[str, Any], ...]
+    timing: GigaLeanTiming
+    prefer_cslib: bool | None = None
+
+
+@dataclass(frozen=True)
+class GigaLeanHybridSearchResult:
+    """Result envelope for gigalean_hybrid_search."""
+
+    query: str
+    snapshot_id: str | None
+    declarations: tuple[GigaLeanHit, ...]
+    directly_callable: tuple[GigaLeanHit, ...]
+    external_reference: tuple[GigaLeanHit, ...]
+    modules: tuple[dict[str, Any], ...]
+    papers: tuple[dict[str, Any], ...]
+    timing: GigaLeanTiming
+    prefer_cslib: bool | None = None
+    mathlib_core_count: int = 0
+    cslib_core_count: int = 0
+
+
+@dataclass(frozen=True)
+class GigaLeanSubgoalRetrieveResult:
+    """Result envelope for gigalean_subgoal_retrieve."""
+
+    snapshot_id: str | None
+    generated_queries: tuple[str, ...]
+    directly_callable: tuple[GigaLeanHit, ...]
+    external_reference: tuple[GigaLeanHit, ...]
+    merged_hits: tuple[GigaLeanHit, ...]
+    timing: GigaLeanTiming
+    prefer_cslib: bool | None = None
+    mathlib_core_count: int = 0
+    cslib_core_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -202,6 +255,9 @@ class GigaLeanClient:
         user_agent: str = DEFAULT_GIGALEAN_UA,
         offline: bool | None = None,
         pinned_snapshot_id: str | None = None,
+        prefer_cslib: bool | None = None,
+        lake_manifest: str | Path | Mapping[str, Any] | None = None,
+        domain: str | None = None,
     ) -> None:
         self.host = host
         self.port = port
@@ -210,6 +266,11 @@ class GigaLeanClient:
         env_offline = os.environ.get("VBM_OFFLINE", "").strip().lower() in ("1", "true", "yes")
         self.offline = env_offline if offline is None else bool(offline)
         self.pinned_snapshot_id = pinned_snapshot_id
+        self.prefer_cslib: bool | None = prefer_cslib
+        self.lake_manifest_json: str | None = (
+            serialize_lake_manifest(lake_manifest) if lake_manifest is not None else None
+        )
+        self.domain: str | None = domain
         self.stats = GigaLeanStats()
         self._tls_ctx = ssl.create_default_context()
         self._local = threading.local()
@@ -367,6 +428,73 @@ class GigaLeanClient:
             timing=timing,
         )
 
+    @staticmethod
+    def _parse_hits(
+        raw_hits: Any,
+        *,
+        default_repo: str = "",
+        exclude_private: bool = True,
+    ) -> tuple[GigaLeanHit, ...]:
+        if not isinstance(raw_hits, list):
+            return ()
+        hits: list[GigaLeanHit] = []
+        for h in raw_hits:
+            if not isinstance(h, dict):
+                continue
+            is_priv = bool(h.get("is_private", False))
+            if exclude_private and is_priv:
+                continue
+            name = str(h.get("name") or h.get("qualified_name") or "")
+            if not name:
+                continue
+            sorry_free_raw = h.get("sorry_free")
+            sorry_free = bool(sorry_free_raw) if isinstance(sorry_free_raw, bool) else None
+            is_mathlib = bool(h.get("is_mathlib_core", False))
+            is_cslib = bool(h.get("is_cslib_core", False))
+            is_foundation = bool(h.get("is_foundation_core", is_mathlib))
+            hits.append(
+                GigaLeanHit(
+                    name=name,
+                    kind=str(h.get("kind", "")),
+                    repo=str(h.get("repo", default_repo)),
+                    path=str(h.get("path", "")),
+                    decl_id=(str(h["decl_id"]) if h.get("decl_id") else None),
+                    type_sig=str(h.get("type_sig", "")),
+                    source_header=str(h.get("source_header", "")),
+                    is_private=is_priv,
+                    head_sha=(str(h["head_sha"]) if h.get("head_sha") else None),
+                    is_mathlib_core=is_mathlib,
+                    is_cslib_core=is_cslib,
+                    is_foundation_core=is_foundation,
+                    sorry_free=sorry_free,
+                    trust_level=str(h.get("trust_level", "")),
+                )
+            )
+        return tuple(hits)
+
+    def _resolve_cslib_wire_args(
+        self,
+        *,
+        domain: str | None = None,
+        prefer_cslib: bool | None = None,
+        lake_manifest: str | Path | Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        extra: dict[str, Any] = {}
+        eff_domain = domain if domain is not None else self.domain
+        if eff_domain:
+            extra["domain"] = eff_domain
+        eff_prefer_cslib = prefer_cslib if prefer_cslib is not None else self.prefer_cslib
+        if eff_prefer_cslib is not None:
+            extra["prefer_cslib"] = bool(eff_prefer_cslib)
+        eff_manifest = (
+            serialize_lake_manifest(lake_manifest)
+            if lake_manifest is not None
+            else self.lake_manifest_json
+        )
+        if eff_manifest:
+            extra["lake_manifest"] = eff_manifest
+        return extra
+
     def type_search(
         self,
         query: str,
@@ -375,7 +503,13 @@ class GigaLeanClient:
         domain: str | None = None,
         kind: str | None = None,
         exclude_private: bool = True,
+        prefer_mathlib: bool | None = None,
+        prefer_cslib: bool | None = None,
+        lake_manifest: str | Path | Mapping[str, Any] | None = None,
+        sorry_free: bool | None = None,
+        t0_only: bool | None = None,
         include_upstream: bool = False,
+        include_compiled: bool | None = None,
         lean_version: str | None = None,
         commit_sha: str | None = None,
         limit: int = 12,
@@ -388,51 +522,335 @@ class GigaLeanClient:
         }
         if repo:
             args["repo"] = repo
-        if domain:
-            args["domain"] = domain
         if kind:
             args["kind"] = kind
+        if prefer_mathlib is not None:
+            args["prefer_mathlib"] = bool(prefer_mathlib)
+        if sorry_free is not None:
+            args["sorry_free"] = bool(sorry_free)
+        if t0_only is not None:
+            args["t0_only"] = bool(t0_only)
+        if include_compiled is not None:
+            args["include_compiled"] = bool(include_compiled)
         if lean_version:
             args["lean_version"] = lean_version
         if commit_sha:
             args["commit_sha"] = commit_sha
+        args.update(
+            self._resolve_cslib_wire_args(
+                domain=domain,
+                prefer_cslib=prefer_cslib,
+                lake_manifest=lake_manifest,
+            )
+        )
 
         data, timing = self._mcp("gigalean_type_search", args)
         snap = data.get("snapshot_id") or timing.snapshot_id
         if self.pinned_snapshot_id is None and snap:
             self.pinned_snapshot_id = snap
         raw_hits = data.get("hits") or data.get("results") or []
-        hits: list[GigaLeanHit] = []
-        for h in raw_hits:
-            if not isinstance(h, dict):
-                continue
-            is_priv = bool(h.get("is_private", False))
-            if exclude_private and is_priv:
-                continue
-            name = str(h.get("name") or h.get("qualified_name") or "")
-            if not name:
-                continue
-            hits.append(
-                GigaLeanHit(
-                    name=name,
-                    kind=str(h.get("kind", "")),
-                    repo=str(h.get("repo", repo or "")),
-                    path=str(h.get("path", "")),
-                    decl_id=(str(h["decl_id"]) if h.get("decl_id") else None),
-                    type_sig=str(h.get("type_sig", "")),
-                    source_header=str(h.get("source_header", "")),
-                    is_private=is_priv,
-                    head_sha=(str(h["head_sha"]) if h.get("head_sha") else None),
-                )
-            )
+        hits = self._parse_hits(
+            raw_hits, default_repo=repo or "", exclude_private=exclude_private
+        )
         idx_stats = data.get("index_stats") or {}
+        resp_prefer_cslib = (
+            bool(data["prefer_cslib"]) if isinstance(data.get("prefer_cslib"), bool) else None
+        )
         return GigaLeanSearchResult(
             query=query,
             snapshot_id=snap,
-            hits=tuple(hits),
+            hits=hits,
             timing=timing,
             decl_count=idx_stats.get("decl_count"),
             repo_count=idx_stats.get("repo_count"),
+            prefer_cslib=resp_prefer_cslib,
+        )
+
+    def type_search_batch(
+        self,
+        queries: Sequence[str],
+        *,
+        repo: str | None = None,
+        domain: str | None = None,
+        kind: str | None = None,
+        exclude_private: bool = True,
+        prefer_mathlib: bool = True,
+        prefer_cslib: bool | None = None,
+        lake_manifest: str | Path | Mapping[str, Any] | None = None,
+        sorry_free: bool = True,
+        t0_only: bool = False,
+        lean_version: str | None = None,
+        commit_sha: str | None = None,
+        snapshot_id: str | None = None,
+        include_upstream: bool = False,
+        include_compiled: bool = True,
+        deduplicate: bool = True,
+        limit_per_query: int = 6,
+        merged_limit: int = 12,
+    ) -> GigaLeanTypeSearchBatchResult:
+        """Run batched type/conclusion/name search in a single snapshot-pinned MCP RPC."""
+        clean_queries = [str(q).strip() for q in queries if str(q).strip()]
+        if not clean_queries:
+            return GigaLeanTypeSearchBatchResult(
+                queries=(),
+                snapshot_id=snapshot_id or self.pinned_snapshot_id,
+                merged_hits=(),
+                results=(),
+                timing=GigaLeanTiming(wall_ms=0.0, server_db_ms=0.0, server_total_ms=0.0),
+                prefer_cslib=prefer_cslib if prefer_cslib is not None else self.prefer_cslib,
+            )
+        if len(clean_queries) > MAX_TYPE_SEARCH_BATCH_QUERIES:
+            raise ValueError(
+                f"type_search_batch supports at most {MAX_TYPE_SEARCH_BATCH_QUERIES} queries"
+            )
+        args: dict[str, Any] = {
+            "queries": clean_queries,
+            "exclude_private": bool(exclude_private),
+            "prefer_mathlib": bool(prefer_mathlib),
+            "sorry_free": bool(sorry_free),
+            "t0_only": bool(t0_only),
+            "include_upstream": bool(include_upstream),
+            "include_compiled": bool(include_compiled),
+            "deduplicate": bool(deduplicate),
+            "limit_per_query": max(1, min(50, int(limit_per_query))),
+            "merged_limit": max(1, min(100, int(merged_limit))),
+        }
+        if repo:
+            args["repo"] = repo
+        if kind:
+            args["kind"] = kind
+        if lean_version:
+            args["lean_version"] = lean_version
+        if commit_sha:
+            args["commit_sha"] = commit_sha
+        eff_snap = snapshot_id if snapshot_id is not None else self.pinned_snapshot_id
+        if eff_snap:
+            args["snapshot_id"] = eff_snap
+        args.update(
+            self._resolve_cslib_wire_args(
+                domain=domain,
+                prefer_cslib=prefer_cslib,
+                lake_manifest=lake_manifest,
+            )
+        )
+
+        data, timing = self._mcp("gigalean_type_search_batch", args)
+        snap = data.get("snapshot_id") or timing.snapshot_id
+        if self.pinned_snapshot_id is None and snap:
+            self.pinned_snapshot_id = snap
+        merged = self._parse_hits(
+            data.get("merged_hits") or [],
+            default_repo=repo or "",
+            exclude_private=exclude_private,
+        )
+        raw_per_q = data.get("results") or []
+        per_q_list: list[dict[str, Any]] = []
+        for r in raw_per_q:
+            if not isinstance(r, dict):
+                continue
+            if exclude_private and isinstance(r.get("hits"), list):
+                filtered_hits = [
+                    h
+                    for h in r["hits"]
+                    if not (isinstance(h, dict) and bool(h.get("is_private", False)))
+                ]
+                per_q_list.append({**r, "hits": filtered_hits})
+            else:
+                per_q_list.append(dict(r))
+        per_q = tuple(per_q_list)
+        resp_prefer_cslib = (
+            bool(data["prefer_cslib"]) if isinstance(data.get("prefer_cslib"), bool) else None
+        )
+        return GigaLeanTypeSearchBatchResult(
+            queries=tuple(clean_queries),
+            snapshot_id=snap,
+            merged_hits=merged,
+            results=per_q,
+            timing=timing,
+            prefer_cslib=resp_prefer_cslib,
+        )
+
+    def hybrid_search(
+        self,
+        query: str,
+        *,
+        domain: str | None = None,
+        repo: str | None = None,
+        verified_only: bool = False,
+        prefer_mathlib: bool = True,
+        prefer_cslib: bool | None = None,
+        lake_manifest: str | Path | Mapping[str, Any] | None = None,
+        exclude_private: bool = True,
+        sorry_free: bool = True,
+        t0_only: bool = False,
+        lean_version: str | None = None,
+        commit_sha: str | None = None,
+        snapshot_id: str | None = None,
+        include_upstream: bool = False,
+        limit: int = 12,
+        paper_limit: int = 6,
+    ) -> GigaLeanHybridSearchResult:
+        """Run Stage-1 hybrid retrieval partitioned into directly_callable vs external_reference."""
+        args: dict[str, Any] = {
+            "query": query,
+            "verified_only": bool(verified_only),
+            "prefer_mathlib": bool(prefer_mathlib),
+            "exclude_private": bool(exclude_private),
+            "sorry_free": bool(sorry_free),
+            "t0_only": bool(t0_only),
+            "include_upstream": bool(include_upstream),
+            "limit": max(1, min(100, int(limit))),
+            "paper_limit": max(1, min(50, int(paper_limit))),
+        }
+        if repo:
+            args["repo"] = repo
+        if lean_version:
+            args["lean_version"] = lean_version
+        if commit_sha:
+            args["commit_sha"] = commit_sha
+        eff_snap = snapshot_id if snapshot_id is not None else self.pinned_snapshot_id
+        if eff_snap:
+            args["snapshot_id"] = eff_snap
+        args.update(
+            self._resolve_cslib_wire_args(
+                domain=domain,
+                prefer_cslib=prefer_cslib,
+                lake_manifest=lake_manifest,
+            )
+        )
+
+        data, timing = self._mcp("gigalean_hybrid_search", args)
+        snap = data.get("snapshot_id") or timing.snapshot_id
+        if self.pinned_snapshot_id is None and snap:
+            self.pinned_snapshot_id = snap
+        decls = self._parse_hits(
+            data.get("declarations") or [],
+            default_repo=repo or "",
+            exclude_private=exclude_private,
+        )
+        direct = self._parse_hits(
+            data.get("directly_callable") or [],
+            default_repo=repo or "",
+            exclude_private=exclude_private,
+        )
+        external = self._parse_hits(
+            data.get("external_reference") or [],
+            default_repo=repo or "",
+            exclude_private=exclude_private,
+        )
+        modules = tuple(m for m in (data.get("modules") or []) if isinstance(m, dict))
+        papers = tuple(p for p in (data.get("papers") or []) if isinstance(p, dict))
+        resp_prefer_cslib = (
+            bool(data["prefer_cslib"]) if isinstance(data.get("prefer_cslib"), bool) else None
+        )
+        return GigaLeanHybridSearchResult(
+            query=query,
+            snapshot_id=snap,
+            declarations=decls,
+            directly_callable=direct,
+            external_reference=external,
+            modules=modules,
+            papers=papers,
+            timing=timing,
+            prefer_cslib=resp_prefer_cslib,
+            mathlib_core_count=int(data.get("mathlib_core_count") or 0),
+            cslib_core_count=int(data.get("cslib_core_count") or 0),
+        )
+
+    def subgoal_retrieve(
+        self,
+        *,
+        goal_statement: str = "",
+        diagnostic: str = "",
+        failed_code: str = "",
+        queries: Sequence[str] | None = None,
+        max_queries: int = 4,
+        repo: str | None = None,
+        domain: str | None = None,
+        kind: str | None = None,
+        prefer_mathlib: bool = True,
+        prefer_cslib: bool | None = None,
+        lake_manifest: str | Path | Mapping[str, Any] | None = None,
+        exclude_private: bool = True,
+        sorry_free: bool = True,
+        t0_only: bool = False,
+        lean_version: str | None = None,
+        commit_sha: str | None = None,
+        snapshot_id: str | None = None,
+        include_upstream: bool = False,
+        limit_per_query: int = 4,
+        merged_limit: int = 8,
+    ) -> GigaLeanSubgoalRetrieveResult:
+        """Run single-RTT v10 P1 mid-proof subgoal retrieval with CSLib & manifest support."""
+        args: dict[str, Any] = {
+            "goal_statement": goal_statement,
+            "diagnostic": diagnostic,
+            "failed_code": failed_code,
+            "max_queries": max(1, min(MAX_TYPE_SEARCH_BATCH_QUERIES, int(max_queries))),
+            "prefer_mathlib": bool(prefer_mathlib),
+            "exclude_private": bool(exclude_private),
+            "sorry_free": bool(sorry_free),
+            "t0_only": bool(t0_only),
+            "include_upstream": bool(include_upstream),
+            "limit_per_query": max(1, min(50, int(limit_per_query))),
+            "merged_limit": max(1, min(100, int(merged_limit))),
+        }
+        if queries:
+            clean_q = [str(q).strip() for q in queries if str(q).strip()]
+            if clean_q:
+                args["queries"] = clean_q[:MAX_TYPE_SEARCH_BATCH_QUERIES]
+        if repo:
+            args["repo"] = repo
+        if kind:
+            args["kind"] = kind
+        if lean_version:
+            args["lean_version"] = lean_version
+        if commit_sha:
+            args["commit_sha"] = commit_sha
+        eff_snap = snapshot_id if snapshot_id is not None else self.pinned_snapshot_id
+        if eff_snap:
+            args["snapshot_id"] = eff_snap
+        args.update(
+            self._resolve_cslib_wire_args(
+                domain=domain,
+                prefer_cslib=prefer_cslib,
+                lake_manifest=lake_manifest,
+            )
+        )
+
+        data, timing = self._mcp("gigalean_subgoal_retrieve", args)
+        snap = data.get("snapshot_id") or timing.snapshot_id
+        if self.pinned_snapshot_id is None and snap:
+            self.pinned_snapshot_id = snap
+        direct = self._parse_hits(
+            data.get("directly_callable") or [],
+            default_repo=repo or "",
+            exclude_private=exclude_private,
+        )
+        external = self._parse_hits(
+            data.get("external_reference") or [],
+            default_repo=repo or "",
+            exclude_private=exclude_private,
+        )
+        merged = self._parse_hits(
+            data.get("merged_hits") or [],
+            default_repo=repo or "",
+            exclude_private=exclude_private,
+        )
+        gen_q = tuple(str(q) for q in (data.get("generated_queries") or []) if q)
+        resp_prefer_cslib = (
+            bool(data["prefer_cslib"]) if isinstance(data.get("prefer_cslib"), bool) else None
+        )
+        return GigaLeanSubgoalRetrieveResult(
+            snapshot_id=snap,
+            generated_queries=gen_q,
+            directly_callable=direct,
+            external_reference=external,
+            merged_hits=merged,
+            timing=timing,
+            prefer_cslib=resp_prefer_cslib,
+            mathlib_core_count=int(data.get("mathlib_core_count") or 0),
+            cslib_core_count=int(data.get("cslib_core_count") or 0),
         )
 
     def get_decl(self, decl_id: str) -> tuple[dict[str, Any], GigaLeanTiming]:

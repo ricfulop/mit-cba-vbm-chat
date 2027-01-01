@@ -28,6 +28,13 @@ import threading
 import time
 from typing import Any, Literal
 
+from .cslib import (
+    CslibOverlay,
+    build_lean_paths_with_cslib,
+    discover_cslib_overlay,
+    module_hints_cslib,
+    resolve_cslib_overlay_dir,
+)
 from .protocol import (
     ALLOWED_AXIOMS,
     LEAN_COMMIT,
@@ -44,11 +51,13 @@ from .protocol import (
     ProtocolError,
     RecheckResult,
     StoredRef,
+    compute_manifest_sha256,
     exchange_frame,
     file_sha256,
     remaining_seconds,
     resolve_bin_dir,
     resolve_sysroot,
+    toolchain_from_sysroot,
 )
 from .store import (
     BlockAdmission,
@@ -494,13 +503,57 @@ class VbmLeanVerifierPool:
         rss_limit_bytes: int = DEFAULT_RSS_LIMIT_BYTES,
         max_requests_before_recycle: int = DEFAULT_MAX_REQUESTS_BEFORE_RECYCLE,
         handshake_on_start: bool = True,
+        cslib_overlay_dir: str | Path | None = None,
+        cslib_overlay: CslibOverlay | None = None,
+        auto_discover_cslib: bool = False,
+        require_cslib_toolchain_match: bool = True,
     ) -> None:
         self.elab_mod = elab_mod
         self.kernel_base_mods = tuple(kernel_base_mods)
         self.kernel_base_mods_csv = ",".join(self.kernel_base_mods)
         self.manifest_sha256 = manifest_sha256
-        self.lean_paths = tuple(Path(p) for p in lean_paths)
         self.sysroot = resolve_sysroot(sysroot)
+
+        resolved_overlay: CslibOverlay | None = cslib_overlay
+        if resolved_overlay is not None:
+            expected_tc = toolchain_from_sysroot(self.sysroot)
+            if require_cslib_toolchain_match and (
+                not resolved_overlay.lean_toolchain
+                or resolved_overlay.lean_toolchain.lower() != expected_tc.lower()
+            ):
+                raise ValueError(
+                    f"CSLib overlay toolchain mismatch: overlay {resolved_overlay.root} is pinned to "
+                    f"{resolved_overlay.lean_toolchain!r}, expected {expected_tc!r}"
+                )
+        else:
+            wants_cslib = (
+                cslib_overlay_dir is not None
+                or auto_discover_cslib
+                or module_hints_cslib(elab_mod)
+                or any(module_hints_cslib(m) for m in self.kernel_base_mods)
+            )
+            if wants_cslib:
+                ov_dir = resolve_cslib_overlay_dir(cslib_overlay_dir)
+                if ov_dir is not None:
+                    resolved_overlay = discover_cslib_overlay(
+                        ov_dir,
+                        lean_toolchain=toolchain_from_sysroot(self.sysroot),
+                        require_toolchain_match=require_cslib_toolchain_match,
+                    )
+                elif cslib_overlay_dir is not None:
+                    raise FileNotFoundError(
+                        f"CSLib overlay directory not found: {cslib_overlay_dir}"
+                    )
+        self.cslib_overlay: CslibOverlay | None = resolved_overlay
+        if self.cslib_overlay is not None:
+            self.lean_paths = build_lean_paths_with_cslib(
+                lean_paths,
+                self.cslib_overlay,
+                sysroot=self.sysroot,
+                include_sysroot=False,
+            )
+        else:
+            self.lean_paths = tuple(Path(p) for p in lean_paths)
         self.lean_commit = lean_commit
         self.prune_held = tuple(prune_held)
         self.cwd = Path(cwd).resolve() if cwd is not None else None
@@ -587,6 +640,64 @@ class VbmLeanVerifierPool:
             "probe": set(),
             "audit": set(),
         }
+
+    @classmethod
+    def with_cslib_overlay(
+        cls,
+        *,
+        elab_mod: str,
+        kernel_base_mods: Sequence[str],
+        cslib_overlay_dir: str | Path | None = None,
+        cslib_overlay: CslibOverlay | None = None,
+        lean_paths: Sequence[str | Path] = (),
+        manifest_sha256: str | None = None,
+        manifest_modules: Sequence[str] | None = None,
+        sysroot: str | Path | None = None,
+        require_cslib_toolchain_match: bool = True,
+        **kwargs: Any,
+    ) -> VbmLeanVerifierPool:
+        """Construct a verifier pool wired with a validated CSLib `.olean` overlay and `LEAN_PATH`.
+
+        When `manifest_sha256` is omitted, deterministically hashes `manifest_modules`
+        (defaulting to `[elab_mod, *kernel_base_mods]`) over the merged search paths.
+        """
+        eff_sysroot = resolve_sysroot(sysroot)
+        overlay = (
+            cslib_overlay
+            if cslib_overlay is not None
+            else discover_cslib_overlay(
+                cslib_overlay_dir,
+                lean_toolchain=toolchain_from_sysroot(eff_sysroot),
+                require_toolchain_match=require_cslib_toolchain_match,
+            )
+        )
+        merged_paths = build_lean_paths_with_cslib(
+            lean_paths,
+            overlay,
+            sysroot=eff_sysroot,
+            include_sysroot=True,
+        )
+        eff_manifest_sha = manifest_sha256
+        if eff_manifest_sha is None:
+            if manifest_modules is not None:
+                mods = list(manifest_modules)
+            else:
+                mods = [
+                    m.strip()
+                    for m in (*elab_mod.split(","), *kernel_base_mods)
+                    if m.strip()
+                ]
+            eff_manifest_sha = compute_manifest_sha256(merged_paths, mods)
+        return cls(
+            elab_mod=elab_mod,
+            kernel_base_mods=kernel_base_mods,
+            manifest_sha256=eff_manifest_sha,
+            lean_paths=merged_paths,
+            sysroot=eff_sysroot,
+            cslib_overlay=overlay,
+            require_cslib_toolchain_match=require_cslib_toolchain_match,
+            **kwargs,
+        )
 
     def _clear_loaded_blocks(self, role: Literal["probe", "audit"]) -> None:
         with self._loaded_lock:
@@ -1125,8 +1236,17 @@ def execute_trial_local_path(
     falsify_res: FalsifyOutcome | None = None
     quarantine_res: QuarantineReport | None = None
     gate_active = turbo_lean_gate is not None and turbo_lean_gate.available()
+    pool_overlay = getattr(pool, "cslib_overlay", None)
+    gate_lean_paths = (
+        getattr(pool, "lean_paths", None)
+        if (pool_overlay is not None or module_hints_cslib(base_import))
+        else None
+    )
+    goal_import_header = base_import if module_hints_cslib(base_import) else None
     goal_snippet = (
-        statement_to_theorem_snippet(statement, ident=ident)
+        statement_to_theorem_snippet(
+            statement, ident=ident, import_header=goal_import_header
+        )
         if gate_active and statement.strip()
         else ""
     )
@@ -1179,7 +1299,10 @@ def execute_trial_local_path(
     if gate_active and goal_snippet and turbo_falsify_pre_probe:
         assert turbo_lean_gate is not None
         with recorder.span("audit_kernel_ns"):
-            falsify_res = turbo_lean_gate.falsify(goal_snippet)
+            falsify_res = turbo_lean_gate.falsify(
+                goal_snippet,
+                lean_paths=gate_lean_paths,
+            )
         if falsify_res.falsified:
             cache_serving = CacheAndServing(
                 bank_open_cache_hit=bank_cache_hit,
@@ -1274,7 +1397,10 @@ def execute_trial_local_path(
         ):
             assert turbo_lean_gate is not None
             with recorder.span("audit_kernel_ns"):
-                falsify_res = turbo_lean_gate.falsify(goal_snippet)
+                falsify_res = turbo_lean_gate.falsify(
+                    goal_snippet,
+                    lean_paths=gate_lean_paths,
+                )
             if falsify_res.falsified:
                 witness_str = json.dumps(falsify_res.witness) if falsify_res.witness else "counterexample found"
                 feedback = (
