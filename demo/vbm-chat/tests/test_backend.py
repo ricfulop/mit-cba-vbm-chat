@@ -2254,15 +2254,10 @@ def test_cslib_demos_structure_run_prefer_cslib_and_surgical_cascade(tmp_path):
         "cslib-handshake-ccs",
         "cslib-verified-mergesort",
     ]
-    # Ordered right after mega-demos at the top of the catalog
-    assert [sc.category for sc in scenarios[:6]] == [
-        "mega-demos",
-        "mega-demos",
-        "cslib",
-        "cslib",
-        "cslib",
-        "cslib",
-    ]
+    # Ordered right between physics and pre-verified code demos
+    ordered_cats = list(dict.fromkeys(sc.category for sc in scenarios))
+    assert ordered_cats.index("physics") + 1 == ordered_cats.index("cslib")
+    assert ordered_cats.index("cslib") + 1 == ordered_cats.index("code")
 
     class TrapAwareVerifier(FakeVerifier):
         async def verify_theorem_async(self, ident, code, **kwargs):

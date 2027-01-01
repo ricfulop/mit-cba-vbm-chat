@@ -1209,22 +1209,22 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
 )
 
 _CATEGORY_ORDER = {
-    "mega-demos": -2,
-    "cslib": -1,
+    "mega-demos": -1,
     "physics": 0,
-    "code": 1,
-    "blind-spots": 2,
-    "killer-apps": 3,
-    "scale": 4,
-    "paper": 5,
-    "hardware": 6,
-    "aerospace": 7,
-    "biomed": 8,
-    "energy": 9,
-    "ai-safety": 10,
-    "zk-finance-rf": 11,
-    "gnc-orbital": 12,
-    "cba-innovations": 13,
+    "cslib": 1,
+    "code": 2,
+    "blind-spots": 3,
+    "killer-apps": 4,
+    "scale": 5,
+    "paper": 6,
+    "hardware": 7,
+    "aerospace": 8,
+    "biomed": 9,
+    "energy": 10,
+    "ai-safety": 11,
+    "zk-finance-rf": 12,
+    "gnc-orbital": 13,
+    "cba-innovations": 14,
 }
 _SCENARIOS = tuple(
     sorted(

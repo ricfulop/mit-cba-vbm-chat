@@ -1731,9 +1731,9 @@ function autoResizeTextarea() {
 const SANDBOX_CATEGORIES = [
   { id: "all", label: "All" },
   { id: "mega-demos", label: "Mega-Demos (50–60+ Blocks)" },
-  { id: "cslib", label: "CSLib (Lean CS Library)" },
   { id: "cba-innovations", label: "MIT CBA Innovations" },
   { id: "physics", label: "Physics" },
+  { id: "cslib", label: "CSLib (Lean CS Library)" },
   { id: "code", label: "Pre-Verified Code" },
   { id: "blind-spots", label: "LLM Blind Spots" },
   { id: "killer-apps", label: "Killer Apps" },
