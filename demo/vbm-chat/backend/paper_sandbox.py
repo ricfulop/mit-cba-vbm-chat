@@ -19,6 +19,7 @@ import uuid
 from .applied_verticals_a import APPLIED_EQ_BLOCKS_A, build_applied_verticals_a
 from .applied_verticals_b import APPLIED_EQ_BLOCKS_B, build_applied_verticals_b
 from .cba_innovations_sandboxes import CBA_INNOVATIONS_EQ_BLOCKS, build_cba_innovations_scenarios
+from .cslib_sandboxes import CSLIB_EQ_BLOCKS, build_cslib_scenarios
 from .extra_sandboxes import build_extra_scenarios
 from .gnc_orbital_sandboxes import GNC_ORBITAL_EQ_BLOCKS, build_gnc_orbital_scenarios
 from .gigalean import GigaLeanBridgeError
@@ -82,6 +83,7 @@ class _ScenarioSpec:
     steps: tuple[_StepSpec, ...]
     race_prompt: str = ""
     category: str = "paper"
+    prefer_cslib: bool = False
 
 
 # ----------------------------------------------------------------- Fig 1C: Henon
@@ -1207,7 +1209,8 @@ _SCENARIOS: tuple[_ScenarioSpec, ...] = (
 )
 
 _CATEGORY_ORDER = {
-    "mega-demos": -1,
+    "mega-demos": -2,
+    "cslib": -1,
     "physics": 0,
     "code": 1,
     "blind-spots": 2,
@@ -1227,6 +1230,7 @@ _SCENARIOS = tuple(
     sorted(
         (
             *_SCENARIOS,
+            *build_cslib_scenarios(_StepSpec, _ScenarioSpec),
             *build_physics_scenarios(_StepSpec, _ScenarioSpec),
             *build_extra_scenarios(_StepSpec, _ScenarioSpec),
             *build_applied_verticals_a(_StepSpec, _ScenarioSpec),
@@ -1453,6 +1457,7 @@ SANDBOX_EQ_BLOCKS: dict[str, str] = {
     **GNC_ORBITAL_EQ_BLOCKS,
     **CBA_INNOVATIONS_EQ_BLOCKS,
     **MEGA_DEMO_EQ_BLOCKS,
+    **CSLIB_EQ_BLOCKS,
 }
 
 
@@ -1784,8 +1789,11 @@ async def stream_sandbox_turn(
         db_ms = None
         gl_err = None
         try:
+            gl_kwargs: dict[str, Any] = {"mode": "hybrid", "limit": 6}
+            if spec.prefer_cslib:
+                gl_kwargs["prefer_cslib"] = True
             gl_res = await asyncio.wait_for(
-                gigalean.search(spec.gigalean_query, mode="hybrid", limit=6),
+                gigalean.search(spec.gigalean_query, **gl_kwargs),
                 timeout=6.0,
             )
             hits = gl_res.hits

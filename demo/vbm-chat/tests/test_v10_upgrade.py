@@ -522,3 +522,155 @@ def test_native_batch_typesearch_single_rtt_and_prefer_mathlib(tmp_path: Path):
 
     asyncio.run(_run())
 
+
+def test_cslib_prefer_cslib_bridge_and_overlay_path_assembly(tmp_path: Path):
+    import json as _json
+    from backend.gigalean import is_cslib_hit, merge_hits
+    from backend.lean_daemon import _resolve_lean_paths_and_cslib
+
+    cslib_hit = GigaLeanHit(
+        name="Cslib.Automata.DA.FinAcc",
+        kind="structure",
+        repo="leanprover/cslib",
+        type_sig="Type",
+        trust_level="verified_core",
+        sorry_free=True,
+    )
+    ext_hit = GigaLeanHit(
+        name="Other.Automata.DFA",
+        kind="structure",
+        repo="someone/other-repo",
+        type_sig="Type",
+        trust_level="verified_core",
+        sorry_free=True,
+    )
+    assert is_cslib_hit(cslib_hit) is True
+    assert is_cslib_hit(ext_hit) is False
+    ranked = merge_hits([[ext_hit, cslib_hit]], 4, prefer_mathlib=True, prefer_cslib=True)
+    assert ranked[0].name == "Cslib.Automata.DA.FinAcc"
+
+    async def _run() -> None:
+        seen: list[tuple[str, str, Any]] = []
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            if req.method == "POST":
+                seen.append((req.method, req.url.path, _json.loads(req.content.decode("utf-8"))))
+                return httpx.Response(
+                    200,
+                    json={
+                        "ok": True,
+                        "snapshot_id": "snap-cslib",
+                        "declarations": [
+                            {
+                                "name": "Cslib.LTS.Bisimilarity",
+                                "kind": "def",
+                                "repo": "leanprover/cslib",
+                                "path": "Cslib/Foundations/Semantics/LTS/Bisimulation.lean",
+                                "type_sig": "Prop",
+                                "trust_level": "verified_core",
+                                "sorry_free": True,
+                            }
+                        ],
+                        "papers": [],
+                        "merged_hits": [
+                            {
+                                "name": "Cslib.LTS.Bisimilarity",
+                                "kind": "def",
+                                "repo": "leanprover/cslib",
+                                "path": "Cslib/Foundations/Semantics/LTS/Bisimulation.lean",
+                                "type_sig": "Prop",
+                                "trust_level": "verified_core",
+                                "sorry_free": True,
+                            }
+                        ],
+                    },
+                )
+            seen.append((req.method, req.url.path, dict(req.url.params)))
+            return httpx.Response(200, json={"snapshot_id": "snap-cslib", "hits": []})
+
+        async with httpx.AsyncClient(base_url="https://api.gigalean.org", transport=httpx.MockTransport(handler)) as client:
+            settings = _test_settings(tmp_path, gigalean_offline=False, search_cache_ttl_s=60.0)
+            bridge = GigaLeanBridge(settings, client=client)
+
+            # Cache key must isolate prefer_cslib=False/None vs prefer_cslib=True
+            await bridge.search("Bisimilarity", mode="hybrid", limit=4, prefer_cslib=False)
+            await bridge.search("Bisimilarity", mode="hybrid", limit=4, prefer_cslib=True)
+            assert len(seen) == 2
+            assert seen[0][2].get("prefer_cslib") is False
+            assert seen[1][2].get("prefer_cslib") is True
+
+            await bridge.search("Bisimilarity", mode="typesearch", limit=4, prefer_cslib=True)
+            assert seen[2][0] == "GET" and seen[2][2].get("prefer_cslib") == "true"
+
+            await bridge.search_types_batch(["Cslib.LTS.Bisimilarity"], prefer_cslib=True)
+            assert seen[3][1] == "/api/v1/typesearch/batch"
+            assert seen[3][2].get("prefer_cslib") is True
+
+            # Auto-detect Cslib hint inside retrieve_subgoal_lemmas
+            await bridge.retrieve_subgoal_lemmas(
+                "Cslib.LTS.Bisimilarity lts s1 s2",
+                "⊢ Cslib.LTS.Bisimilarity lts s1 s2",
+                max_queries=2,
+                limit=4,
+            )
+            assert seen[4][1] == "/api/v1/subgoal-retrieve"
+            assert seen[4][2].get("prefer_cslib") is True
+
+    asyncio.run(_run())
+
+    # Optional CSLib overlay merges paths while keeping sysroot last and failing soft when mismatched
+    base_dir = tmp_path / "base_olean"
+    base_dir.mkdir()
+    sysroot = tmp_path / "toolchains" / "leanprover--lean4---v4.37.1"
+    (sysroot / "lib" / "lean").mkdir(parents=True)
+
+    good_overlay = tmp_path / "cslib_good"
+    cslib_lib = good_overlay / ".lake" / "build" / "lib" / "lean"
+    cslib_lib.mkdir(parents=True)
+    (cslib_lib / "Cslib.olean").write_bytes(b"fake-olean")
+    (good_overlay / "lean-toolchain").write_text("leanprover/lean4:v4.37.1\n", encoding="utf-8")
+
+    s_good = _test_settings(
+        tmp_path,
+        lean_sysroot=sysroot,
+        lean_path_override=str(base_dir),
+        base_mods=("Init",),
+        cslib_overlay_dir=good_overlay,
+    )
+    paths, ready = _resolve_lean_paths_and_cslib(s_good)
+    assert ready is True
+    assert cslib_lib.resolve() in [p.resolve() for p in paths]
+    assert paths[-1].resolve() == (sysroot / "lib" / "lean").resolve()
+
+    # Toolchain mismatch fails soft when Cslib is NOT in base_mods
+    bad_overlay = tmp_path / "cslib_bad"
+    bad_lib = bad_overlay / ".lake" / "build" / "lib" / "lean"
+    bad_lib.mkdir(parents=True)
+    (bad_lib / "Cslib.olean").write_bytes(b"fake-olean")
+    (bad_overlay / "lean-toolchain").write_text("leanprover/lean4:v4.29.0-rc8\n", encoding="utf-8")
+
+    s_soft = _test_settings(
+        tmp_path,
+        lean_sysroot=sysroot,
+        lean_path_override=str(base_dir),
+        base_mods=("Init",),
+        cslib_overlay_dir=bad_overlay,
+    )
+    paths_soft, ready_soft = _resolve_lean_paths_and_cslib(s_soft)
+    assert ready_soft is False
+    assert bad_lib.resolve() not in [p.resolve() for p in paths_soft]
+
+    # Toolchain mismatch fails closed when Cslib IS explicitly in base_mods
+    s_strict = _test_settings(
+        tmp_path,
+        lean_sysroot=sysroot,
+        lean_path_override=str(base_dir),
+        base_mods=("Cslib",),
+        cslib_overlay_dir=bad_overlay,
+    )
+    try:
+        _resolve_lean_paths_and_cslib(s_strict)
+        raise AssertionError("expected ValueError on toolchain mismatch when Cslib is in base_mods")
+    except ValueError as exc:
+        assert "toolchain mismatch" in str(exc).lower()
+

@@ -381,6 +381,8 @@ def create_app(
     @app.get("/api/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
         mathlib = "Mathlib" in settings.base_mods
+        cslib_loaded = any(m == "Cslib" or m.startswith("Cslib.") for m in settings.base_mods)
+        cslib_overlay_ready = False
         base_mods = list(settings.base_mods)
         base_consts = 0
         err = lean_state.error
@@ -388,6 +390,8 @@ def create_app(
             try:
                 h = await asyncio.wait_for(asyncio.to_thread(verifier.health), timeout=5.0)
                 mathlib = bool(h.get("mathlib_loaded", mathlib))
+                cslib_loaded = bool(h.get("cslib_loaded", cslib_loaded))
+                cslib_overlay_ready = bool(h.get("cslib_overlay_ready", cslib_overlay_ready))
                 if isinstance(h.get("base_mods"), list):
                     base_mods = [str(m) for m in h["base_mods"]]
                 base_consts = int(h.get("base_const_count", 0) or 0)
@@ -402,6 +406,8 @@ def create_app(
             lean_commit=LEAN_COMMIT,
             base_mods=base_mods,
             mathlib_loaded=mathlib,
+            cslib_loaded=cslib_loaded,
+            cslib_overlay_ready=cslib_overlay_ready,
             base_const_count=base_consts,
             daemon_error=err,
             models=llm.model_status(),

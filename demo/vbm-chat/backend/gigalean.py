@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from vbm_v9.cslib import is_cslib_core_repo, source_hints_cslib
 from vbm_v9.v10 import extract_missing_lemma_queries
 
 from .config import Settings
@@ -236,6 +237,11 @@ def is_mathlib_hit(hit: GigaLeanHit) -> bool:
     return False
 
 
+def is_cslib_hit(hit: GigaLeanHit) -> bool:
+    """True when a GigaLean hit originates from ``leanprover/cslib``."""
+    return is_cslib_core_repo(hit.repo)
+
+
 def partition_hits(hits: Sequence[GigaLeanHit]) -> tuple[list[GigaLeanHit], list[GigaLeanHit]]:
     """Split declaration hits into (directly_usable_mathlib_hits, external_reference_hits)."""
     mathlib_hits: list[GigaLeanHit] = []
@@ -250,16 +256,28 @@ def partition_hits(hits: Sequence[GigaLeanHit]) -> tuple[list[GigaLeanHit], list
     return mathlib_hits, external_hits
 
 
-def _hit_sort_key(item: tuple[int, GigaLeanHit], *, prefer_mathlib: bool = False) -> tuple[int, int, int, int]:
+def _hit_sort_key(
+    item: tuple[int, GigaLeanHit],
+    *,
+    prefer_mathlib: bool = False,
+    prefer_cslib: bool | None = None,
+) -> tuple[int, int, int, int, int]:
     idx, hit = item
+    cslib_rank = 0 if (prefer_cslib is True and is_cslib_hit(hit)) else 1
     mathlib_rank = 0 if (prefer_mathlib and is_mathlib_hit(hit)) else 1
     strong_trust = 0 if hit.trust_level in ("verified_core", "curated") else 1
     sorry_free = 0 if hit.sorry_free is True else 1
-    return (mathlib_rank, strong_trust, sorry_free, idx)
+    return (cslib_rank, mathlib_rank, strong_trust, sorry_free, idx)
 
 
-def merge_hits(groups: list[list[GigaLeanHit]], limit: int, *, prefer_mathlib: bool = False) -> list[GigaLeanHit]:
-    """Deduplicate by ``(repo, path, name)`` and prioritize Mathlib / trusted / sorry-free hits."""
+def merge_hits(
+    groups: list[list[GigaLeanHit]],
+    limit: int,
+    *,
+    prefer_mathlib: bool = False,
+    prefer_cslib: bool | None = None,
+) -> list[GigaLeanHit]:
+    """Deduplicate by ``(repo, path, name)`` and prioritize CSLib / Mathlib / trusted / sorry-free hits."""
     seen: set[tuple[str, str, str]] = set()
     flat: list[GigaLeanHit] = []
     for group in groups:
@@ -269,7 +287,10 @@ def merge_hits(groups: list[list[GigaLeanHit]], limit: int, *, prefer_mathlib: b
                 continue
             seen.add(key)
             flat.append(hit)
-    ranked = sorted(enumerate(flat), key=lambda it: _hit_sort_key(it, prefer_mathlib=prefer_mathlib))
+    ranked = sorted(
+        enumerate(flat),
+        key=lambda it: _hit_sort_key(it, prefer_mathlib=prefer_mathlib, prefer_cslib=prefer_cslib),
+    )
     return [h for _, h in ranked[:limit]]
 
 
@@ -289,8 +310,8 @@ class GigaLeanBridge:
         self._stats: GigaLeanStats | None = None
         self._stats_at: float = 0.0
         self._stats_lock = asyncio.Lock()
-        self._search_cache: OrderedDict[tuple[str, str, str, bool, bool, int], tuple[float, GigaLeanSearchResponse]] = OrderedDict()
-        self._search_inflight: dict[tuple[str, str, str, bool, bool, int], asyncio.Future[GigaLeanSearchResponse]] = {}
+        self._search_cache: OrderedDict[tuple[str, str, str, bool, bool, bool | None, int], tuple[float, GigaLeanSearchResponse]] = OrderedDict()
+        self._search_inflight: dict[tuple[str, str, str, bool, bool, bool | None, int], asyncio.Future[GigaLeanSearchResponse]] = {}
         self._auth_cache: OrderedDict[str, tuple[float, tuple[GigaLeanProfile, bool, bool]]] = OrderedDict()
         self._last_snapshot: str | None = None
         self._consecutive_failures: int = 0
@@ -420,6 +441,7 @@ class GigaLeanBridge:
         domain: str | None = None,
         verified_only: bool = False,
         prefer_mathlib: bool = True,
+        prefer_cslib: bool | None = None,
         limit: int = 10,
     ) -> GigaLeanSearchResponse:
         mode = mode if mode in SEARCH_MODES else "hybrid"
@@ -437,7 +459,7 @@ class GigaLeanBridge:
             return resp
         dom = domain.strip() if domain and domain.strip() else None
         cache_ttl = self.settings.search_cache_ttl_s
-        cache_key = (q, mode, dom or "", bool(verified_only), bool(prefer_mathlib), limit)
+        cache_key = (q, mode, dom or "", bool(verified_only), bool(prefer_mathlib), prefer_cslib, limit)
         inflight_fut: asyncio.Future[GigaLeanSearchResponse] | None = None
 
         if cache_ttl > 0:
@@ -462,18 +484,21 @@ class GigaLeanBridge:
             # Fast path for hybrid mode: single-RTT POST /api/v1/search/hybrid
             if mode == "hybrid":
                 try:
+                    h_payload: dict[str, Any] = {
+                        "query": q,
+                        "domain": dom,
+                        "verified_only": bool(verified_only),
+                        "prefer_mathlib": bool(prefer_mathlib),
+                        "exclude_private": True,
+                        "include_upstream": True,
+                        "limit": limit,
+                        "paper_limit": min(limit, 10),
+                    }
+                    if prefer_cslib is not None:
+                        h_payload["prefer_cslib"] = bool(prefer_cslib)
                     h_resp = await self._client.post(
                         self._url("/api/v1/search/hybrid"),
-                        json={
-                            "query": q,
-                            "domain": dom,
-                            "verified_only": bool(verified_only),
-                            "prefer_mathlib": bool(prefer_mathlib),
-                            "exclude_private": True,
-                            "include_upstream": True,
-                            "limit": limit,
-                            "paper_limit": min(limit, 10),
-                        },
+                        json=h_payload,
                     )
                     if h_resp.status_code == 200:
                         h_data = h_resp.json()
@@ -512,7 +537,9 @@ class GigaLeanBridge:
                             if verified_only:
                                 for g in h_groups:
                                     g[:] = [h for h in g if h.trust_level == "verified_core" or h.sorry_free is True]
-                            resp.hits = merge_hits(h_groups, limit, prefer_mathlib=prefer_mathlib)
+                            resp.hits = merge_hits(
+                                h_groups, limit, prefer_mathlib=prefer_mathlib, prefer_cslib=prefer_cslib
+                            )
                             resp.papers = [
                                 p
                                 for p in (
@@ -544,6 +571,7 @@ class GigaLeanBridge:
                         "limit": limit,
                         "exclude_private": True,
                         "prefer_mathlib": True if prefer_mathlib else None,
+                        "prefer_cslib": prefer_cslib if prefer_cslib is not None else None,
                         "include_upstream": True,
                         "domain": dom,
                     },
@@ -602,7 +630,7 @@ class GigaLeanBridge:
             if verified_only:
                 for g in groups:
                     g[:] = [h for h in g if h.trust_level == "verified_core" or h.sorry_free is True]
-            resp.hits = merge_hits(groups, limit, prefer_mathlib=prefer_mathlib)
+            resp.hits = merge_hits(groups, limit, prefer_mathlib=prefer_mathlib, prefer_cslib=prefer_cslib)
             resp.papers = papers[: min(limit, 10)]
             resp.server_db_ms = max(db_ms) if db_ms else None
             if errors and not resp.hits and not resp.papers:
@@ -638,6 +666,7 @@ class GigaLeanBridge:
         *,
         domain: str | None = None,
         prefer_mathlib: bool = True,
+        prefer_cslib: bool | None = None,
         limit_per_query: int = 6,
         merged_limit: int = 12,
     ) -> GigaLeanSearchResponse:
@@ -656,17 +685,20 @@ class GigaLeanBridge:
             return resp
         dom = domain.strip() if domain and domain.strip() else None
         try:
+            b_payload: dict[str, Any] = {
+                "queries": clean,
+                "domain": dom,
+                "prefer_mathlib": bool(prefer_mathlib),
+                "exclude_private": True,
+                "include_upstream": False,
+                "limit_per_query": max(1, min(25, int(limit_per_query))),
+                "merged_limit": max(1, min(MAX_LIMIT, int(merged_limit))),
+            }
+            if prefer_cslib is not None:
+                b_payload["prefer_cslib"] = bool(prefer_cslib)
             r = await self._client.post(
                 self._url("/api/v1/typesearch/batch"),
-                json={
-                    "queries": clean,
-                    "domain": dom,
-                    "prefer_mathlib": bool(prefer_mathlib),
-                    "exclude_private": True,
-                    "include_upstream": False,
-                    "limit_per_query": max(1, min(25, int(limit_per_query))),
-                    "merged_limit": max(1, min(MAX_LIMIT, int(merged_limit))),
-                },
+                json=b_payload,
             )
             if r.status_code == 200:
                 data = r.json()
@@ -688,7 +720,9 @@ class GigaLeanBridge:
                         )
                         if h
                     ]
-                    resp.hits = merge_hits([parsed], merged_limit, prefer_mathlib=prefer_mathlib)
+                    resp.hits = merge_hits(
+                        [parsed], merged_limit, prefer_mathlib=prefer_mathlib, prefer_cslib=prefer_cslib
+                    )
                     self._record_success()
                     resp.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                     return resp
@@ -697,7 +731,14 @@ class GigaLeanBridge:
 
         results = await asyncio.gather(
             *(
-                self.search(q, mode="typesearch", domain=dom, prefer_mathlib=prefer_mathlib, limit=limit_per_query)
+                self.search(
+                    q,
+                    mode="typesearch",
+                    domain=dom,
+                    prefer_mathlib=prefer_mathlib,
+                    prefer_cslib=prefer_cslib,
+                    limit=limit_per_query,
+                )
                 for q in clean
             ),
             return_exceptions=True,
@@ -713,7 +754,7 @@ class GigaLeanBridge:
                     resp.server_db_ms = max(resp.server_db_ms or 0.0, item.server_db_ms)
                 if item.error and not resp.error:
                     resp.error = item.error
-        resp.hits = merge_hits(groups, merged_limit, prefer_mathlib=prefer_mathlib)
+        resp.hits = merge_hits(groups, merged_limit, prefer_mathlib=prefer_mathlib, prefer_cslib=prefer_cslib)
         if resp.hits:
             resp.error = None
         resp.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -728,6 +769,7 @@ class GigaLeanBridge:
         max_queries: int = 4,
         limit: int = 6,
         prefer_mathlib: bool = True,
+        prefer_cslib: bool | None = None,
     ) -> list[GigaLeanHit]:
         """P1: Mid-proof subgoal-triggered GigaLean retrieval for missing public lemmas.
 
@@ -736,30 +778,37 @@ class GigaLeanBridge:
         """
         if self.offline or self.circuit_open:
             return []
+        eff_cslib = prefer_cslib
+        if eff_cslib is None and source_hints_cslib(goal_statement, diagnostic, failed_code):
+            eff_cslib = True
         queries = extract_missing_lemma_queries(
             goal_statement=goal_statement,
             stuck_subgoal=diagnostic,
             failed_scripts=[failed_code] if failed_code else (),
             max_queries=max_queries,
+            prefer_cslib=eff_cslib,
         )
 
         # Fast path 1: server-side Stage 3 P1 endpoint (combines server + client query extractors)
         try:
+            s_payload: dict[str, Any] = {
+                "goal_statement": goal_statement,
+                "diagnostic": diagnostic,
+                "failed_code": failed_code,
+                "queries": queries[:16] if queries else None,
+                "max_queries": max(1, min(16, int(max_queries))),
+                "prefer_mathlib": bool(prefer_mathlib),
+                "exclude_private": True,
+                "sorry_free": True,
+                "include_upstream": False,
+                "limit_per_query": 4,
+                "merged_limit": max(1, min(MAX_LIMIT, int(limit))),
+            }
+            if eff_cslib is not None:
+                s_payload["prefer_cslib"] = bool(eff_cslib)
             s_resp = await self._client.post(
                 self._url("/api/v1/subgoal-retrieve"),
-                json={
-                    "goal_statement": goal_statement,
-                    "diagnostic": diagnostic,
-                    "failed_code": failed_code,
-                    "queries": queries[:16] if queries else None,
-                    "max_queries": max(1, min(16, int(max_queries))),
-                    "prefer_mathlib": bool(prefer_mathlib),
-                    "exclude_private": True,
-                    "sorry_free": True,
-                    "include_upstream": False,
-                    "limit_per_query": 4,
-                    "merged_limit": max(1, min(MAX_LIMIT, int(limit))),
-                },
+                json=s_payload,
             )
             if s_resp.status_code == 200:
                 s_data = s_resp.json()
@@ -777,7 +826,7 @@ class GigaLeanBridge:
                         )
                         if h
                     ]
-                    return merge_hits([parsed], limit, prefer_mathlib=prefer_mathlib)
+                    return merge_hits([parsed], limit, prefer_mathlib=prefer_mathlib, prefer_cslib=eff_cslib)
         except Exception:
             pass
 
@@ -786,17 +835,20 @@ class GigaLeanBridge:
 
         # Fast path 2: single-RTT server-side batch endpoint
         try:
+            b2_payload: dict[str, Any] = {
+                "queries": queries[:16],
+                "prefer_mathlib": bool(prefer_mathlib),
+                "exclude_private": True,
+                "sorry_free": True,
+                "include_upstream": False,
+                "limit_per_query": 4,
+                "merged_limit": max(1, min(MAX_LIMIT, int(limit))),
+            }
+            if eff_cslib is not None:
+                b2_payload["prefer_cslib"] = bool(eff_cslib)
             resp = await self._client.post(
                 self._url("/api/v1/typesearch/batch"),
-                json={
-                    "queries": queries[:16],
-                    "prefer_mathlib": bool(prefer_mathlib),
-                    "exclude_private": True,
-                    "sorry_free": True,
-                    "include_upstream": False,
-                    "limit_per_query": 4,
-                    "merged_limit": max(1, min(MAX_LIMIT, int(limit))),
-                },
+                json=b2_payload,
             )
             if resp.status_code == 200:
                 data = resp.json()
@@ -814,14 +866,23 @@ class GigaLeanBridge:
                         )
                         if h
                     ]
-                    return merge_hits([parsed], limit, prefer_mathlib=prefer_mathlib)
+                    return merge_hits([parsed], limit, prefer_mathlib=prefer_mathlib, prefer_cslib=eff_cslib)
         except Exception:
             pass
 
         # Graceful fallback: parallel GET /api/v1/typesearch
         try:
             results = await asyncio.gather(
-                *(self.search(q, mode="typesearch", limit=4, prefer_mathlib=prefer_mathlib) for q in queries),
+                *(
+                    self.search(
+                        q,
+                        mode="typesearch",
+                        limit=4,
+                        prefer_mathlib=prefer_mathlib,
+                        prefer_cslib=eff_cslib,
+                    )
+                    for q in queries
+                ),
                 return_exceptions=True,
             )
         except Exception:
@@ -830,7 +891,7 @@ class GigaLeanBridge:
         for res in results:
             if isinstance(res, GigaLeanSearchResponse) and res.hits:
                 groups.append(res.hits)
-        return merge_hits(groups, limit, prefer_mathlib=prefer_mathlib)
+        return merge_hits(groups, limit, prefer_mathlib=prefer_mathlib, prefer_cslib=eff_cslib)
 
     # -------------------------------------------------------------- static scan
     async def audit_lean(self, lean_code: str) -> StaticAuditResult:

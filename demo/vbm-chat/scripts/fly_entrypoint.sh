@@ -17,6 +17,7 @@ if [[ "$(id -u)" -eq 0 ]]; then
     VBM_CHAT_HOST="${VBM_CHAT_HOST:-0.0.0.0}" \
     VBM_CHAT_PORT="${VBM_CHAT_PORT:-8080}" \
     VBM_CHAT_BASE_MODS="${VBM_CHAT_BASE_MODS:-Init}" \
+    VBM_CSLIB_OVERLAY_DIR="${VBM_CSLIB_OVERLAY_DIR:-}" \
     VBM_CHAT_LEAN_WORKERS="${VBM_CHAT_LEAN_WORKERS:-4}" \
     VBM_CHAT_LEAN_STARTUP_TIMEOUT_S="${VBM_CHAT_LEAN_STARTUP_TIMEOUT_S:-240}" \
     VBM_CHAT_LEAN_HEALTH_TTL_S="${VBM_CHAT_LEAN_HEALTH_TTL_S:-60}" \
@@ -58,6 +59,20 @@ else
     echo "[fly_entrypoint] Mathlib volume not ready; booting with VBM_CHAT_BASE_MODS=${VBM_CHAT_BASE_MODS:-Init}"
   fi
   export VBM_CHAT_BASE_MODS="${VBM_CHAT_BASE_MODS:-Init}"
+fi
+
+CSLIB_OVERLAY_DIR="/data/cslib_overlay"
+if [[ -z "${VBM_CSLIB_OVERLAY_DIR:-}" && -f "${CSLIB_OVERLAY_DIR}/.ready" ]]; then
+  CSLIB_TOOLCHAIN=""
+  if [[ -f "${CSLIB_OVERLAY_DIR}/lean-toolchain" ]]; then
+    CSLIB_TOOLCHAIN="$(tr -d '[:space:]' < "${CSLIB_OVERLAY_DIR}/lean-toolchain" 2>/dev/null || true)"
+  fi
+  if [[ -n "${IMAGE_TOOLCHAIN}" && "${CSLIB_TOOLCHAIN}" == "${IMAGE_TOOLCHAIN}" ]]; then
+    echo "[fly_entrypoint] Activating CSLib .olean overlay (${IMAGE_TOOLCHAIN}) from ${CSLIB_OVERLAY_DIR}"
+    export VBM_CSLIB_OVERLAY_DIR="${CSLIB_OVERLAY_DIR}"
+  elif [[ -n "${CSLIB_TOOLCHAIN}" ]]; then
+    echo "[fly_entrypoint] CSLib overlay toolchain mismatch (vol='${CSLIB_TOOLCHAIN}', image='${IMAGE_TOOLCHAIN}'); skipping overlay"
+  fi
 fi
 
 cd /app/demo/vbm-chat

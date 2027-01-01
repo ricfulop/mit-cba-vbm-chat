@@ -1731,6 +1731,7 @@ function autoResizeTextarea() {
 const SANDBOX_CATEGORIES = [
   { id: "all", label: "All" },
   { id: "mega-demos", label: "Mega-Demos (50–60+ Blocks)" },
+  { id: "cslib", label: "CSLib (Lean CS Library)" },
   { id: "cba-innovations", label: "MIT CBA Innovations" },
   { id: "physics", label: "Physics" },
   { id: "code", label: "Pre-Verified Code" },
@@ -1752,7 +1753,7 @@ function categoryBadgeClass(category) {
   if (category === "physics" || category === "zk-finance-rf") return "badge--violet";
   if (category === "code" || category === "aerospace" || category === "gnc-orbital") return "badge--sky";
   if (category === "blind-spots" || category === "energy") return "badge--amber";
-  if (category === "scale" || category === "hardware") return "badge--cyan";
+  if (category === "scale" || category === "hardware" || category === "cslib") return "badge--cyan";
   if (category === "biomed" || category === "ai-safety") return "badge--red";
   return "badge--emerald";
 }
