@@ -537,8 +537,13 @@ class GigaLeanBridge:
                             if verified_only:
                                 for g in h_groups:
                                     g[:] = [h for h in g if h.trust_level == "verified_core" or h.sorry_free is True]
+                            eff_prefer_cslib = (
+                                prefer_cslib
+                                if prefer_cslib is not None
+                                else (h_data.get("prefer_cslib") if isinstance(h_data.get("prefer_cslib"), bool) else None)
+                            )
                             resp.hits = merge_hits(
-                                h_groups, limit, prefer_mathlib=prefer_mathlib, prefer_cslib=prefer_cslib
+                                h_groups, limit, prefer_mathlib=prefer_mathlib, prefer_cslib=eff_prefer_cslib
                             )
                             resp.papers = [
                                 p
@@ -571,7 +576,7 @@ class GigaLeanBridge:
                         "limit": limit,
                         "exclude_private": True,
                         "prefer_mathlib": True if prefer_mathlib else None,
-                        "prefer_cslib": prefer_cslib if prefer_cslib is not None else None,
+                        "prefer_cslib": prefer_cslib,
                         "include_upstream": True,
                         "domain": dom,
                     },
@@ -598,6 +603,7 @@ class GigaLeanBridge:
             papers: list[GigaLeanPaper] = []
             errors: list[str] = []
             db_ms: list[float] = []
+            server_prefer_cslib: bool | None = None
             for name, res in zip(names, results, strict=True):
                 if isinstance(res, BaseException):
                     errors.append(f"{name}: {res}")
@@ -612,6 +618,8 @@ class GigaLeanBridge:
                 if not isinstance(data, Mapping):
                     continue
                 if name == "typesearch":
+                    if isinstance(data.get("prefer_cslib"), bool):
+                        server_prefer_cslib = data["prefer_cslib"]
                     groups.append(
                         [h for h in (hit_from_decl(x, source="typesearch") for x in data.get("hits", []) or []
                                      if isinstance(x, Mapping)) if h]
@@ -630,7 +638,8 @@ class GigaLeanBridge:
             if verified_only:
                 for g in groups:
                     g[:] = [h for h in g if h.trust_level == "verified_core" or h.sorry_free is True]
-            resp.hits = merge_hits(groups, limit, prefer_mathlib=prefer_mathlib, prefer_cslib=prefer_cslib)
+            eff_prefer_cslib = prefer_cslib if prefer_cslib is not None else server_prefer_cslib
+            resp.hits = merge_hits(groups, limit, prefer_mathlib=prefer_mathlib, prefer_cslib=eff_prefer_cslib)
             resp.papers = papers[: min(limit, 10)]
             resp.server_db_ms = max(db_ms) if db_ms else None
             if errors and not resp.hits and not resp.papers:
@@ -720,8 +729,13 @@ class GigaLeanBridge:
                         )
                         if h
                     ]
+                    eff_prefer_cslib = (
+                        prefer_cslib
+                        if prefer_cslib is not None
+                        else (data.get("prefer_cslib") if isinstance(data.get("prefer_cslib"), bool) else None)
+                    )
                     resp.hits = merge_hits(
-                        [parsed], merged_limit, prefer_mathlib=prefer_mathlib, prefer_cslib=prefer_cslib
+                        [parsed], merged_limit, prefer_mathlib=prefer_mathlib, prefer_cslib=eff_prefer_cslib
                     )
                     self._record_success()
                     resp.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -754,7 +768,12 @@ class GigaLeanBridge:
                     resp.server_db_ms = max(resp.server_db_ms or 0.0, item.server_db_ms)
                 if item.error and not resp.error:
                     resp.error = item.error
-        resp.hits = merge_hits(groups, merged_limit, prefer_mathlib=prefer_mathlib, prefer_cslib=prefer_cslib)
+        eff_fallback_cslib = (
+            prefer_cslib
+            if prefer_cslib is not None
+            else (True if any(g and is_cslib_hit(g[0]) for g in groups) else None)
+        )
+        resp.hits = merge_hits(groups, merged_limit, prefer_mathlib=prefer_mathlib, prefer_cslib=eff_fallback_cslib)
         if resp.hits:
             resp.error = None
         resp.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)

@@ -2260,10 +2260,22 @@ def test_cslib_demos_structure_run_prefer_cslib_and_surgical_cascade(tmp_path):
     assert ordered_cats.index("cslib") + 1 == ordered_cats.index("code")
 
     class TrapAwareVerifier(FakeVerifier):
+        def health(self) -> dict[str, Any]:
+            return {
+                "ok": True,
+                "base_mods": ["Init", "Cslib"],
+                "mathlib_loaded": False,
+                "cslib_loaded": True,
+                "cslib_overlay_ready": True,
+            }
+
         async def verify_theorem_async(self, ident, code, **kwargs):
             if not kwargs.get("emit", True) and "Trap" in ident:
                 return VerifyOutcome(ok=False, stage="elab", ident=ident, error="trap rejected by kernel")
-            return await super().verify_theorem_async(ident, code, **kwargs)
+            out = await super().verify_theorem_async(ident, code, **kwargs)
+            if out.ok and code.lstrip().startswith("def "):
+                out.verdict["decl_kind"] = "definition"
+            return out
 
     expected = {
         "cslib-auth-gate-dfa": (9, 8, 1, "Stored.Cslib_AuthStepRevoke", 2, 6, "DA.FinAcc"),
@@ -2304,8 +2316,8 @@ def test_cslib_demos_structure_run_prefer_cslib_and_surgical_cascade(tmp_path):
     app = create_app(settings, TrapAwareVerifier(), bridge, FakeLlm())
     with TestClient(app) as c:
         health = c.get("/api/health").json()
-        assert health["cslib_loaded"] is False
-        assert health["cslib_overlay_ready"] is False
+        assert health["cslib_loaded"] is True
+        assert health["cslib_overlay_ready"] is True
 
         for sc_id, (total_steps, ok_steps, trap_steps, withdraw_const, exp_inv, exp_surv, gl_query) in expected.items():
             spec = get_scenario(sc_id)
@@ -2344,6 +2356,9 @@ def test_cslib_demos_structure_run_prefer_cslib_and_surgical_cascade(tmp_path):
             assert [ev for ev, _ in evs][-1] == "turn.done"
             gl_ev = last(evs, "right.gigalean")
             assert gl_ev["hits"] and gl_ev["hits"][0]["repo"] == "leanprover/cslib"
+            claim_evs = [d["claim"] for n, d in evs if n == "right.claim"]
+            def_claims = [cl for cl in claim_evs if cl["lean_code"].lstrip().startswith("def ")]
+            assert def_claims and all(cl["decl_kind"] == "definition" for cl in def_claims)
             dag_before = c.get(f"/api/sessions/{sess_id}/dag").json()
             assert dag_before["active_count"] == ok_steps
 

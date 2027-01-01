@@ -86,7 +86,8 @@ class ChatVerifierPool:
         self._cached_health_at: float = 0.0
 
     def _format_health(self, raw: dict[str, Any], *, busy: bool = False, starting: bool = False) -> dict[str, Any]:
-        base_mods = raw.get("base_mods", list(self.settings.base_mods))
+        raw_mods = raw.get("base_mods")
+        base_mods = [str(m) for m in raw_mods] if isinstance(raw_mods, list) else list(self.settings.base_mods)
         return {
             "ready": bool(raw.get("ok")) and not starting,
             "ok": bool(raw.get("ok")) and not starting,
@@ -231,6 +232,9 @@ class ChatVerifierPool:
         with self._lifecycle, self._available:
             if self._started:
                 self._started = False
+                self._cslib_overlay_ready = False
+                self._cached_health = None
+                self._cached_health_at = 0.0
                 self._available.notify_all()
                 self._available.wait_for(lambda: len(self._idle) == self.settings.lean_workers)
                 self._close_idle()

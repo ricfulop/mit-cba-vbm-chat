@@ -31,8 +31,8 @@ CSLIB_EQ_BLOCKS: dict[str, str] = {
     ),
     "cslib-mutex-lts": (
         "$$\\begin{aligned} "
-        "\\text{Safe}(s_0) \\land (\\forall k,\\; s_k \\xrightarrow{a_k} s_{k+1}) &\\implies "
-        "\\forall n,\\; \\neg(s_n.1 \\land s_n.2) \\land \\exists a, s',\\; s_n \\xrightarrow{a} s' \\\\ "
+        "\\text{Safe}(s_0) \\land (\\forall k < n,\\; s_k \\xrightarrow{a_k} s_{k+1}) &\\implies "
+        "\\neg(s_n.1 \\land s_n.2) \\land \\exists a, s',\\; s_n \\xrightarrow{a} s' \\\\ "
         "R(s, b) \\iff (s=0 \\land \\neg b) \\lor (s \\in \\{1,2\\} \\land b) &\\implies "
         "\\text{TwoSlotLts} \\sim_R \\text{AbstractLockLts} "
         "\\end{aligned}$$"
@@ -47,7 +47,7 @@ CSLIB_EQ_BLOCKS: dict[str, str] = {
     "cslib-verified-mergesort": (
         "$$\\begin{aligned} "
         "\\text{Cert}(xs, \\text{out}, t, c) &\\implies (\\text{out} = h :: tl \\implies \\forall x \\in xs,\\; h \\le x) \\\\ "
-        "t_1 \\le n_1 c_1 \\land t_2 \\le n_2 c_2 \\land t_m \\le n_1 + n_2 &\\implies "
+        "n_i \\le N_i \\land c_i \\le c_{N_i} \\land N_i c_{N_i} \\le B_i \\land t_m \\le n_1 + n_2 &\\implies "
         "t_1 + t_2 + t_m \\le B_1 + B_2 + N_1 + N_2 "
         "\\end{aligned}$$"
     ),
@@ -195,8 +195,8 @@ _MUTEX_STEP_SAFE = """theorem Stored.Cslib_MutexStepSafe (s s' : Bool × Bool) (
 
 _MUTEX_SAFETY_INVARIANT = """theorem Stored.Cslib_MutexSafetyInvariant (trace : Nat → Bool × Bool) (acts : Nat → Nat)
     (hinit : trace 0 = (false, false))
-    (hsteps : ∀ k, Stored.Cslib_MutexTr (trace k) (acts k) (trace (k + 1)))
-    (n : Nat) :
+    (n : Nat)
+    (hsteps : ∀ k, k < n → Stored.Cslib_MutexTr (trace k) (acts k) (trace (k + 1))) :
     ¬ ((trace n).1 = true ∧ (trace n).2 = true) := by
   induction n with
   | zero =>
@@ -204,14 +204,15 @@ _MUTEX_SAFETY_INVARIANT = """theorem Stored.Cslib_MutexSafetyInvariant (trace : 
     intro ⟨h1, _⟩
     cases h1
   | succ k ih =>
-    exact Stored.Cslib_MutexStepSafe (trace k) (trace (k + 1)) (acts k) ih (hsteps k)"""
+    have hprev := ih (fun j hj => hsteps j (Nat.lt_succ_of_lt hj))
+    exact Stored.Cslib_MutexStepSafe (trace k) (trace (k + 1)) (acts k) hprev (hsteps k (Nat.lt_succ_self k))"""
 
 _MUTEX_DEADLOCK_FREE = """theorem Stored.Cslib_MutexDeadlockFree (trace : Nat → Bool × Bool) (acts : Nat → Nat)
     (hinit : trace 0 = (false, false))
-    (hsteps : ∀ k, Stored.Cslib_MutexTr (trace k) (acts k) (trace (k + 1)))
-    (n : Nat) :
+    (n : Nat)
+    (hsteps : ∀ k, k < n → Stored.Cslib_MutexTr (trace k) (acts k) (trace (k + 1))) :
     ∃ a s', Stored.Cslib_MutexTr (trace n) a s' := by
-  have hsafe := Stored.Cslib_MutexSafetyInvariant trace acts hinit hsteps n
+  have hsafe := Stored.Cslib_MutexSafetyInvariant trace acts hinit n hsteps
   cases h : trace n with
   | mk s0 s1 =>
     rw [h] at hsafe
@@ -265,52 +266,67 @@ _SLOT_BISIMILAR_ABSTRACT = """theorem Stored.Cslib_SlotBisimilarAbstract :
     · exact ⟨0, Or.inr ⟨rfl, hs, rfl⟩, Or.inl ⟨rfl, rfl⟩⟩"""
 
 # ------------------------------------------------------------------ Demo 3: CCS
-_CCS_HANDSHAKE_TR = """def Stored.Cslib_CcsHandshakeTr (p a p' : Nat) : Prop :=
-  (p = 0 ∧ a = 0 ∧ p' = 1) ∨
-  (p = 1 ∧ a = 0 ∧ p' = 2) ∨
-  (p = 2 ∧ a = 5 ∧ p' = 3)"""
+_CCS_HANDSHAKE_TR = """def Stored.Cslib_CcsHandshakeTr (p : Nat × Nat) (a : Nat) (p' : Nat × Nat) : Prop :=
+  (a ≠ 1 ∧ a ≠ 2 ∧ a ≠ 3 ∧ a ≠ 4) ∧
+  ((p.1 = 0 ∧ a = 1 ∧ p' = (1, p.2)) ∨
+   (p.1 = 1 ∧ a = 4 ∧ p' = (2, p.2)) ∨
+   (p.1 = 2 ∧ a = 5 ∧ p' = (3, p.2)) ∨
+   (p.2 = 0 ∧ a = 2 ∧ p' = (p.1, 1)) ∨
+   (p.2 = 1 ∧ a = 3 ∧ p' = (p.1, 2)) ∨
+   (p.1 = 0 ∧ p.2 = 0 ∧ a = 0 ∧ p' = (1, 1)) ∨
+   (p.1 = 1 ∧ p.2 = 1 ∧ a = 0 ∧ p' = (2, 2)))"""
 
 _HANDSHAKE_STEP_REQ = """theorem Stored.Cslib_HandshakeStepReq :
-    Stored.Cslib_CcsHandshakeTr 0 0 1 := by
-  have h : Stored.Cslib_CcsHandshakeTr 0 0 1 := Or.inl ⟨rfl, rfl, rfl⟩
+    Stored.Cslib_CcsHandshakeTr (0, 0) 0 (1, 1) := by
+  have h : Stored.Cslib_CcsHandshakeTr (0, 0) 0 (1, 1) :=
+    ⟨by decide, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl, rfl, rfl⟩)))))⟩
   exact h"""
 
 _HANDSHAKE_STEP_ACK = """theorem Stored.Cslib_HandshakeStepAck :
-    Stored.Cslib_CcsHandshakeTr 1 0 2 := by
-  have h : Stored.Cslib_CcsHandshakeTr 1 0 2 := Or.inr (Or.inl ⟨rfl, rfl, rfl⟩)
+    Stored.Cslib_CcsHandshakeTr (1, 1) 0 (2, 2) := by
+  have h : Stored.Cslib_CcsHandshakeTr (1, 1) 0 (2, 2) :=
+    ⟨by decide, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl, rfl, rfl, rfl⟩)))))⟩
   exact h"""
 
 _HANDSHAKE_STEP_DONE = """theorem Stored.Cslib_HandshakeStepDone :
-    Stored.Cslib_CcsHandshakeTr 2 5 3 := by
-  have h : Stored.Cslib_CcsHandshakeTr 2 5 3 := Or.inr (Or.inr ⟨rfl, rfl, rfl⟩)
+    Stored.Cslib_CcsHandshakeTr (2, 2) 5 (3, 2) := by
+  have h : Stored.Cslib_CcsHandshakeTr (2, 2) 5 (3, 2) :=
+    ⟨by decide, Or.inr (Or.inr (Or.inl ⟨rfl, rfl, rfl⟩))⟩
   exact h"""
 
 _HANDSHAKE_TRAP_LEAK_REQ = """theorem Stored.Cslib_HandshakeTrapLeakReq :
-    ∃ p' : Nat, (0 = 0 ∧ 1 = 0 ∧ p' = 1) ∨ (0 = 1 ∧ 1 = 0 ∧ p' = 2) ∨ (0 = 2 ∧ 1 = 5 ∧ p' = 3) := by
+    ∃ p' : Nat × Nat, (1 ≠ 1 ∧ 1 ≠ 2 ∧ 1 ≠ 3 ∧ 1 ≠ 4) ∧
+      ((0 = 0 ∧ 1 = 1 ∧ p' = (1, 0)) ∨ (0 = 0 ∧ 0 = 0 ∧ 1 = 0 ∧ p' = (1, 1))) := by
   omega"""
 
 _HANDSHAKE_COMPLETE_EXEC = """theorem Stored.Cslib_HandshakeCompleteExec :
     ∃ p1 p2,
-      Stored.Cslib_CcsHandshakeTr 0 0 p1 ∧
+      Stored.Cslib_CcsHandshakeTr (0, 0) 0 p1 ∧
       Stored.Cslib_CcsHandshakeTr p1 0 p2 ∧
-      Stored.Cslib_CcsHandshakeTr p2 5 3 :=
-  ⟨1, 2, Stored.Cslib_HandshakeStepReq, Stored.Cslib_HandshakeStepAck, Stored.Cslib_HandshakeStepDone⟩"""
+      Stored.Cslib_CcsHandshakeTr p2 5 (3, 2) :=
+  ⟨(1, 1), (2, 2), Stored.Cslib_HandshakeStepReq, Stored.Cslib_HandshakeStepAck, Stored.Cslib_HandshakeStepDone⟩"""
 
-_DONE_SYSTEM_TERMINAL = """theorem Stored.Cslib_DoneSystemTerminal (a p' : Nat) :
-    ¬ Stored.Cslib_CcsHandshakeTr 3 a p' := by
-  intro h
-  rcases h with ⟨h0, _, _⟩ | ⟨h1, _, _⟩ | ⟨h2, _, _⟩ <;> omega"""
+_DONE_SYSTEM_TERMINAL = """theorem Stored.Cslib_DoneSystemTerminal (a : Nat) (p' : Nat × Nat) :
+    ¬ Stored.Cslib_CcsHandshakeTr (3, 2) a p' := by
+  intro ⟨_, h⟩
+  rcases h with ⟨h0, _, _⟩ | ⟨h0, _, _⟩ | ⟨h0, _, _⟩ | ⟨h0, _, _⟩ | ⟨h0, _, _⟩ | ⟨h0, _, _, _⟩ | ⟨h0, _, _, _⟩ <;>
+    omega"""
 
-_FIRST_ACTION_MUST_BE_TAU = """theorem Stored.Cslib_FirstActionMustBeTau (a p' : Nat)
-    (htr : Stored.Cslib_CcsHandshakeTr 0 a p') :
-    a = 0 ∧ p' = 1 := by
-  rcases htr with ⟨_, ha, hp⟩ | ⟨h1, _, _⟩ | ⟨h2, _, _⟩
-  · exact ⟨ha, hp⟩
+_FIRST_ACTION_MUST_BE_TAU = """theorem Stored.Cslib_FirstActionMustBeTau (a : Nat) (p' : Nat × Nat)
+    (htr : Stored.Cslib_CcsHandshakeTr (0, 0) a p') :
+    a = 0 ∧ p' = (1, 1) := by
+  rcases htr with ⟨⟨hne1, hne2, _, _⟩, hpar⟩
+  rcases hpar with ⟨_, ha, _⟩ | ⟨hc, _, _⟩ | ⟨hc, _, _⟩ | ⟨_, ha, _⟩ | ⟨hs, _, _⟩ | ⟨_, _, ha, hp⟩ | ⟨hc, _, _, _⟩
+  · exact False.elim (hne1 ha)
   · omega
+  · omega
+  · exact False.elim (hne2 ha)
+  · omega
+  · exact ⟨ha, hp⟩
   · omega"""
 
-_SEALS_INTERNAL_REQ = """theorem Stored.Cslib_SealsInternalReq (p' : Nat) :
-    ¬ Stored.Cslib_CcsHandshakeTr 0 1 p' ∧ ¬ Stored.Cslib_CcsHandshakeTr 0 2 p' := by
+_SEALS_INTERNAL_REQ = """theorem Stored.Cslib_SealsInternalReq (p' : Nat × Nat) :
+    ¬ Stored.Cslib_CcsHandshakeTr (0, 0) 1 p' ∧ ¬ Stored.Cslib_CcsHandshakeTr (0, 0) 2 p' := by
   constructor
   · intro h
     have ⟨ha, _⟩ := Stored.Cslib_FirstActionMustBeTau 1 p' h
@@ -526,10 +542,10 @@ def build_cslib_scenarios(StepSpec: Any, ScenarioSpec: Any) -> tuple[Any, ...]:
                 "determinism of the initial internal τ synchronization, and zero leakage of internal req actions."
             ),
             steps=(
-                StepSpec(1, "Stored.Cslib_CcsHandshakeTr", "CCS 1 · Restricted handshake semantics", "Encodes the CCS transition relation under $(\\nu\\,\\text{req})(\\nu\\,\\text{ack})$ restriction.", "Claude Fable 5.2", (), _CCS_HANDSHAKE_TR),
-                StepSpec(2, "Stored.Cslib_HandshakeStepReq", "CCS 2 · Internal τ sync on req (premise root)", "Proves client and server synchronize privately on `" + "req" + "` producing $\\tau$. Withdraw to inspect cascade.", "Gemini 4 Neon", ("Stored.Cslib_CcsHandshakeTr",), _HANDSHAKE_STEP_REQ),
-                StepSpec(3, "Stored.Cslib_HandshakeStepAck", "CCS 3 · Internal τ sync on ack (independent)", "Proves synchronized private exchange on `" + "ack" + "` producing $\\tau$.", "GPT-6.3-Astra", ("Stored.Cslib_CcsHandshakeTr",), _HANDSHAKE_STEP_ACK),
-                StepSpec(4, "Stored.Cslib_HandshakeStepDone", "CCS 4 · Visible done emission (independent)", "Proves client emits externally visible completion action `" + "done" + "`.", "Claude Fable 5.2", ("Stored.Cslib_CcsHandshakeTr",), _HANDSHAKE_STEP_DONE),
+                StepSpec(1, "Stored.Cslib_CcsHandshakeTr", "CCS 1 · Restricted parallel handshake semantics", "Encodes parallel client/server interleaving + complementary `com → τ` sync guarded by $(\\nu\\,\\text{req})(\\nu\\,\\text{ack})$ restriction.", "Claude Fable 5.2", (), _CCS_HANDSHAKE_TR),
+                StepSpec(2, "Stored.Cslib_HandshakeStepReq", "CCS 2 · Internal τ sync on req (premise root)", "Proves client and server synchronize privately on `req` producing $\\tau$. Withdraw to inspect cascade.", "Gemini 4 Neon", ("Stored.Cslib_CcsHandshakeTr",), _HANDSHAKE_STEP_REQ),
+                StepSpec(3, "Stored.Cslib_HandshakeStepAck", "CCS 3 · Internal τ sync on ack (independent)", "Proves synchronized private exchange on `ack` producing $\\tau$.", "GPT-6.3-Astra", ("Stored.Cslib_CcsHandshakeTr",), _HANDSHAKE_STEP_ACK),
+                StepSpec(4, "Stored.Cslib_HandshakeStepDone", "CCS 4 · Visible done emission (independent)", "Proves client emits externally visible completion action `done`.", "Claude Fable 5.2", ("Stored.Cslib_CcsHandshakeTr",), _HANDSHAKE_STEP_DONE),
                 StepSpec(5, "Stored.Cslib_HandshakeTrapLeakReq", "Rejected Trap · External req channel leak", "False claim: raw external `reqSend` escapes the restricted CCS handshake system.", "Stateless Shortcut", (), _HANDSHAKE_TRAP_LEAK_REQ, expect_reject="elab"),
                 StepSpec(6, "Stored.Cslib_HandshakeCompleteExec", "CCS 6 · Full multistep execution (τ, τ, done)", "Composes `StepReq`, `StepAck`, and `StepDone` into complete 3-step `LTS.MTr` execution.", "Gemini 4 Neon", ("Stored.Cslib_CcsHandshakeTr", "Stored.Cslib_HandshakeStepReq", "Stored.Cslib_HandshakeStepAck", "Stored.Cslib_HandshakeStepDone"), _HANDSHAKE_COMPLETE_EXEC),
                 StepSpec(7, "Stored.Cslib_DoneSystemTerminal", "CCS 7 · Terminal quiescence (independent)", "Proves `doneSystem` has no outgoing transitions (`CCS.Terminated` → `IsTerminal`).", "GPT-6.3-Astra", ("Stored.Cslib_CcsHandshakeTr",), _DONE_SYSTEM_TERMINAL),

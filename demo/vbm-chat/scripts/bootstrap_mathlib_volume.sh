@@ -10,7 +10,7 @@ if [[ "$(id -u)" -eq 0 ]]; then
     VBM_V8_SYSROOT="${VBM_V8_SYSROOT:-/opt/elan/toolchains/leanprover--lean4---v4.37.1}" \
     WITH_CSLIB="${WITH_CSLIB:-0}" \
     CSLIB_REPO_URL="${CSLIB_REPO_URL:-https://github.com/leanprover/cslib.git}" \
-    CSLIB_REV="${CSLIB_REV:-}" \
+    CSLIB_REV="${CSLIB_REV:-96d264a41f1584f752bfc3f1542e13349eed8526}" \
     "$0" "$@"
 fi
 
@@ -56,26 +56,44 @@ echo "[bootstrap_mathlib] Done! Ready marker written to ${CHAT_DST}/.ready"
 if [[ "${WITH_CSLIB:-0}" == "1" ]]; then
   CSLIB_DST="/data/cslib_overlay"
   IMAGE_TC="$(tr -d '[:space:]' < /app/demo/vbm-chat/lean/lean-toolchain)"
-  echo "[bootstrap_mathlib] WITH_CSLIB=1 — staging optional CSLib .olean overlay at ${CSLIB_DST}..."
-  rm -rf "${CSLIB_DST}"
-  mkdir -p "${HOME}" "${XDG_CACHE_HOME}" "${TMPDIR}"
-  git clone --depth 1 "${CSLIB_REPO_URL:-https://github.com/leanprover/cslib.git}" "${CSLIB_DST}"
-  cd "${CSLIB_DST}"
-  if [[ -n "${CSLIB_REV:-}" ]]; then
-    git fetch --depth 1 origin "${CSLIB_REV}" && git checkout --detach "${CSLIB_REV}"
-  fi
-  CSLIB_TC="$(tr -d '[:space:]' < "${CSLIB_DST}/lean-toolchain" 2>/dev/null || true)"
-  if [[ "${CSLIB_TC}" != "${IMAGE_TC}" ]]; then
-    echo "[bootstrap_mathlib] WARNING: CSLib lean-toolchain ('${CSLIB_TC}') != image ('${IMAGE_TC}'); skipping .ready marker so Mathlib volume stays unaffected."
-    rm -rf "${CSLIB_DST}"
+  CSLIB_PIN="${CSLIB_REV:-96d264a41f1584f752bfc3f1542e13349eed8526}"
+  AVAIL_KB="$(df -Pk /data | awk 'NR==2 {print $4}')"
+  if [[ -n "${AVAIL_KB}" && "${AVAIL_KB}" -lt 12582912 ]]; then
+    echo "[bootstrap_mathlib] WARNING: /data has only $((AVAIL_KB / 1024)) MiB free (<12 GiB recommended for Mathlib + CSLib overlay); skipping CSLib overlay."
   else
-    lake exe cache get || true
-    lake build Cslib
-    rm -rf "${CSLIB_DST}/.git" "${CSLIB_DST}/.lake/packages"/*/.git
-    date -u +%Y-%m-%dT%H:%M:%SZ > "${CSLIB_DST}/.ready"
-    echo "[bootstrap_mathlib] CSLib overlay ready at ${CSLIB_DST}/.ready"
+    _cleanup_cslib() {
+      cd /data 2>/dev/null || true
+      rm -rf "${XDG_CACHE_HOME}" "${TMPDIR}" "${HOME}"
+      if [[ -d "${CSLIB_DST}" && ! -f "${CSLIB_DST}/.ready" ]]; then
+        rm -rf "${CSLIB_DST}"
+      fi
+    }
+    trap _cleanup_cslib EXIT
+    echo "[bootstrap_mathlib] WITH_CSLIB=1 — staging optional CSLib .olean overlay (${CSLIB_PIN}) at ${CSLIB_DST}..."
+    cd /data
+    rm -rf "${CSLIB_DST}"
+    mkdir -p "${HOME}" "${XDG_CACHE_HOME}" "${TMPDIR}"
+    git clone --depth 1 "${CSLIB_REPO_URL:-https://github.com/leanprover/cslib.git}" "${CSLIB_DST}"
+    cd "${CSLIB_DST}"
+    if [[ -n "${CSLIB_PIN}" ]]; then
+      git fetch --depth 1 origin "${CSLIB_PIN}" && git checkout --detach "${CSLIB_PIN}"
+    fi
+    CSLIB_TC="$(tr -d '[:space:]' < "${CSLIB_DST}/lean-toolchain" 2>/dev/null || true)"
+    if [[ "${CSLIB_TC}" != "${IMAGE_TC}" ]]; then
+      echo "[bootstrap_mathlib] WARNING: CSLib lean-toolchain ('${CSLIB_TC:-unknown}') != image ('${IMAGE_TC}'); skipping .ready marker so Mathlib volume stays unaffected."
+      cd /data
+      rm -rf "${CSLIB_DST}"
+    else
+      lake exe cache get || true
+      lake build Cslib
+      rm -rf "${CSLIB_DST}/.git" "${CSLIB_DST}/.lake/packages"/*/.git
+      date -u +%Y-%m-%dT%H:%M:%SZ > "${CSLIB_DST}/.ready"
+      echo "[bootstrap_mathlib] CSLib overlay ready at ${CSLIB_DST}/.ready"
+    fi
+    cd /data
+    trap - EXIT
+    _cleanup_cslib
   fi
-  rm -rf "${XDG_CACHE_HOME}" "${TMPDIR}" "${HOME}"
 fi
 
 df -h /data

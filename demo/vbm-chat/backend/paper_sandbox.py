@@ -1923,6 +1923,7 @@ async def stream_sandbox_turn(
                     title=st.title,
                     summary=st.summary,
                     const_name=ident,
+                    decl_kind="definition" if code.lstrip().startswith(("def ", "abbrev ")) else "theorem",
                     lean_code=code,
                     proved_by_model=author,
                 )
@@ -2018,6 +2019,7 @@ async def stream_sandbox_turn(
                         block_id=existing.block_id,
                         mod_name=existing.mod_name,
                         trust_level=TrustLevel.T0_CACHED,
+                        decl_kind=existing.decl_kind,
                         lean_code=existing.lean_code or code,
                         pretty_type=existing.pretty_type,
                         olean_sha256=existing.olean_sha256,
@@ -2103,6 +2105,7 @@ async def stream_sandbox_turn(
                         block_id=node.block_id,
                         mod_name=node.mod_name,
                         trust_level=TrustLevel.T0_KERNEL,
+                        decl_kind=node.decl_kind,
                         lean_code=node.lean_code,
                         pretty_type=node.pretty_type,
                         olean_sha256=node.olean_sha256,
