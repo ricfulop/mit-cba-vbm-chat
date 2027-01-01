@@ -94,6 +94,24 @@ All routes under `/api/*`. Static UI served at `/`.
 - `DELETE /api/sessions/{session_id}` -> `{ ok: true }`
   - Closes and removes an isolated ephemeral session directory.
 
+## 3b. Headless REST (`/api/v1/*`) & Streamable HTTP MCP (`/mcp/v1`)
+
+Deterministic, zero-LLM-key endpoints for external scripts, CI, AI agents, and Wolfram Language / `Wolfram/LeanLink` (`MITCBA/GigaLean` paclet):
+
+- `GET /api/v1/health` -> `HeadlessHealthResponse`
+- `POST /api/v1/verify` -> `HeadlessVerifyResponse` (`admit=false` stateless check by default; `admit=true` + `session_id` emits `.olean` and returns `dag`)
+- `POST /api/v1/audit` -> `TurboLeanAuditResponse` (deterministic statement alignment + `turbo-lean` vacuity/falsify/quarantine receipt)
+- `POST /api/v1/t4/screen` -> `T4ScreenResult` (sandboxed numerical & counterexample screener)
+- `GET /api/v1/sessions/{session_id}/dag` -> `DagSnapshot`
+- `POST /api/v1/sessions/{session_id}/withdraw` -> `WithdrawResponse`
+- `POST /api/v1/sessions/{session_id}/restore` -> `RestoreResponse`
+- `POST /api/v1/sessions/{session_id}/probe-retired` -> `ProbeRetiredResponse`
+- `GET /api/v1/sessions/{session_id}/export-bundle` -> `SessionExportBundleResponse`
+- `GET /.well-known/mcp.json` -> MCP 2025-11-25 discovery manifest
+- `GET /mcp/v1` (and `/mcp`) -> MCP server info JSON (`405` on `Accept: text/event-stream`)
+- `POST /mcp/v1` (and `/mcp`) -> Streamable HTTP JSON-RPC 2.0 MCP server (single + batch up to 20; 10 tools: `vbm_health`, `vbm_verify_lean`, `vbm_turbo_audit`, `vbm_t4_screen`, `vbm_dag_get`, `vbm_dag_withdraw`, `vbm_dag_restore`, `vbm_probe_retired`, `vbm_export_bundle`, `vbm_gigalean_search`; 3 resources: `vbm://well-known/mcp.json`, `vbm://api/v1/health`, `vbm://wolfram/quickstart.wl`)
+- Optional `X-VBM-Api-Key` header (validated against `VBM_API_KEYS` env var) grants a 5× rate-limit tier while anonymous access remains open.
+
 ## 4. Security & Isolation
 
 - `session_id` strictly validated against `^[A-Za-z0-9_-]{8,64}$` before touching the filesystem.

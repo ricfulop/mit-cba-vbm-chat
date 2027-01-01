@@ -127,6 +127,10 @@ const dom = {
   emptyPaperBtn: $("empty-paper-btn"),
   dagToggleBtn: $("dag-toggle-btn"),
   dagCountBadge: $("dag-count-badge"),
+  apiToggleBtn: $("api-toggle-btn"),
+  emptyApiBtn: $("empty-api-btn"),
+  footerApiLink: $("footer-api-link"),
+  footerWolframLink: $("footer-wolfram-link"),
   newChatBtn: $("new-chat-btn"),
   brandVbmBtn: $("brand-vbm-btn"),
   themeToggleBtn: $("theme-toggle-btn"),
@@ -381,6 +385,9 @@ const dom = {
   paperDrawer: $("paper-drawer"),
   paperCloseBtn: $("paper-close-btn"),
   paperDrawerBody: $("paper-drawer-body"),
+  apiDrawer: $("api-drawer"),
+  apiCloseBtn: $("api-close-btn"),
+  apiDrawerBody: $("api-drawer-body"),
   dagDrawer: $("dag-drawer"),
   dagSessionPill: $("dag-session-pill"),
   dagSessionPillText: $("dag-session-pill-text"),
@@ -526,6 +533,7 @@ function syncBackdropVisibility() {
   const anyOpen = [
     dom.autopilotDrawer,
     dom.paperDrawer,
+    dom.apiDrawer,
     dom.dagDrawer,
     dom.explorerDrawer,
     dom.settingsModal,
@@ -565,6 +573,7 @@ function closeAllOverlays() {
   dom.exportModal?.classList.add("hidden");
   dom.autopilotDrawer?.classList.add("hidden");
   dom.paperDrawer.classList.add("hidden");
+  dom.apiDrawer?.classList.add("hidden");
   dom.dagDrawer.classList.add("hidden");
   dom.explorerDrawer.classList.add("hidden");
   dom.settingsModal.classList.add("hidden");
@@ -1034,6 +1043,24 @@ function openPaperDrawer(tab = "") {
   dom.backdrop.classList.remove("hidden");
   dom.paperDrawer.classList.remove("hidden");
   renderPaperView();
+}
+
+function openApiDrawer(tab = "mcp") {
+  closeAllOverlays();
+  dom.backdrop.classList.remove("hidden");
+  dom.apiDrawer?.classList.remove("hidden");
+  setApiDrawerTab(tab || "mcp");
+}
+
+function setApiDrawerTab(tab) {
+  document.querySelectorAll("[data-api-tab]").forEach((btn) => {
+    const active = btn.dataset.apiTab === tab;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  document.querySelectorAll("[data-api-panel]").forEach((panel) => {
+    panel.classList.toggle("hidden", panel.dataset.apiPanel !== tab);
+  });
 }
 
 function renderPaperView() {
@@ -3922,6 +3949,30 @@ function bindEvents() {
   dom.paperToggleBtn.addEventListener("click", () => openPaperDrawer());
   dom.emptyPaperBtn.addEventListener("click", () => openPaperDrawer("overview"));
   dom.paperCloseBtn.addEventListener("click", closeAllOverlays);
+  dom.apiToggleBtn?.addEventListener("click", () => openApiDrawer("mcp"));
+  dom.emptyApiBtn?.addEventListener("click", () => openApiDrawer("mcp"));
+  dom.footerApiLink?.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    openApiDrawer("mcp");
+  });
+  dom.footerWolframLink?.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    openApiDrawer("wolfram");
+  });
+  dom.apiCloseBtn?.addEventListener("click", closeAllOverlays);
+  document.querySelectorAll("[data-api-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => setApiDrawerTab(btn.dataset.apiTab || "mcp"));
+  });
+  dom.apiDrawer?.addEventListener("click", async (ev) => {
+    const copyBtn = ev.target.closest?.("[data-copy-code]");
+    if (!copyBtn) return;
+    const targetId = copyBtn.getAttribute("data-copy-code");
+    const el = targetId ? document.getElementById(targetId) : null;
+    const txt = el?.textContent?.trim() || "";
+    if (!txt) return;
+    const ok = await copyTextToClipboard(txt);
+    showToast(ok ? "Copied to clipboard" : "Copy failed", ok ? "ok" : "error");
+  });
   dom.compDagBtn.addEventListener("click", () => openDagDrawer("", ""));
   dom.dagToggleBtn.addEventListener("click", () => openDagDrawer("", ""));
   dom.settingsBtn.addEventListener("click", () => openSettingsModal());
@@ -3930,9 +3981,7 @@ function bindEvents() {
   dom.exportChatBtn?.addEventListener("click", () => openExportModal());
   dom.exportCloseBtn?.addEventListener("click", () => {
     dom.exportModal?.classList.add("hidden");
-    if ([dom.autopilotDrawer, dom.paperDrawer, dom.dagDrawer, dom.explorerDrawer, dom.settingsModal].every((e) => !e || e.classList.contains("hidden"))) {
-      dom.backdrop.classList.add("hidden");
-    }
+    syncBackdropVisibility();
   });
   dom.expMdBtn?.addEventListener("click", () => exportChatSession("md"));
   dom.expLeanBtn?.addEventListener("click", () => exportChatSession("lean"));
@@ -3943,15 +3992,11 @@ function bindEvents() {
   });
   dom.trustCloseBtn?.addEventListener("click", () => {
     dom.trustModal?.classList.add("hidden");
-    if ([dom.autopilotDrawer, dom.paperDrawer, dom.dagDrawer, dom.explorerDrawer, dom.settingsModal, dom.publishModal, dom.exportModal].every((e) => !e || e.classList.contains("hidden"))) {
-      dom.backdrop.classList.add("hidden");
-    }
+    syncBackdropVisibility();
   });
   dom.publishCloseBtn?.addEventListener("click", () => {
     dom.publishModal?.classList.add("hidden");
-    if ([dom.autopilotDrawer, dom.paperDrawer, dom.dagDrawer, dom.explorerDrawer, dom.settingsModal, dom.trustModal, dom.exportModal].every((e) => !e || e.classList.contains("hidden"))) {
-      dom.backdrop.classList.add("hidden");
-    }
+    syncBackdropVisibility();
   });
   dom.pubRegisterVbm?.addEventListener("change", () => {
     const serverHasWriteKey = Boolean(state.health?.gigalean_write_key_configured);

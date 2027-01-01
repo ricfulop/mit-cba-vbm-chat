@@ -13,6 +13,8 @@ import threading
 from typing import Any, Protocol
 import uuid
 
+from vbm_v9.protocol import DEFAULT_LEAN_TOOLCHAIN
+from vbm_v9.spec_alignment import audit_statement_alignment
 from vbm_v9.v10 import pick_best_feedback
 
 from .config import Settings
@@ -25,6 +27,8 @@ from .models import (
     DagSnapshot,
     GigaLeanHit,
     GigaLeanPaper,
+    HeadlessVerifyRequest,
+    HeadlessVerifyResponse,
     HistoryMessage,
     ModelId,
     StaticAuditResult,
@@ -48,6 +52,7 @@ from .store_manager import (
     SessionStoreManager,
     declared_ident,
     extract_statement,
+    slugify_ident,
     strip_comments,
 )
 
@@ -1325,6 +1330,285 @@ class ChatOrchestrator:
                 )
         dag = await asyncio.to_thread(self.stores.get_dag, req.session_id)
         return VerifyClaimResponse(claim=claim, dag=dag)
+
+    # ------------------------------------------------------------ headless v1 verify
+    async def verify_headless(self, req: HeadlessVerifyRequest) -> HeadlessVerifyResponse:
+        """Deterministic Lean 4.37.1 + Mathlib 4 kernel verification (stateless or DAG-admitted).
+
+        Never calls an LLM. Supports:
+        - ``admit=False`` (default): stateless kernel check (optionally scoped against an
+          existing ``session_id``'s active/retired blocks without mutating disk state).
+        - ``admit=True``: verifies and emits ``Stored.B_<id>.olean`` into ``session_id``'s
+          ``IncrementalVbmStore`` and returns the updated ``dag``.
+        """
+        started = time.perf_counter()
+        raw_code = (req.lean_code or "").strip()
+        alignment = (
+            audit_statement_alignment(raw_code, informal_statement=req.summary or None).to_dict()
+            if req.run_spec_audit
+            else None
+        )
+        if not raw_code or not _has_single_decl(raw_code) or ":=" not in strip_comments(raw_code):
+            return HeadlessVerifyResponse(
+                ok=False,
+                admitted=False,
+                trust_level=TrustLevel.UNVERIFIED,
+                stage="syntax",
+                statement_alignment=alignment,
+                lean_toolchain=DEFAULT_LEAN_TOOLCHAIN,
+                elapsed_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                error="lean_code must contain exactly one complete Lean 4 declaration (`theorem`/`lemma`/`def`/`abbrev` with `:=`).",
+            )
+        if len(raw_code) > MAX_CODE_CHARS:
+            return HeadlessVerifyResponse(
+                ok=False,
+                admitted=False,
+                trust_level=TrustLevel.UNVERIFIED,
+                stage="syntax",
+                statement_alignment=alignment,
+                lean_toolchain=DEFAULT_LEAN_TOOLCHAIN,
+                elapsed_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                error=f"lean_code exceeds {MAX_CODE_CHARS} characters.",
+            )
+        if req.admit and not req.session_id:
+            return HeadlessVerifyResponse(
+                ok=False,
+                admitted=False,
+                trust_level=TrustLevel.UNVERIFIED,
+                stage="syntax",
+                statement_alignment=alignment,
+                lean_toolchain=DEFAULT_LEAN_TOOLCHAIN,
+                elapsed_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                error="session_id is required when admit=true.",
+            )
+
+        desired = (req.ident or "").strip() or declared_ident(raw_code) or req.title or "Claim"
+
+        async def _run_check() -> HeadlessVerifyResponse:
+            session_id = req.session_id
+            if req.admit and session_id:
+                ident = await asyncio.to_thread(self.stores.next_unique_ident, session_id, desired)
+            else:
+                ident = f"Stored.{slugify_ident(desired)}"
+            code = rename_declared(raw_code, ident, allow_def=True)
+
+            if req.admit and session_id:
+                found = await asyncio.to_thread(
+                    self.stores.lookup_cached, session_id, code=code, use_global=req.use_global_cache
+                )
+                if found is not None:
+                    node, cache_src = found
+                    if cache_src == "global":
+                        try:
+                            node = await asyncio.to_thread(self.stores.materialize_global_block, session_id, node)
+                        except GlobalCacheConflict:
+                            found = None
+                    if found is not None:
+                        dag = await asyncio.to_thread(self.stores.get_dag, session_id)
+                        return HeadlessVerifyResponse(
+                            ok=True,
+                            admitted=True,
+                            trust_level=TrustLevel.T0_CACHED,
+                            stage="cache",
+                            ident=node.const_name,
+                            block_id=node.block_id,
+                            mod_name=node.mod_name,
+                            pretty_type=node.pretty_type,
+                            olean_sha256=node.olean_sha256,
+                            axioms=list(node.axioms),
+                            direct_deps=list(node.direct_dep_names),
+                            statement_alignment=alignment,
+                            cache_source=cache_src,
+                            lean_toolchain=node.lean_toolchain or DEFAULT_LEAN_TOOLCHAIN,
+                            kernel_ms=float(node.kernel_ms or 0.0),
+                            elapsed_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                            dag=dag,
+                        )
+
+            problem = self._verifier_problem()
+            if problem:
+                return HeadlessVerifyResponse(
+                    ok=False,
+                    admitted=False,
+                    trust_level=TrustLevel.UNVERIFIED,
+                    stage="infra",
+                    ident=ident,
+                    statement_alignment=alignment,
+                    lean_toolchain=DEFAULT_LEAN_TOOLCHAIN,
+                    elapsed_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                    error=problem,
+                )
+
+            assert self.verifier is not None
+            _, base_import = await self._lean_env()
+            active: list[BlockNode] = []
+            retired: list[str] = []
+            if session_id and await asyncio.to_thread(self.stores.exists, session_id):
+                active = await asyncio.to_thread(self.stores.list_active_blocks, session_id)
+                retired = await asyncio.to_thread(self.stores.retired_names, session_id)
+
+            opens_stored = bool(re.search(r"\bopen\s+Stored\b", strip_comments(code)))
+            mentioned = [
+                b.const_name
+                for b in active
+                if re.search(r"(?<![\w.])" + re.escape(b.const_name) + r"(?![\w.])", code)
+                or (
+                    opens_stored
+                    and b.const_name.startswith("Stored.")
+                    and re.search(
+                        r"(?<![\w.])" + re.escape(b.const_name.removeprefix("Stored.")) + r"(?![\w.])",
+                        code,
+                    )
+                )
+            ]
+            refs = (
+                await asyncio.to_thread(self.stores.authorized_refs, session_id, mentioned)
+                if (session_id and mentioned)
+                else []
+            )
+            direct_mods = [r.mod_name for r in refs if r.const_name in mentioned]
+
+            statement = extract_statement(code)
+            block_id = ""
+            mod_name = ""
+            out_path: str | Path = ""
+            if req.admit and session_id:
+                block_id, mod_name, out_path = await asyncio.to_thread(
+                    self.stores.prepare_emission_target, session_id, ident, statement, code
+                )
+
+            try:
+                outcome = await self.verifier.verify_theorem_async(
+                    ident,
+                    code,
+                    mod_name=mod_name,
+                    base_import=base_import,
+                    direct_stored_mods=direct_mods,
+                    out_olean=out_path,
+                    authorized_stored=refs,
+                    retired=retired,
+                    emit=bool(req.admit and session_id),
+                    max_heartbeats=req.max_heartbeats,
+                    timeout_s=self.settings.lean_rpc_timeout_s,
+                )
+            except Exception as exc:
+                return HeadlessVerifyResponse(
+                    ok=False,
+                    admitted=False,
+                    trust_level=TrustLevel.UNVERIFIED,
+                    stage="infra",
+                    ident=ident,
+                    statement_alignment=alignment,
+                    lean_toolchain=DEFAULT_LEAN_TOOLCHAIN,
+                    elapsed_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                    error=f"{type(exc).__name__}: {exc}"[:600],
+                )
+
+            if not outcome.ok:
+                dag = (
+                    await asyncio.to_thread(self.stores.get_dag, session_id)
+                    if (req.admit and session_id and await asyncio.to_thread(self.stores.exists, session_id))
+                    else None
+                )
+                return HeadlessVerifyResponse(
+                    ok=False,
+                    admitted=False,
+                    trust_level=TrustLevel.UNVERIFIED,
+                    stage=outcome.stage,
+                    ident=ident,
+                    pretty_type=outcome.pretty_type,
+                    verdict=outcome.verdict,
+                    statement_alignment=alignment,
+                    lean_toolchain=DEFAULT_LEAN_TOOLCHAIN,
+                    elab_ms=outcome.elab_ms,
+                    kernel_ms=outcome.kernel_ms,
+                    elapsed_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                    error=_clip(outcome.error or "verification rejected", 1600),
+                    dag=dag,
+                )
+
+            if req.admit and session_id:
+                try:
+                    node = await asyncio.to_thread(
+                        self.stores.admit_verified,
+                        session_id,
+                        block_id=block_id,
+                        mod_name=mod_name,
+                        const_name=ident,
+                        statement=statement,
+                        lean_code=code,
+                        pretty_type=outcome.pretty_type,
+                        title=req.title or ident.removeprefix("Stored."),
+                        summary=req.summary,
+                        verdict=outcome.verdict,
+                        olean_path=Path(outcome.olean_path) if outcome.olean_path else Path(out_path),
+                        olean_sha256=outcome.olean_sha256,
+                        proved_by_model=req.source or "headless",
+                        kernel_ms=outcome.kernel_ms,
+                        elab_ms=outcome.elab_ms,
+                        base_import=base_import,
+                    )
+                except Exception as exc:
+                    return HeadlessVerifyResponse(
+                        ok=False,
+                        admitted=False,
+                        trust_level=TrustLevel.UNVERIFIED,
+                        stage="emit",
+                        ident=ident,
+                        statement_alignment=alignment,
+                        lean_toolchain=DEFAULT_LEAN_TOOLCHAIN,
+                        elapsed_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                        error=f"Admission failed: {_clip(str(exc), 400)}",
+                    )
+                dag = await asyncio.to_thread(self.stores.get_dag, session_id)
+                return HeadlessVerifyResponse(
+                    ok=True,
+                    admitted=True,
+                    trust_level=TrustLevel.T0_KERNEL,
+                    stage="done",
+                    ident=node.const_name,
+                    block_id=node.block_id,
+                    mod_name=node.mod_name,
+                    pretty_type=node.pretty_type,
+                    olean_sha256=node.olean_sha256,
+                    axioms=list(node.axioms),
+                    direct_deps=list(node.direct_dep_names),
+                    verdict=outcome.verdict,
+                    statement_alignment=alignment,
+                    cache_source="none",
+                    lean_toolchain=node.lean_toolchain or DEFAULT_LEAN_TOOLCHAIN,
+                    elab_ms=outcome.elab_ms,
+                    kernel_ms=outcome.kernel_ms,
+                    elapsed_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                    dag=dag,
+                )
+
+            verdict_axioms = list(outcome.verdict.get("axioms") or [])
+            verdict_deps = list(outcome.verdict.get("direct") or outcome.verdict.get("deps") or [])
+            return HeadlessVerifyResponse(
+                ok=True,
+                admitted=False,
+                trust_level=TrustLevel.T0_KERNEL,
+                stage="done",
+                ident=ident,
+                pretty_type=outcome.pretty_type,
+                olean_sha256=outcome.olean_sha256,
+                axioms=[str(a) for a in verdict_axioms],
+                direct_deps=[str(d) for d in verdict_deps],
+                verdict=outcome.verdict,
+                statement_alignment=alignment,
+                cache_source="none",
+                lean_toolchain=DEFAULT_LEAN_TOOLCHAIN,
+                elab_ms=outcome.elab_ms,
+                kernel_ms=outcome.kernel_ms,
+                elapsed_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                dag=None,
+            )
+
+        if req.admit and req.session_id:
+            async with self._session_locks[req.session_id]:
+                return await _run_check()
+        return await _run_check()
 
 
 def turn_llm_ok(turn: _Turn | None) -> bool:

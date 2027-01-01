@@ -18,7 +18,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from vbm_v9.local_authority import HOSTED_REGISTRY_POLICY
@@ -53,6 +53,10 @@ from .models import (
     GigaLeanPublishResponse,
     GigaLeanSearchResponse,
     GigaLeanStats,
+    HeadlessHealthResponse,
+    HeadlessProbeRetiredRequest,
+    HeadlessVerifyRequest,
+    HeadlessVerifyResponse,
     HealthResponse,
     ProbeRetiredRequest,
     ProbeRetiredResponse,
@@ -96,6 +100,16 @@ from .models import (
 from .autoresearch import AutopilotEngine, build_topological_lean_bundle, list_challenges
 from .job_runner import JobRunner
 from .job_store import JobStore
+from .mcp_server import (
+    MAX_MCP_BATCH_SIZE,
+    MCP_PROTOCOL_VERSION,
+    VBM_API_VERSION,
+    WOLFRAM_QUICKSTART_WL,
+    build_mcp_server_info,
+    build_well_known_mcp,
+    handle_mcp_request,
+    negotiate_mcp_protocol_version,
+)
 from .orchestrator import ChatOrchestrator, LeanState, VerifierProtocol, v10_telemetry
 from .workspace_store import WorkspaceStore
 from .t4_screener import screen_conjecture_t4
@@ -330,7 +344,7 @@ def create_app(
             with suppress(Exception):
                 workspace_store.close()
 
-    app = FastAPI(title="VBM + GigaLean Chat", version="1.1.2", lifespan=lifespan)
+    app = FastAPI(title="VBM + GigaLean Chat", version=VBM_API_VERSION, lifespan=lifespan)
     app.add_middleware(_CacheHeadersMiddleware)
     app.add_middleware(_SelectiveGZipMiddleware, minimum_size=512)
     app.add_middleware(
@@ -341,14 +355,18 @@ def create_app(
         allow_headers=[
             "Content-Type",
             "Authorization",
+            "Accept",
+            "MCP-Protocol-Version",
             "X-Gemini-Api-Key",
             "X-Anthropic-Api-Key",
             "X-OpenAI-Api-Key",
             "X-GigaLean-Key",
+            "X-VBM-Api-Key",
             "X-Vbm-Client-Id",
             "X-Vbm-Team-Id",
             "X-Vbm-Peer-Id",
         ],
+        expose_headers=["MCP-Protocol-Version"],
     )
     app.state.settings = settings
     app.state.orchestrator = orchestrator
@@ -360,6 +378,12 @@ def create_app(
     app.state.stores = stores
     app.state.lean_state = lean_state
 
+    keyed_limiter = SlidingWindowLimiter(settings.rate_limit_rpm * 5 if settings.rate_limit_rpm > 0 else 0)
+
+    def _configured_vbm_keys() -> set[str]:
+        raw = (os.environ.get("VBM_API_KEYS") or "").strip()
+        return {k.strip() for k in raw.split(",") if k.strip()}
+
     def _check_session(session_id: str) -> str:
         try:
             return stores.validate_session_id(session_id)
@@ -367,8 +391,12 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     def _rate_limit(request: Request) -> None:
-        ip = _client_ip(request, settings.trust_proxy_headers)
-        wait = limiter.check(ip)
+        api_key = (request.headers.get("x-vbm-api-key") or "").strip()
+        if api_key and api_key in _configured_vbm_keys():
+            wait = keyed_limiter.check(f"key:{hashlib.sha256(api_key.encode('utf-8')).hexdigest()[:16]}")
+        else:
+            ip = _client_ip(request, settings.trust_proxy_headers)
+            wait = limiter.check(ip)
         if wait > 0:
             raise HTTPException(status_code=429, detail="rate limit exceeded",
                                 headers={"Retry-After": str(int(wait) + 1)})
@@ -2204,18 +2232,10 @@ def create_app(
         _check_session(session_id)
         return await asyncio.to_thread(stores.get_dag, session_id)
 
-    @app.get("/api/sessions/{session_id}/export-bundle", response_model=SessionExportBundleResponse)
-    async def export_session_bundle(
+    async def _build_export_bundle_for_session(
         session_id: str,
-        title: str = Query("VBM Verified Proof Library", max_length=200),
+        title: str = "VBM Verified Proof Library",
     ) -> SessionExportBundleResponse:
-        """Export a self-contained, version-controllable local Lean 4 repo bundle.
-
-        Treats hosted registries as a convenience cache and gives the user pinned
-        ``lean-toolchain``, ``lakefile.toml``, ``turbo-lean.toml``, topological
-        ``Blocks.lean``, SHA-256 ``vbm_manifest.json``, and ``recheck_local.sh`` so
-        final proofs can be rechecked locally.
-        """
         _check_session(session_id)
         dag = await asyncio.to_thread(stores.get_dag, session_id)
         tc = dag.lean_toolchain or DEFAULT_LEAN_TOOLCHAIN
@@ -2298,6 +2318,20 @@ def create_app(
             file_sha256s=file_sha256s,
             manifest=manifest,
         )
+
+    @app.get("/api/sessions/{session_id}/export-bundle", response_model=SessionExportBundleResponse)
+    async def export_session_bundle(
+        session_id: str,
+        title: str = Query("VBM Verified Proof Library", max_length=200),
+    ) -> SessionExportBundleResponse:
+        """Export a self-contained, version-controllable local Lean 4 repo bundle.
+
+        Treats hosted registries as a convenience cache and gives the user pinned
+        ``lean-toolchain``, ``lakefile.toml``, ``turbo-lean.toml``, topological
+        ``Blocks.lean``, SHA-256 ``vbm_manifest.json``, and ``recheck_local.sh`` so
+        final proofs can be rechecked locally.
+        """
+        return await _build_export_bundle_for_session(session_id, title=title)
 
     @app.post("/api/sessions/{session_id}/withdraw", response_model=WithdrawResponse)
     async def withdraw(session_id: str, body: WithdrawRequest, request: Request) -> WithdrawResponse:
@@ -2424,6 +2458,293 @@ def create_app(
         if data is None:
             raise HTTPException(status_code=404, detail="share snapshot not found")
         return ShareSnapshotResponse(**data)
+
+    # ------------------------------------------------------------------ Headless v1 API & Streamable HTTP MCP
+    def _public_base_url(request: Request) -> str:
+        explicit = (os.environ.get("VBM_PUBLIC_BASE_URL") or "").strip().rstrip("/")
+        if explicit:
+            return explicit
+        scheme = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+        host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+        if host and not host.startswith("testserver"):
+            return f"{scheme}://{host}"
+        return "https://vbm.gigalean.org"
+
+    async def _headless_health() -> HeadlessHealthResponse:
+        h = await health()
+        return HeadlessHealthResponse(
+            ok=h.ok,
+            api_version=VBM_API_VERSION,
+            vbm_version=h.vbm_version,
+            mcp_endpoint="/mcp/v1",
+            well_known_mcp_url="/.well-known/mcp.json",
+            openapi_url="/openapi.json",
+            lean_ready=h.lean_ready,
+            lean_starting=h.lean_starting,
+            lean_commit=h.lean_commit,
+            lean_toolchain=DEFAULT_LEAN_TOOLCHAIN,
+            base_mods=h.base_mods,
+            mathlib_loaded=h.mathlib_loaded,
+            cslib_loaded=h.cslib_loaded,
+            cslib_overlay_ready=h.cslib_overlay_ready,
+            base_const_count=h.base_const_count,
+            daemon_error=h.daemon_error,
+            turbo_lean_available=h.turbo_lean_available,
+            turbo_lean_version=h.turbo_lean_version,
+            turbo_lean_bwrap=h.turbo_lean_bwrap,
+            active_sessions=h.active_sessions,
+            gigalean_snapshot_id=h.gigalean_snapshot_id,
+            gigalean_offline=h.gigalean_offline,
+        )
+
+    @app.get("/api/v1/health", response_model=HeadlessHealthResponse, tags=["Headless v1"])
+    async def v1_health() -> HeadlessHealthResponse:
+        return await _headless_health()
+
+    @app.post("/api/v1/verify", response_model=HeadlessVerifyResponse, tags=["Headless v1"])
+    async def v1_verify(req: HeadlessVerifyRequest, request: Request) -> HeadlessVerifyResponse:
+        _rate_limit(request)
+        if req.admit and req.session_id:
+            _admit_session(req.session_id)
+        return await orchestrator.verify_headless(req)
+
+    @app.post("/api/v1/audit", response_model=TurboLeanAuditResponse, tags=["Headless v1"])
+    async def v1_audit(req: TurboLeanAuditRequest, request: Request) -> TurboLeanAuditResponse:
+        _rate_limit(request)
+        result = await run_turbo_lean_audit(
+            req.lean_code,
+            informal_statement=req.informal_statement,
+            include_spec_card=req.include_spec_card,
+            run_falsify=req.run_falsify,
+            run_quarantine=req.run_quarantine,
+            falsify_budget_ms=req.falsify_budget_ms,
+        )
+        return TurboLeanAuditResponse(**result)
+
+    @app.post("/api/v1/t4/screen", response_model=T4ScreenResult, tags=["Headless v1"])
+    async def v1_t4_screen(req: T4ScreenRequest, request: Request) -> T4ScreenResult:
+        _rate_limit(request)
+        return await asyncio.to_thread(screen_conjecture_t4, req)
+
+    @app.get("/api/v1/sessions/{session_id}/dag", response_model=DagSnapshot, tags=["Headless v1"])
+    async def v1_session_dag(session_id: str) -> DagSnapshot:
+        _check_session(session_id)
+        return await asyncio.to_thread(stores.get_dag, session_id)
+
+    @app.post("/api/v1/sessions/{session_id}/withdraw", response_model=WithdrawResponse, tags=["Headless v1"])
+    async def v1_session_withdraw(session_id: str, body: WithdrawRequest, request: Request) -> WithdrawResponse:
+        _rate_limit(request)
+        return await withdraw(session_id, body, request)
+
+    @app.post("/api/v1/sessions/{session_id}/restore", response_model=RestoreResponse, tags=["Headless v1"])
+    async def v1_session_restore(session_id: str, body: RestoreRequest, request: Request) -> RestoreResponse:
+        _rate_limit(request)
+        return await restore(session_id, body, request)
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/probe-retired",
+        response_model=ProbeRetiredResponse,
+        tags=["Headless v1"],
+    )
+    async def v1_session_probe_retired(
+        session_id: str,
+        body: HeadlessProbeRetiredRequest,
+        request: Request,
+    ) -> ProbeRetiredResponse:
+        _rate_limit(request)
+        _check_session(session_id)
+        return await probe_retired_block(
+            session_id,
+            body.const_name,
+            verifier=verifier,
+            lean_state=lean_state,
+            stores=stores,
+            max_timeout_s=min(15.0, settings.lean_rpc_timeout_s),
+        )
+
+    @app.get(
+        "/api/v1/sessions/{session_id}/export-bundle",
+        response_model=SessionExportBundleResponse,
+        tags=["Headless v1"],
+    )
+    async def v1_export_session_bundle(
+        session_id: str,
+        title: str = Query("VBM Verified Proof Library", max_length=200),
+    ) -> SessionExportBundleResponse:
+        return await _build_export_bundle_for_session(session_id, title=title)
+
+    @app.get("/.well-known/mcp.json", tags=["MCP"])
+    async def well_known_mcp(request: Request) -> dict[str, Any]:
+        return build_well_known_mcp(_public_base_url(request))
+
+    async def _dispatch_mcp_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name == "vbm_health":
+            return (await _headless_health()).model_dump(mode="json")
+        if name == "vbm_verify_lean":
+            req_model = HeadlessVerifyRequest(**args)
+            if req_model.admit and req_model.session_id:
+                _admit_session(req_model.session_id)
+            return (await orchestrator.verify_headless(req_model)).model_dump(mode="json")
+        if name == "vbm_turbo_audit":
+            req_model = TurboLeanAuditRequest(**args)
+            result = await run_turbo_lean_audit(
+                req_model.lean_code,
+                informal_statement=req_model.informal_statement,
+                include_spec_card=req_model.include_spec_card,
+                run_falsify=req_model.run_falsify,
+                run_quarantine=req_model.run_quarantine,
+                falsify_budget_ms=req_model.falsify_budget_ms,
+            )
+            return TurboLeanAuditResponse(**result).model_dump(mode="json")
+        if name == "vbm_t4_screen":
+            req_model = T4ScreenRequest(**args)
+            return (await asyncio.to_thread(screen_conjecture_t4, req_model)).model_dump(mode="json")
+        if name == "vbm_dag_get":
+            sid = stores.validate_session_id(str(args.get("session_id") or ""))
+            return (await asyncio.to_thread(stores.get_dag, sid)).model_dump(mode="json")
+        if name == "vbm_dag_withdraw":
+            sid = stores.validate_session_id(str(args.get("session_id") or ""))
+            const_name = args.get("const_name")
+            block_id = args.get("block_id")
+            if not const_name and not block_id:
+                raise ValueError("const_name or block_id is required")
+            async with orchestrator._session_locks[sid]:
+                try:
+                    res = await asyncio.to_thread(
+                        stores.withdraw, sid, const_name=const_name, block_id=block_id
+                    )
+                except KeyError as exc:
+                    raise ValueError("no active block matches") from exc
+                discard = getattr(verifier, "discard_stale_workers", None) if verifier is not None else None
+                if callable(discard) and res.retired_block_ids:
+                    await asyncio.to_thread(discard, retired_block_ids=res.retired_block_ids)
+            return res.model_dump(mode="json")
+        if name == "vbm_dag_restore":
+            sid = stores.validate_session_id(str(args.get("session_id") or ""))
+            const_name = args.get("const_name")
+            block_id = args.get("block_id")
+            block_ids = list(args.get("block_ids") or [])
+            include_dependents = bool(args.get("include_dependents", True))
+            if not const_name and not block_id and not block_ids:
+                raise ValueError("const_name, block_id, or block_ids is required")
+            async with orchestrator._session_locks[sid]:
+                try:
+                    res = await asyncio.to_thread(
+                        stores.restore,
+                        sid,
+                        const_name=const_name,
+                        block_id=block_id,
+                        block_ids=block_ids,
+                        include_dependents=include_dependents,
+                    )
+                except KeyError as exc:
+                    raise ValueError("no withdrawn block matches") from exc
+            return res.model_dump(mode="json")
+        if name == "vbm_probe_retired":
+            sid = stores.validate_session_id(str(args.get("session_id") or ""))
+            probe_req = HeadlessProbeRetiredRequest(const_name=str(args.get("const_name") or ""))
+            res = await probe_retired_block(
+                sid,
+                probe_req.const_name,
+                verifier=verifier,
+                lean_state=lean_state,
+                stores=stores,
+                max_timeout_s=min(15.0, settings.lean_rpc_timeout_s),
+            )
+            return res.model_dump(mode="json")
+        if name == "vbm_export_bundle":
+            sid = stores.validate_session_id(str(args.get("session_id") or ""))
+            title = str(args.get("title") or "VBM Verified Proof Library")[:200]
+            return (await _build_export_bundle_for_session(sid, title=title)).model_dump(mode="json")
+        if name == "vbm_gigalean_search":
+            q = str(args.get("query") or "").strip()
+            if not q:
+                raise ValueError("query must not be empty")
+            mode = str(args.get("mode") or "hybrid")
+            if mode not in ("hybrid", "typesearch", "search", "papers"):
+                raise ValueError("mode must be one of hybrid, typesearch, search, papers")
+            limit = max(1, min(30, int(args.get("limit", 10))))
+            domain = (str(args["domain"]).strip() or None) if args.get("domain") else None
+            verified_only = bool(args.get("verified_only", False))
+            res = await gigalean.search(q, mode=mode, domain=domain, verified_only=verified_only, limit=limit)
+            return res.model_dump(mode="json")
+        raise ValueError(f"Unknown tool: {name}")
+
+    async def _read_mcp_resource(uri: str, base_url: str) -> tuple[str, str]:
+        if uri == "vbm://well-known/mcp.json":
+            return "application/json", json.dumps(build_well_known_mcp(base_url), indent=2)
+        if uri == "vbm://api/v1/health":
+            return "application/json", json.dumps((await _headless_health()).model_dump(mode="json"), indent=2)
+        if uri == "vbm://wolfram/quickstart.wl":
+            return "text/plain", WOLFRAM_QUICKSTART_WL
+        raise KeyError(uri)
+
+    @app.get("/mcp", tags=["MCP"])
+    @app.get("/mcp/v1", tags=["MCP"])
+    async def mcp_info(request: Request) -> Response:
+        accept = (request.headers.get("accept") or "").lower()
+        if "text/event-stream" in accept:
+            return JSONResponse(
+                status_code=405,
+                content={"error": "Server-initiated SSE stream on GET /mcp/v1 is not offered; use POST /mcp/v1."},
+                headers={"Allow": "GET, POST", "MCP-Protocol-Version": MCP_PROTOCOL_VERSION},
+            )
+        return JSONResponse(
+            content=build_mcp_server_info(_public_base_url(request)),
+            headers={"MCP-Protocol-Version": MCP_PROTOCOL_VERSION},
+        )
+
+    @app.post("/mcp", tags=["MCP"])
+    @app.post("/mcp/v1", tags=["MCP"])
+    async def mcp_rpc(request: Request) -> Response:
+        _rate_limit(request)
+        base_url = _public_base_url(request)
+        negotiated = negotiate_mcp_protocol_version(request.headers.get("mcp-protocol-version"))
+        try:
+            raw_body = await request.body()
+            payload = json.loads(raw_body.decode("utf-8"))
+        except Exception:
+            return JSONResponse(
+                status_code=400,
+                content={"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error: invalid JSON"}},
+                headers={"MCP-Protocol-Version": negotiated},
+            )
+
+        async def _read_res(uri: str) -> tuple[str, str]:
+            return await _read_mcp_resource(uri, base_url)
+
+        if isinstance(payload, list):
+            if not payload:
+                return JSONResponse(
+                    status_code=400,
+                    content={"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: empty batch"}},
+                    headers={"MCP-Protocol-Version": negotiated},
+                )
+            if len(payload) > MAX_MCP_BATCH_SIZE:
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {"code": -32600, "message": f"Batch exceeds maximum size of {MAX_MCP_BATCH_SIZE}"},
+                    },
+                    headers={"MCP-Protocol-Version": negotiated},
+                )
+            replies: list[dict[str, Any]] = []
+            for item in payload:
+                rep = await handle_mcp_request(item, dispatch_tool=_dispatch_mcp_tool, read_resource=_read_res)
+                if rep is not None:
+                    replies.append(rep)
+            if not replies:
+                return Response(status_code=202, headers={"MCP-Protocol-Version": negotiated})
+            return JSONResponse(content=replies, headers={"MCP-Protocol-Version": negotiated})
+
+        reply = await handle_mcp_request(payload, dispatch_tool=_dispatch_mcp_tool, read_resource=_read_res)
+        if reply is None:
+            return Response(status_code=202, headers={"MCP-Protocol-Version": negotiated})
+        if isinstance(reply.get("result"), dict) and isinstance(reply["result"].get("protocolVersion"), str):
+            negotiated = reply["result"]["protocolVersion"]
+        return JSONResponse(content=reply, headers={"MCP-Protocol-Version": negotiated})
 
     static_dir = DEMO_ROOT / "static"
     if static_dir.is_dir():

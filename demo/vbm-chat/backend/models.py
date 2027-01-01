@@ -1152,3 +1152,87 @@ class SessionExportBundleResponse(BaseModel):
     files: dict[str, str] = Field(default_factory=dict)
     file_sha256s: dict[str, str] = Field(default_factory=dict)
     manifest: dict[str, Any] = Field(default_factory=dict)
+
+
+# ------------------------------------------------------------------ Headless v1 API & MCP
+class HeadlessHealthResponse(BaseModel):
+    ok: bool = True
+    api_version: str = "1.2.0"
+    vbm_version: str = "0.1.0-dev.10"
+    mcp_endpoint: str = "/mcp/v1"
+    well_known_mcp_url: str = "/.well-known/mcp.json"
+    openapi_url: str = "/openapi.json"
+    lean_ready: bool = False
+    lean_starting: bool = False
+    lean_commit: str = ""
+    lean_toolchain: str = "leanprover/lean4:v4.37.1"
+    base_mods: list[str] = Field(default_factory=list)
+    mathlib_loaded: bool = False
+    cslib_loaded: bool = False
+    cslib_overlay_ready: bool = False
+    base_const_count: int = 0
+    daemon_error: str | None = None
+    turbo_lean_available: bool = False
+    turbo_lean_version: str = ""
+    turbo_lean_bwrap: bool = False
+    active_sessions: int = 0
+    gigalean_snapshot_id: str | None = None
+    gigalean_offline: bool = False
+
+
+class HeadlessVerifyRequest(BaseModel):
+    lean_code: str = Field(..., min_length=1, max_length=16_000)
+    ident: str = Field("", max_length=160)
+    title: str = Field("", max_length=200)
+    summary: str = Field("", max_length=2000)
+    session_id: str | None = None
+    admit: bool = False
+    use_global_cache: bool = True
+    run_spec_audit: bool = True
+    max_heartbeats: int | None = Field(default=None, ge=100_000, le=24_000_000)
+    source: str = Field("headless", max_length=64)
+
+    @field_validator("session_id")
+    @classmethod
+    def _check_optional_session_id(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        cleaned = value.strip()
+        if not SESSION_ID_RE.fullmatch(cleaned):
+            raise ValueError("session_id must be 8-64 chars of [A-Za-z0-9_-]")
+        return cleaned
+
+
+class HeadlessVerifyResponse(BaseModel):
+    ok: bool
+    admitted: bool = False
+    trust_level: TrustLevel = TrustLevel.UNVERIFIED
+    stage: str = "done"
+    ident: str = ""
+    block_id: str | None = None
+    mod_name: str | None = None
+    pretty_type: str = ""
+    olean_sha256: str = ""
+    axioms: list[str] = Field(default_factory=list)
+    direct_deps: list[str] = Field(default_factory=list)
+    verdict: dict[str, Any] = Field(default_factory=dict)
+    statement_alignment: dict[str, Any] | None = None
+    cache_source: Literal["none", "session", "global"] = "none"
+    lean_toolchain: str = "leanprover/lean4:v4.37.1"
+    elab_ms: float = 0.0
+    kernel_ms: float = 0.0
+    elapsed_ms: float = 0.0
+    error: str | None = None
+    dag: DagSnapshot | None = None
+
+
+class HeadlessProbeRetiredRequest(BaseModel):
+    const_name: str
+
+    @field_validator("const_name")
+    @classmethod
+    def _check_const_name(cls, value: str) -> str:
+        if not STORED_IDENT_RE.fullmatch(value):
+            raise ValueError("const_name must be a valid Stored.* identifier")
+        return value
+
