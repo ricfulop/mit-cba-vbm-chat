@@ -221,7 +221,7 @@ VBMVerifyLean["theorem add_comm_nat (a b : Nat) : a + b = b + a := Nat.add_comm 
 
 (* 3. Persistent VBM .olean proof DAG + native Wolfram Graph *)
 VBMVerifyLean[
-  "theorem Stored.GaussSum (n : Nat) : 2 * (n * (n + 1) / 2) = n * (n + 1) := by omega",
+  "theorem Stored.GaussSum (n : Nat) : 2 * (n * (n + 1) / 2) = n * (n + 1) := Nat.mul_div_cancel' (Nat.even_mul_succ_self n).two_dvd",
   "SessionID" -> "wolfram_demo_01",
   "Admit" -> True
 ]

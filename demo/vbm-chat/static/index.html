@@ -810,7 +810,7 @@ url = "https://vbm.gigalean.org/mcp/v1"</pre>
           <pre id="api-code-curl-verify" class="api-code-pre mono">curl -sS https://vbm.gigalean.org/api/v1/verify \
   -H 'Content-Type: application/json' \
   -d '{
-    "lean_code": "theorem Stored.GaussSum (n : Nat) : 2 * (n * (n + 1) / 2) = n * (n + 1) := by omega",
+    "lean_code": "theorem Stored.GaussSum (n : Nat) : 2 * (n * (n + 1) / 2) = n * (n + 1) := Nat.mul_div_cancel' (Nat.even_mul_succ_self n).two_dvd",
     "summary": "Twice the n-th triangular number equals n*(n+1)."
   }' | jq .</pre>
 
@@ -821,7 +821,7 @@ url = "https://vbm.gigalean.org/mcp/v1"</pre>
           <pre id="api-code-curl-dag" class="api-code-pre mono">curl -sS https://vbm.gigalean.org/api/v1/verify \
   -H 'Content-Type: application/json' \
   -d '{
-    "lean_code": "theorem Stored.GaussSum (n : Nat) : 2 * (n * (n + 1) / 2) = n * (n + 1) := by omega",
+    "lean_code": "theorem Stored.GaussSum (n : Nat) : 2 * (n * (n + 1) / 2) = n * (n + 1) := Nat.mul_div_cancel' (Nat.even_mul_succ_self n).two_dvd",
     "session_id": "my_lab_session_01",
     "admit": true
   }' | jq '{ok, trust_level, olean_sha256, active: .dag.active_count}'
@@ -858,7 +858,7 @@ GigaLeanSpecAudit["theorem sub_add (n : Nat) : n - 1 + 1 = n := by sorry"]
 
 (* 2. Kernel-verify in Lean 4.37.1 + Mathlib 4 and inspect the VBM DAG as a Wolfram Graph *)
 VBMVerifyLean[
-  "theorem Stored.GaussSum (n : Nat) : 2 * (n * (n + 1) / 2) = n * (n + 1) := by omega",
+  "theorem Stored.GaussSum (n : Nat) : 2 * (n * (n + 1) / 2) = n * (n + 1) := Nat.mul_div_cancel' (Nat.even_mul_succ_self n).two_dvd",
   "SessionID" -> "wolfram_demo_01",
   "Admit" -> True
 ]
